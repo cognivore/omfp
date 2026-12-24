@@ -2,8 +2,8 @@
 // The ordinary chat is already sending, or absent. Only managed dispatch
 // must check available capacity. Run A is the first managed claimant by symmetry.
 module slots {
-  type Policy = VisibleOnly | CallsOnly | FreeOnStop | LateWins | CountAll
-  type Chat = Absent | Sending | Appeared | QueuedSend | Following | Ended
+  type Policy = VisibleOnly | CallsOnly | FreeOnReceipt | FreeOnStop | LateWins | CountAll
+  type Chat = Absent | Sending | Accepted | Appeared | QueuedSend | Following | Ended
   type Stage = Waiting | Working | Uncertain | Stopping | Stopped | Done
   type State = { chat: Chat, first: Stage, second: bool, restarted: bool, withdrawn: bool }
   var s: State
@@ -14,12 +14,16 @@ module slots {
   pure def busy(chat: Chat): bool = chat != Absent and chat != Ended
   pure def counted(chat: Chat, policy: Policy): bool = match chat {
     | Sending => policy != VisibleOnly
+    | Accepted => policy != VisibleOnly and policy != FreeOnReceipt
     | QueuedSend => policy != VisibleOnly and policy != CallsOnly
     | _ => busy(chat)
   }
   pure def holds(stage: Stage): bool = Set(Working, Uncertain, Stopping).contains(stage)
   action chatStep = any {
     all { s.chat == Sending, s' = { ...s, chat: Appeared } },
+    // Pi can confirm the prompt before the kernel sees agent_start.
+    all { s.chat == Sending, s' = { ...s, chat: Accepted } },
+    all { s.chat == Accepted, s' = { ...s, chat: Appeared } },
     all { s.chat == Appeared, s' = { ...s, chat: QueuedSend } },
     all { s.chat == QueuedSend, s' = { ...s, chat: Following } },
     all { busy(s.chat), s' = { ...s, chat: Ended } },
@@ -52,6 +56,7 @@ module slots {
   }
   action visibleOnly = runWith(VisibleOnly)
   action callsOnly = runWith(CallsOnly)
+  action freeOnReceipt = runWith(FreeOnReceipt)
   action freeOnStop = runWith(FreeOnStop)
   action lateWins = runWith(LateWins)
   action guarded = runWith(CountAll)
@@ -65,6 +70,7 @@ module slots {
   val looksSettled = not(Set(Appeared, Following).contains(s.chat))
   val noClientCall = s.chat != Sending
   val idleByCalls = (looksSettled and noClientCall) implies not(busy(s.chat))
-  val idleBySends = (looksSettled and noClientCall and s.chat != QueuedSend) implies not(busy(s.chat))
+  val idleBySends = (looksSettled and noClientCall and s.chat != QueuedSend and s.chat != Accepted)
+    implies not(busy(s.chat))
   val noCleanup = s.chat != Ended or not(looksSettled and noClientCall)
 }

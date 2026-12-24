@@ -160,6 +160,7 @@ withdrawal frees a stopped worker's slot.
 ```text
 quint verify slots.qnt --backend tlc --step visibleOnly --invariants safe # trace
 quint verify slots.qnt --backend tlc --step callsOnly --invariants safe # trace
+quint verify slots.qnt --backend tlc --step freeOnReceipt --invariants safe # trace
 quint verify slots.qnt --backend tlc --step freeOnStop --invariants safe # trace
 quint verify slots.qnt --backend tlc --step lateWins --invariants safe # trace
 quint verify slots.qnt --backend tlc --step guarded --invariants safe # complete
@@ -167,11 +168,13 @@ quint verify slots.qnt --backend tlc --step guarded --invariants noResume # trac
 quint verify slots.qnt --backend tlc --step guarded --invariants noSecond # trace
 ```
 
-Only the fifth check should pass. It exhausted 36 states at depth 7.
+Only the sixth check should pass. It exhausted 37 states at depth 7.
 Counting only visible work misses a pending send. Counting the client's
-call as well still misses a queued message submitted by the host. The
-other two weak rules admit a replacement before withdrawal or accept
-a late reply. The final two checks require a witness of reuse after
+call as well still misses a queued message submitted by the host.
+Freeing the slot on a Pi receipt lets the next worker start before
+the kernel learns the ordinary turn is running. The other two weak
+rules admit a replacement before withdrawal or accept a late reply.
+The final two checks require a witness of reuse after
 restart and of both runs getting work after the chat ends. This model
 does not limit an ordinary user starting new work after a managed
 claim, model the chat crashing mid-send, or prove fairness.
