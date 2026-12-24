@@ -233,3 +233,47 @@ An ID or a running host alone still allows a message to disappear.
 The covers require both a rollback and a later successful client send.
 This models the creation interval only. Reused threads, deliberate
 deletion and failure after admission are outside it.
+
+## What survives a native worker crash?
+
+[journal.qnt](journal.qnt) separates reserving a session, contacting a
+provider, recording the user's text and observing the end. A second
+claimant may arrive during the turn or after a crash. A definitive
+refusal permits a fresh request. Missing a reply gives no such assurance.
+
+```text
+quint verify journal.qnt --backend tlc --step markAfter --invariants noResend
+quint verify journal.qnt --backend tlc --step resetOnBoot --invariants noResend
+quint verify journal.qnt --backend tlc --step guarded --invariants safe
+quint verify journal.qnt --backend tlc --step guarded --invariants noNext
+quint verify journal.qnt --backend tlc --step guarded --invariants noUnknown
+quint verify journal.qnt --backend tlc --step guarded --invariants noRetry
+```
+
+Only the third check should pass. It exhausted 15 states at depth 7.
+Writing the reservation after dispatch or erasing it on restart permits
+a second send. The final checks cover a later turn, unresolved work and
+retry after refusal. The model omits partial text, storage damage and
+the provider's internal execution.
+
+## Can two windows take one draft?
+
+[drafts.qnt](drafts.qnt) tracks a follow-up as windows promote it, remove
+it or stop the active turn. Stop can be waiting for terminal evidence
+when the second window acts. Count each draft sent, removed or withdrawn.
+
+```text
+quint verify drafts.qnt --backend tlc --step twice --invariants safe
+quint verify drafts.qnt --backend tlc --step late --invariants safe
+quint verify drafts.qnt --backend tlc --step replay --invariants safe
+quint verify drafts.qnt --backend tlc --step guarded --invariants safe
+quint verify drafts.qnt --backend tlc --step guarded --invariants noWithdrawal
+quint verify drafts.qnt --backend tlc --step guarded --invariants noSend
+quint verify drafts.qnt --backend tlc --step guarded --invariants noEdit
+```
+
+Only the fourth check should pass. It exhausted 12 states at depth 4.
+The controls return a draft twice, admit an edit during Stop or leave
+a sent draft in the queue. All three destinations must be reachable.
+The model has one draft and assumes a known terminal result. It makes
+no durability claim about a queue held in a worker's memory.
