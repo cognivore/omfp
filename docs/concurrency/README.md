@@ -25,6 +25,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | Losing confirmation of a SQLite claim or stop must leave the user able to stop the saved attempt. A stale in-memory copy cannot keep dispatching on a stopped run or obstruct other runs indefinitely. | DMN-1740, DMN-1741, DMN-1768. `swarm/book.ts` save and `swarm/dispatch.ts` control, save and suspend |
 | A parent gets each child report once, on its own conversation. A rejected send leaves the reports available. A guide sent during a turn belongs to a later turn. | AGT-530, AGT-537, AGT-543. `swarm/schedule.ts` inbox and finish, `swarm/message.ts` message |
 | Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
+| A stopped run can inspect an unconfirmed push. Doing so must leave a store the next daemon can reopen, including when all 32 open-run positions are taken. | DMN-1740, DMN-1748, PRT-645. `swarm/book.ts` active, start and save, `swarm/control.ts` inspect, `swarm/dispatch.ts` control, `../../protocol/src/swarm.ts` swarmStatus |
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
 | A job that creates a thread gets its first message. A concurrent window cannot be told that its message was accepted and then lose that message when job setup rolls back. | DMN-992, DMN-993. `kernel/kernel.ts` threads.create and remove, `features/jobs/declared.ts` startPrompt and applySettings, `features/threads.ts` checkSender, `kernel/threads.ts` call |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
@@ -298,3 +299,28 @@ edits, worker inputs and withdrawn images.
 ```text
 bun test --cwd ui packages/daemon/test/agent/native.test.ts
 ```
+
+## Can an inspection prevent a restart?
+
+[delivery.qnt](delivery.qnt) starts during checks of a branch update.
+The target can move before the conditional push arrives. The daemon
+can lose the push reply, read the branch early, stop, or inspect again.
+Only the last position in the open-run limit matters. Other runs can
+occupy it when the run closes.
+
+```text
+quint verify delivery.qnt --backend tlc --step unbounded --invariants safe
+quint verify delivery.qnt --backend tlc --step resend --invariants safe
+quint verify delivery.qnt --backend tlc --step overwrite --invariants safe
+quint verify delivery.qnt --backend tlc --step ignoreStop --invariants safe
+quint verify delivery.qnt --backend tlc --step guarded --invariants safe
+quint verify delivery.qnt --backend tlc --step guarded --invariants noLateEvidence
+quint verify delivery.qnt --backend tlc --step guarded --invariants noPressure
+```
+
+Only the fifth check should pass. It exhausted 70 states at depth 9.
+The controls reopen a stopped run at capacity, repeat a send, overwrite
+a moved branch, or push after Stop. The last two checks must reach
+confirmation after inspection and a full store after Stop. The model
+has a single candidate and one unrelated branch change. It omits repair,
+simultaneous branches and movement after a confirmed push.
