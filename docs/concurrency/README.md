@@ -105,3 +105,30 @@ Append `-t 'seed 6'` to replay just the lost reply with both restarts.
 ```text
 bun test --cwd ui packages/daemon/test/kernel/handoff-histories.test.ts
 ```
+
+## Who owns the last slot?
+
+[slots.qnt](slots.qnt) starts with one account and one node. A chat may
+already be sending. Run A is whichever managed run asks first, run B
+is the other. The observer counts a send even if its answer is late.
+The first worker may finish, become uncertain or stop. Only confirmed
+withdrawal frees a stopped worker's slot.
+
+```text
+quint verify slots.qnt --backend tlc --step visibleOnly --invariants safe
+quint verify slots.qnt --backend tlc --step callsOnly --invariants safe
+quint verify slots.qnt --backend tlc --step freeOnStop --invariants safe
+quint verify slots.qnt --backend tlc --step lateWins --invariants safe
+quint verify slots.qnt --backend tlc --step guarded --invariants safe
+quint verify slots.qnt --backend tlc --step guarded --invariants noResume
+quint verify slots.qnt --backend tlc --step guarded --invariants noSecond
+```
+
+Only the fifth check should pass. It exhausted 36 states at depth 7.
+Counting only visible work misses a pending send. Counting the client's
+call as well still misses a queued message submitted by the host. The
+other two weak rules admit a replacement before withdrawal or accept
+a late reply. The final two checks require a witness of reuse after
+restart and of both runs getting work after the chat ends. This model
+does not limit an ordinary user starting new work after a managed
+claim, model the chat crashing mid-send, or prove fairness.
