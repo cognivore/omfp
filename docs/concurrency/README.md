@@ -132,3 +132,15 @@ a late reply. The final two checks require a witness of reuse after
 restart and of both runs getting work after the chat ends. This model
 does not limit an ordinary user starting new work after a managed
 claim, model the chat crashing mid-send, or prove fairness.
+
+The same states also test the idle reaper. Suppose no one is watching
+and the provider takes longer than the idle timeout. A queued send has
+no outstanding client call and the last turn appears settled. The first
+check shows the gap. The second keeps the host alive until the provider
+answers. The third must fail to show cleanup remains possible.
+
+```text
+quint verify slots.qnt --backend tlc --step guarded --invariants idleByCalls
+quint verify slots.qnt --backend tlc --step guarded --invariants idleBySends
+quint verify slots.qnt --backend tlc --step guarded --invariants noCleanup
+```

@@ -60,4 +60,11 @@ module slots {
         and (s.withdrawn implies s.first != Done)
   val noResume = not(s.restarted and s.second and s.first == Stopped)
   val noSecond = not(s.chat == Ended and s.first == Done and s.second)
+  // DMN-034. With no watchers and an arbitrarily delayed receipt, the idle
+  // timer can fire in any state. Test whether it could stop a busy host.
+  val looksSettled = not(Set(Appeared, Following).contains(s.chat))
+  val noClientCall = s.chat != Sending
+  val idleByCalls = (looksSettled and noClientCall) implies not(busy(s.chat))
+  val idleBySends = (looksSettled and noClientCall and s.chat != QueuedSend) implies not(busy(s.chat))
+  val noCleanup = s.chat != Ended or not(looksSettled and noClientCall)
 }
