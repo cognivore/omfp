@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INDEX_TOPIC, type JobInfo, jobsTopic, jobTopic, threadTopic } from "@omfp/protocol";
 import type { Client } from "../../../client/src/index.ts";
-import { type TestDaemon, client as wsClient } from "../kernel/support.ts";
+import { type TestDaemon, within, client as wsClient } from "../kernel/support.ts";
 import { jobsDaemon, ManualClock, ORIGIN, REAL_HOST_TIMING, stopDaemons, untilHosted } from "./support.ts";
 
 const clients: Client[] = [];
@@ -29,6 +29,65 @@ function client(test: TestDaemon): Client {
   clients.push(created);
   return created;
 }
+
+// spec: DMN-992, DMN-993, DMN-324, PRT-204
+test("a window cannot lose an accepted message when a new job thread rolls back", async () => {
+  const {
+    test: daemon,
+    k,
+    workspaceIds,
+  } = await jobsDaemon({
+    workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
+    timing: REAL_HOST_TIMING,
+  });
+  const workspaceId = workspaceIds[0] ?? "";
+  const job = "digest";
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("digest", {prompt: {text: "report", thread: "new", model: "fake/unavailable"}})',
+  });
+  const starter = client(daemon);
+  const other = client(daemon);
+  const setting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const invoke = k.methods.call.bind(k.methods);
+  // Hold a real settings request. The script host does not offer model changes.
+  k.methods.call = async (method, params, caller) => {
+    if (method === "thread.set_model") {
+      setting.resolve();
+      await release.promise;
+    }
+    return invoke(method, params, caller);
+  };
+  const pending = Promise.allSettled([starter.call("jobs.run", { workspaceId, job })] as const);
+  try {
+    await within("job settings after the thread host starts", setting.promise);
+    await expect(other.call("jobs.run", { workspaceId, job })).rejects.toMatchObject({
+      failure: { error: { code: "conflict" } },
+    });
+    const [thread] = (await other.call("threads.list", {})).threads;
+    if (!thread) throw new Error("The new job thread did not reach the workspace index.");
+    const threadId = thread.id;
+    const result = await Promise.allSettled([
+      other.call("thread.prompt", { threadId, text: "hang" }),
+      other.call("thread.follow_up", { threadId, text: "later" }),
+      other.call("thread.steer", { threadId, text: "first" }),
+    ]);
+    release.resolve();
+    const [run] = await pending;
+    expect(run.status).toBe("rejected");
+    expect((await other.call("threads.list", {})).threads).toEqual([]);
+    expect((await other.call("jobs.runs", { workspaceId, job })).runs).toMatchObject([
+      { status: "failed", threadId: null },
+    ]);
+    for (const prompt of result)
+      expect(prompt).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+  } finally {
+    release.resolve();
+    k.methods.call = invoke;
+    await pending;
+  }
+});
 
 // spec: DMN-080
 // spec: PRT-041
