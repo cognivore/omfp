@@ -8,7 +8,8 @@ import { join } from "node:path";
 import { threadTopic } from "@omfp/protocol";
 import { CallError } from "../../../client/src/index.ts";
 import { pathName } from "../../src/handoff/pairing.ts";
-import { client, removeDir, testDaemonPaths, until, within } from "./support.ts";
+import { launchChild } from "./child.ts";
+import { type client, removeDir, testDaemonPaths, until, within } from "./support.ts";
 
 type Window = ReturnType<typeof client>;
 type Fault = "request" | "reply" | "hold" | "none";
@@ -20,9 +21,7 @@ function machine() {
   const { dir, dataDir } = paths;
   const workspace = paths.workspaces[0];
   if (!workspace) throw new Error("The handoff fixture needs one workspace.");
-  let child: Bun.Subprocess | undefined;
-  let address: string | undefined;
-  let windows: readonly Window[] = [];
+  let child: Awaited<ReturnType<typeof launchChild>> | undefined;
   let fault: Fault = "none";
   let duplicate: (() => Promise<Response>) | undefined;
   const received = Promise.withResolvers<void>();
@@ -34,8 +33,8 @@ function machine() {
       const body = await request.text();
       const authorization = request.headers.get("authorization") ?? "";
       const forward = () => {
-        if (!address) throw new Error("Cannot forward a handoff while the test receiver is down.");
-        return fetch(address + pathName, {
+        if (!child) throw new Error("Cannot forward a handoff while the test receiver is down.");
+        return fetch(child.address + pathName, {
           method: "POST",
           headers: { authorization, "content-type": "application/json" },
           body,
@@ -57,12 +56,7 @@ function machine() {
     },
   });
   async function crash() {
-    for (const w of windows) w.close();
-    windows = [];
-    address = undefined;
-    if (!child) return;
-    child.kill("SIGKILL");
-    await within("only the fixture daemon to exit", child.exited);
+    await child?.crash();
     child = undefined;
   }
   return {
@@ -73,43 +67,8 @@ function machine() {
     },
     async boot() {
       await crash();
-      const fixture = (name: string) => new URL(`../fixtures/fake-${name}-host.ts`, import.meta.url).pathname;
-      const processUnderTest = Bun.spawn(
-        [
-          process.execPath,
-          new URL("../../src/main.ts", import.meta.url).pathname,
-          "--data",
-          dataDir,
-          "--home",
-          join(dir, "empty"),
-          "--config",
-          dir,
-          "--workspace",
-          workspace,
-          "--listen",
-          "127.0.0.1:0",
-          "--model",
-          "fake/fake",
-          "--thread-host",
-          fixture("thread"),
-          "--workspace-host",
-          fixture("workspace"),
-        ],
-        { stdout: "pipe", stderr: "ignore", env: { HOME: dir, PI_OFFLINE: "1", PATH: process.env.PATH } },
-      );
-      child = processUnderTest;
-      const first = await within("the throwaway daemon address", processUnderTest.stdout.getReader().read());
-      const [url, token] = new TextDecoder().decode(first.value).trim().split(" ");
-      if (!url || !/^ws:\/\/127\.0\.0\.1:\d+\/api\/ws$/.test(url) || !token)
-        throw new Error("The throwaway daemon failed to announce its loopback endpoint. No client connected.");
-      address = url.replace("ws:", "http:").replace("/api/ws", "");
-      const firstWindow = client({ url, token });
-      const secondWindow = client({ url, token });
-      windows = [firstWindow, secondWindow];
-      const [project] = (await firstWindow.call("workspaces.list", {})).workspaces;
-      if (!project) throw new Error("The throwaway daemon did not load the test project.");
-      await secondWindow.call("workspaces.list", {});
-      return { ui: firstWindow, other: secondWindow, workspaceId: project.id };
+      child = await launchChild(paths);
+      return child;
     },
     inject(next: Fault) {
       fault = next;
