@@ -1,9 +1,12 @@
 /** Check exclusive publication and recovery without resending (DMN-1748, PRT-645, DMN-1773). */
 import { expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Commit, SwarmPlan, SwarmView, swarmSpend, swarmStatus } from "@omfp/protocol";
 import { ManualClock } from "../../src/features/jobs/clock.ts";
 import { Store } from "../../src/kernel/store.ts";
-import { RunBook } from "../../src/swarm/book.ts";
+import { RunBook, runLimit } from "../../src/swarm/book.ts";
 import { Dispatcher, type Fleet } from "../../src/swarm/dispatch.ts";
 import type { Integration } from "../../src/swarm/publish.ts";
 
@@ -13,8 +16,10 @@ const base = Commit("a".repeat(40)),
 const fixed = Commit("e".repeat(40));
 function fixture(repair?: "checks" | "conflict") {
   const inputs: (readonly Commit[])[] = [];
-  const store = new Store(":memory:");
-  const book = new RunBook(store);
+  const dir = mkdtempSync(join(tmpdir(), "omfp-outbox-"));
+  const file = join(dir, "test.sqlite");
+  let store = new Store(file);
+  let book = new RunBook(store);
   const clock = new ManualClock(1);
   const checked = Promise.withResolvers<boolean>();
   const sent = Promise.withResolvers<void>();
@@ -95,7 +100,9 @@ function fixture(repair?: "checks" | "conflict") {
     checked,
     sent,
     reached,
-    book,
+    get book() {
+      return book;
+    },
     errors,
     get checks() {
       return checks;
@@ -112,11 +119,15 @@ function fixture(repair?: "checks" | "conflict") {
     status: (id: string) => swarmStatus(book.get(id).view),
     restart() {
       owner.close();
+      store.close();
+      store = new Store(file);
+      book = new RunBook(store);
       owner = restart();
     },
     [Symbol.dispose]() {
       owner.close();
       store.close();
+      rmSync(dir, { recursive: true, force: true });
     },
   };
 }
@@ -181,6 +192,53 @@ test("a stopped publication can record evidence without starting another dispatc
   expect(f.pushes).toBe(1);
   expect(f.errors).toEqual([]);
 });
+
+// spec: DMN-1740, DMN-1748, PRT-645
+test.each(["stopped", "open"] as const)(
+  "inspection at capacity keeps the store reopenable for %s runs",
+  async (mode) => {
+    const stopped = mode === "stopped";
+    using f = fixture();
+    const id = f.start("lost");
+    f.checked.resolve(true);
+    await f.reached.promise;
+    if (stopped) f.owner.control({ action: "stop", runId: id });
+    f.restart();
+    f.sent.resolve();
+    await turn();
+    const before = f.owner.read(id);
+    expect(before.publication?.kind).toBe("unconfirmed");
+    const pause = (name: string) => f.owner.control({ action: "pause", runId: f.start(name) }).runId;
+    const first = pause("first");
+    const others = stopped ? runLimit : runLimit - 1;
+    for (let i = 1; i < others; i++) pause(`other-${i}`);
+    expect(f.book.active()).toHaveLength(runLimit);
+
+    let refusal: unknown;
+    try {
+      f.owner.control({ action: "inspect", runId: id });
+    } catch (error) {
+      refusal = error;
+    }
+    // Restart between recording the inspection and reading the branch.
+    expect(() => f.restart()).not.toThrow();
+    if (stopped) {
+      expect(refusal).toMatchObject({ code: "limit_reached" });
+      expect(f.owner.read(id)).toEqual(before);
+      f.owner.control({ action: "stop", runId: first });
+      f.owner.control({ action: "inspect", runId: id });
+    } else {
+      expect(refusal).toBeUndefined();
+    }
+    expect(f.book.active()).toHaveLength(runLimit);
+    f.accept();
+    await turn();
+    expect(f.status(id)).toBe(stopped ? "stopped" : "done");
+    expect(f.owner.read(id).publication?.kind).toBe("confirmed");
+    expect(f.pushes).toBe(1);
+    expect(f.errors).toEqual([]);
+  },
+);
 
 // spec: DMN-1748
 test("a check interrupted by owner replacement cannot release a later push", async () => {
