@@ -193,6 +193,39 @@ test("a prompt job makes a thread per run, or reuses its own thread", async () =
   await untilLog(s.log, "the fourth reuse run", (state) => view(state, "daily").lastRun?.id === fourth.id);
 });
 
+// spec: DMN-324, DMN-326, DMN-990, DMN-1452
+test.each(["manual", "restored", "redeclared", "description"] as const)(
+  "a queued service start belongs to its original declaration (%s)",
+  async (change) => {
+    const s = await setup();
+    const service = job({ command: "true", trigger: "service" });
+    const manual = job({ command: "true" });
+    const apply = (task: JobDefinition) => s.declared.apply(s.workspaceId, registry({ task }));
+    apply(service);
+    if (change === "description") apply({ ...service, description: "same service" });
+    else {
+      if (change === "redeclared") s.declared.apply(s.workspaceId, registry({}));
+      else apply(manual);
+      if (change !== "manual") apply(service);
+    }
+    // Both snapshots have reached the scheduler before its startup microtasks run.
+    await Promise.resolve();
+    const saved = () => s.declared.runs(s.workspaceId, "task", undefined, undefined).runs;
+    if (change === "manual") {
+      expect(saved().map((r) => r.trigger)).toEqual([]);
+      await s.declared.run(s.workspaceId, "task", { kind: "user" });
+    }
+    await untilLog(
+      s.log,
+      "the current declaration to finish",
+      (state) => view(state, "task").lastRun?.status === "succeeded",
+    );
+    expect(saved().map((r) => [r.trigger, r.status])).toEqual([
+      [change === "manual" ? "manual" : "service", "succeeded"],
+    ]);
+  },
+);
+
 // spec: PRT-350
 // spec: DMN-990
 test("jobs.enable overrides a declaration until it changes; a removed job is torn down", async () => {
