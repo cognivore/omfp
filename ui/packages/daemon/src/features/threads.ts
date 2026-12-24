@@ -82,6 +82,14 @@ export function promptAccepted(k: KernelContext, thread: ThreadRuntime, accepted
 /** The listeners of {@link onWindowMessage}, per kernel. */
 const windowListeners = new WeakMap<KernelContext, Set<(thread: ThreadRuntime) => void>>();
 
+// DMN-992. A newly indexed job thread can still be removed on startup
+// failure. No second sender should get a successful receipt in that window.
+const startingJobs = new WeakSet<ThreadRuntime>();
+export function reserveJobPrompt(thread: ThreadRuntime): Disposable {
+  startingJobs.add(thread);
+  return { [Symbol.dispose]: () => startingJobs.delete(thread) };
+}
+
 /** Calls `listener` with every thread a window sends a message, a steer, a follow-up or a command (AGT-425). */
 export function onWindowMessage(k: KernelContext, listener: (thread: ThreadRuntime) => void): void {
   let listeners = windowListeners.get(k);
@@ -98,6 +106,11 @@ export function onWindowMessage(k: KernelContext, listener: (thread: ThreadRunti
  */
 export function checkSender(k: KernelContext, thread: ThreadRuntime, call: CallContext): void {
   thread.requireIndependent();
+  if (startingJobs.has(thread))
+    throw new RpcFailure(
+      "conflict",
+      "The job is still starting this thread. Nothing was sent. Wait for its first message and try again.",
+    );
   if (call.principal.kind !== "window") return;
   if (thread.row.readOnly) {
     throw new RpcFailure(

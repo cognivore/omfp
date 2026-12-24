@@ -87,6 +87,27 @@ test("a window cannot lose an accepted message when a new job thread rolls back"
     k.methods.call = invoke;
     await pending;
   }
+
+  // With valid settings a successful first prompt releases the thread to the other window.
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("digest", {prompt: {text: "report", thread: "new"}})',
+  });
+  const { threadId } = await starter.call("jobs.run", { workspaceId, job });
+  if (!threadId) throw new Error("The accepted prompt must keep its thread.");
+  other.subscribe(threadTopic(threadId));
+  await untilHosted(other, "the job's first reply", (m) => {
+    const state = m.thread(threadId)?.state;
+    return !!state?.settled && state.transcript.length === 2;
+  });
+  expect(await other.call("thread.prompt", { threadId, text: "later" })).toMatchObject({ agentInvoked: true });
+  await untilHosted(other, "the second reply", (m) => m.thread(threadId)?.state.transcript.length === 4);
+  expect(other.model.thread(threadId)?.state.transcript.map((row) => row.message.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+  ]);
 });
 
 // spec: DMN-080
