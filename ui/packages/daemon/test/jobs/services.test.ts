@@ -8,11 +8,12 @@ import { afterEach, beforeEach, expect, setDefaultTimeout, test } from "bun:test
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { isObject, type ThreadState } from "@omfp/core";
-import { INDEX_TOPIC, threadTopic } from "@omfp/protocol";
+import { INDEX_TOPIC, jobsTopic, threadTopic } from "@omfp/protocol";
 import type { Client } from "../../../client/src/index.ts";
+import { AgentMethods } from "../../src/features/agents/contract.ts";
 import { DEFAULT_PATTERN_TIMEOUT_MS } from "../../src/features/jobs/contract.ts";
-import { client as wsClient } from "../kernel/support.ts";
-import { jobsDaemon, REAL_HOST_TIMING, stopDaemons, untilHosted } from "./support.ts";
+import { within, client as wsClient } from "../kernel/support.ts";
+import { jobsDaemon, ManualClock, ORIGIN, REAL_HOST_TIMING, stopDaemons, untilHosted } from "./support.ts";
 
 const MODEL = { faux: new URL("./faux-services.ts", import.meta.url).pathname };
 const PI_ENV = ["PI_CODING_AGENT_DIR", "PI_OFFLINE"] as const;
@@ -277,3 +278,99 @@ test("read job:// lists the thread's jobs and reads one by name, paged; other to
   writeFileSync(join(folder, "go-uri"), "");
   await untilReply(c, threadId, `heard: Background job ${id} (lister) exited with code 0`);
 });
+
+// spec: DMN-324, DMN-992
+test.each(["manual", "scheduled"] as const)(
+  "a %s job cannot reuse a thread while Pi prepares a window's turn",
+  async (trigger) => {
+    const clock = new ManualClock(ORIGIN);
+    const {
+      test: daemon,
+      k,
+      workspaceIds,
+    } = await jobsDaemon({
+      threadHost: new URL("../../src/hosts/thread.ts", import.meta.url),
+      workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
+      timing: REAL_HOST_TIMING,
+      model: MODEL,
+      clock,
+      idleTimeoutMs: 0,
+    });
+    const workspaceId = workspaceIds[0] ?? "";
+    const job = "digest";
+    await k.workspaces.require(workspaceId).eval({
+      name: job,
+      code: 'ctx.jobs.define("digest", {schedule: "*/5 * * * *", prompt: {text: "report", thread: "reuse"}})',
+    });
+    const user = wsClient(daemon.daemon, { name: "user" }),
+      owner = wsClient(daemon.daemon, { name: "jobs" });
+    clients.push(user, owner);
+    owner.subscribe(jobsTopic(workspaceId));
+    const first = await owner.call("jobs.run", { workspaceId, job });
+    const threadId = first.threadId;
+    if (!threadId) throw new Error("The first digest did not create its thread.");
+    await untilHosted(
+      owner,
+      "the first digest",
+      (m) => m.workspaceJobs.get(workspaceId)?.state.jobs[0]?.lastRun?.id === first.id,
+    );
+    user.subscribe(threadTopic(threadId));
+    const preparing = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const call = k.methods.call.bind(k.methods);
+    k.methods.call = async (method, params, caller) => {
+      if (method === AgentMethods.context) {
+        // Pi is in before_agent_start. Hold only the first context lookup.
+        k.methods.call = call;
+        preparing.resolve();
+        await release.promise;
+      }
+      return call(method, params, caller);
+    };
+    const sent = Promise.allSettled([user.call("thread.prompt", { threadId, text: "window" })] as const);
+    try {
+      await within("Pi to request the workspace context", preparing.promise);
+      expect(k.threads.require(threadId).state.settled).toBe(true);
+      if (trigger === "manual") {
+        const [attempt] = await Promise.allSettled([owner.call("jobs.run", { workspaceId, job })]);
+        expect(attempt).toMatchObject({
+          status: "rejected",
+          reason: { failure: { error: { code: "conflict" } } },
+        });
+        expect((await owner.call("jobs.runs", { workspaceId, job })).runs).toHaveLength(1);
+      } else {
+        clock.advance(5 * 60_000);
+        const scheduled = async () => {
+          const deadline = performance.now() + 5000;
+          do {
+            const { runs } = await owner.call("jobs.runs", { workspaceId, job });
+            const tick = runs.find((r) => r.trigger === "schedule");
+            if (tick) return tick;
+          } while (performance.now() < deadline);
+          throw new Error("The digest schedule left no record in jobs.runs.");
+        };
+        expect(await scheduled()).toMatchObject({ status: "skipped", reason: "busy" });
+      }
+    } finally {
+      release.resolve();
+      k.methods.call = call;
+      await sent;
+    }
+    expect((await sent)[0].status).toBe("fulfilled");
+    await untilHosted(user, "the user's reply", (m) => {
+      const state = m.thread(threadId)?.state;
+      return (
+        !!state?.settled &&
+        state.transcript.at(-1)?.message.role === "assistant" &&
+        JSON.stringify(state.transcript.at(-2)?.message.content ?? "").includes("window")
+      );
+    });
+    const next = await owner.call("jobs.run", { workspaceId, job });
+    expect(next.threadId).toBe(threadId);
+    await untilHosted(
+      owner,
+      "the digest after settlement",
+      (m) => m.workspaceJobs.get(workspaceId)?.state.jobs[0]?.lastRun?.id === next.id,
+    );
+  },
+);
