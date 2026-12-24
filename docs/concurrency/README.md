@@ -61,3 +61,27 @@ queue at depth 8. Forgetting the refusal allowed a duplicate to start
 after the other job released its slot. Remembering only in memory added
 one restart to that trace. The model omits distinct attempt numbers,
 storage limits, other worker failures and real transport timing.
+
+## Can an old copy reopen a handoff?
+
+In [handoff.qnt](handoff.qnt), a window reads a draft and prepares to
+start it while another window can dismiss or accept it. A failed
+startup before the first prompt can restore the draft with a new review.
+The first window may still hold its original review. The same envelope
+can arrive a second time before or after a decision. A restart
+invalidates old reviews while retaining the link.
+
+```text
+quint verify handoff.qnt --backend tlc --step overwrite --invariants safe
+quint verify handoff.qnt --backend tlc --step stale --invariants safe
+quint verify handoff.qnt --backend tlc --step guarded --invariants safe
+quint verify handoff.qnt --backend tlc --step guarded --invariants noStart
+quint verify handoff.qnt --backend tlc --step guarded --invariants noLateCopy
+```
+
+Only the third check should pass. TLC exhausted 41 states at depth 7.
+Blind overwrite reopens a dismissed draft. Trusting an earlier read
+allows a stale start. The last two checks establish reachability of a
+prompt and of a late duplicate with an obsolete review. The model
+combines dismissal and expiry, treats attachment as one decision,
+and omits the sender's local database, receipt eviction and return trips.
