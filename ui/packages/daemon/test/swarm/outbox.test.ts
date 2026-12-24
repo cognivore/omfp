@@ -9,6 +9,7 @@ import { Store } from "../../src/kernel/store.ts";
 import { RunBook, runLimit } from "../../src/swarm/book.ts";
 import { Dispatcher, type Fleet } from "../../src/swarm/dispatch.ts";
 import type { Integration } from "../../src/swarm/publish.ts";
+import { orders } from "../orders.ts";
 
 const base = Commit("a".repeat(40)),
   patch = Commit("b".repeat(40)),
@@ -239,6 +240,62 @@ test.each(["stopped", "open"] as const)(
     expect(f.errors).toEqual([]);
   },
 );
+
+// spec: DMN-1745, DMN-1748, PRT-645
+test("each order of Stop, acceptance, a broken connection and restart sends the checked update once", async () => {
+  let seed = 0;
+  for (const events of orders(["stop", "accept", "disconnect", "restart"] as const)) {
+    using f = fixture();
+    const id = f.start("lost");
+    f.checked.resolve(true);
+    await f.reached.promise;
+    const fault = new Error("The push result did not reach the sender.");
+    const history = [`seed ${seed++}`];
+    let accepted = false;
+    let evidence: "confirmed" | "unconfirmed" | undefined;
+    for (const event of events) {
+      history.push(event);
+      switch (event) {
+        case "stop":
+          f.owner.control({ action: "stop", runId: id });
+          break;
+        case "accept":
+          accepted = true;
+          f.accept();
+          break;
+        case "disconnect":
+          f.sent.reject(fault);
+          break;
+        case "restart":
+          f.restart();
+          break;
+      }
+      // Only the first owner to read the branch can record an observation.
+      if (event === "disconnect" || event === "restart") evidence ??= accepted ? "confirmed" : "unconfirmed";
+      await turn();
+      const trace = history.join(" → ");
+      expect(f.book.get(id).view.publication, trace).toEqual({
+        kind: evidence ?? "sending",
+        from: base,
+        commit: combined,
+      });
+      expect(f.pushes, trace).toBe(1);
+    }
+    if (evidence === "unconfirmed") {
+      f.owner.control({ action: "inspect", runId: id });
+      await turn();
+    }
+    f.restart();
+    await turn();
+    const trace = history.join(" → ");
+    expect(f.status(id), trace).toBe("stopped");
+    expect(f.owner.read(id).publication?.kind, trace).toBe("confirmed");
+    expect(f.checks, trace).toBe(1);
+    expect(f.pushes, trace).toBe(1);
+    expect(f.errors, trace).toEqual([fault]);
+  }
+  expect(seed).toBe(24);
+});
 
 // spec: DMN-1748
 test("a check interrupted by owner replacement cannot release a later push", async () => {

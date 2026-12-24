@@ -324,3 +324,13 @@ a moved branch, or push after Stop. The last two checks must reach
 confirmation after inspection and a full store after Stop. The model
 has a single candidate and one unrelated branch change. It omits repair,
 simultaneous branches and movement after a confirmed push.
+
+Replay all 24 orderings of a disconnect, acceptance, Stop and a restart
+against the dispatcher and a temporary SQLite file. The branch is
+scripted here. Separate tests use a real bare repository. They lose
+the connection immediately before or after a local Git update, fail
+the next read and count changes in the target's reflog after inspection.
+
+```text
+bun test --cwd ui packages/daemon/test/swarm/outbox.test.ts packages/daemon/test/swarm/git.test.ts
+```
