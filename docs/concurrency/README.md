@@ -175,6 +175,18 @@ The model permits one failed deletion. It assumes an unexpired draft
 and a functioning database on retry. It does not check for orphan
 threads after an abrupt crash during creation.
 
+The process test fills 256 positions using the real mailbox, then adds a
+SQLite trigger on the temporary receiver that aborts deletion of the
+oldest receipt. The window sees a failed Start or Dismiss. After removing
+the fault and restarting, a second window must be able to open the
+original draft and make the choice. This injects a statement error. A
+failed disk, torn pages and a lost acknowledgement of COMMIT itself
+are outside this test.
+
+```text
+bun test --cwd ui packages/daemon/test/kernel/handoff-histories.test.ts -t 'failed receipt deletion'
+```
+
 ## Who owns the last slot?
 
 [slots.qnt](slots.qnt) starts with one account and one node. A chat may

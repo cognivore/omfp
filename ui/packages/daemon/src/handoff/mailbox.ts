@@ -57,10 +57,21 @@ export class Mailbox {
     store.migrate("chat_handoffs", migrations);
     this.#db = store.db;
     this.#clock = clock;
-    this.#expire();
+    this.#update();
   }
   close() {
     this.#cancel?.();
+  }
+  /** Commit the change and receipt eviction together. A failed attachment
+   * removes its thread, so its link must roll back too. Keep the old expiry
+   * alarm until the database confirms the new earliest deadline. */
+  #update(change?: () => void) {
+    const next = this.#db.transaction(() => {
+      change?.();
+      return this.#expire();
+    })();
+    this.#cancel?.();
+    if (next) this.#cancel = this.#clock.at(next.at + day, () => this.#update());
   }
   #expire() {
     const db = this.#db;
@@ -71,18 +82,14 @@ export class Mailbox {
     db.query(
       "DELETE FROM chat_handoffs WHERE rowid IN (SELECT rowid FROM chat_handoffs WHERE state!='draft' ORDER BY rowid DESC LIMIT -1 OFFSET 256)",
     ).run();
-    this.#cancel?.();
-    const next = db
-      .query<{ at: number }, []>("SELECT at FROM chat_handoffs WHERE state='draft' ORDER BY at LIMIT 1")
-      .get();
-    if (next) this.#cancel = this.#clock.at(next.at + day, () => this.#expire());
+    return db.query<{ at: number }, []>("SELECT at FROM chat_handoffs WHERE state='draft' ORDER BY at LIMIT 1").get();
   }
   get(id: string): Readonly<decode.Of<typeof Row>> | undefined {
     const row = this.#db.query("SELECT * FROM chat_handoffs WHERE id=?").get(id);
     if (!row) return;
     const entry = Row(row);
     if (entry.state === "draft" && expires(entry) <= this.#clock.now()) {
-      this.#expire();
+      this.#update();
       return this.get(id);
     }
     return Object.freeze(entry);
@@ -151,7 +158,7 @@ export class Mailbox {
         delivery ? null : prompt,
         delivery ? null : randomBytes(32).toString("hex"),
       );
-    this.#expire();
+    this.#update();
     return false;
   }
   #room(revision: string) {
@@ -166,15 +173,16 @@ export class Mailbox {
         "UPDATE chat_handoffs SET state='draft',threadId=NULL,prompt=?,grantKey=? WHERE id=? AND threadId=? AND state='received'",
       )
       .run(draft.prompt, randomBytes(32).toString("hex"), draft.id, threadId);
-    this.#expire();
+    this.#update();
   }
   finish(draft: Draft, threadId: string | null) {
-    const change = this.#db
-      .query(
-        `UPDATE chat_handoffs SET ${newest},state=?,prompt=NULL,grantKey=NULL,threadId=? WHERE id=? AND state='draft' AND grantKey=? AND at>?`,
-      )
-      .run(threadId ? "received" : "closed", threadId, draft.id, draft.grantKey, this.#clock.now() - day);
-    if (change.changes !== 1) unavailable();
-    this.#expire();
+    this.#update(() => {
+      const change = this.#db
+        .query(
+          `UPDATE chat_handoffs SET ${newest},state=?,prompt=NULL,grantKey=NULL,threadId=? WHERE id=? AND state='draft' AND grantKey=? AND at>?`,
+        )
+        .run(threadId ? "received" : "closed", threadId, draft.id, draft.grantKey, this.#clock.now() - day);
+      if (change.changes !== 1) unavailable();
+    });
   }
 }
