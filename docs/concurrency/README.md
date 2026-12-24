@@ -289,3 +289,12 @@ The controls return a draft twice, admit an edit during Stop or leave
 a sent draft in the queue. All three destinations must be reachable.
 The model has one draft and assumes a known terminal result. It makes
 no durability claim about a queue held in a worker's memory.
+
+Run the 120 orderings of Promote, Remove, Finish and the two Stop
+invocations against `NativeConversation`. The observer uses the first
+operation and the order of Finish and Stop to predict the accepted
+edits, worker inputs and withdrawn images.
+
+```text
+bun test --cwd ui packages/daemon/test/agent/native.test.ts
+```

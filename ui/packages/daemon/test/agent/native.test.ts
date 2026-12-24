@@ -1,8 +1,10 @@
 // Races at the boundary between accepting, stopping and settling native work (DMN-1729).
 import { expect, test } from "bun:test";
 import { activity, type ThreadEvent } from "@omfp/core";
+import type { Withdrawn } from "../../src/agent/conversation.ts";
 import { NativeConversation, type Turn } from "../../src/native/conversation.ts";
 import { RpcFailure } from "../../src/rpc.ts";
+import { orders } from "../orders.ts";
 import { Signals } from "../workspace/harness.ts";
 
 function open() {
@@ -27,6 +29,68 @@ function open() {
   );
   return { agent, events, settled, turns };
 }
+
+// spec: DMN-1729, DMN-1772
+test("two windows cannot both take a draft in any order of edits, completion and Stop", async () => {
+  const image = { type: "image", mimeType: "image/png", data: "AAAA" } as const;
+  const draft = { text: "later", images: [image] };
+  const edit = { message: draft.text, queue: "followUp" } as const;
+  const events = ["promote", "remove", "finish", "left", "right"] as const;
+  let seed = 0;
+  for (const sequence of orders(events)) {
+    const trace = `seed ${seed++}: ${sequence.join(" → ")}`;
+    const sent: Withdrawn["after"] = [];
+    const replies: Promise<Withdrawn>[] = [];
+    const end = Promise.withResolvers<void>();
+    let settlements = 0;
+    const agent = new NativeConversation(
+      {
+        async run(message, turn) {
+          turn.accept();
+          if (message.text === "first") await end.promise;
+          else sent.push(message);
+        },
+      },
+      (event) => {
+        if (activity(event)?.type === "agent_settled") settlements++;
+      },
+    );
+    await agent.say({ text: "first", when: "alone" });
+    await agent.say({ ...draft, when: "after" });
+    const edits: string[] = [];
+    for (const op of sequence) {
+      if (op === "left" || op === "right") replies.push(agent.stop(null));
+      else if (op === "finish") {
+        end.resolve();
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      } else {
+        try {
+          if (op === "remove") agent.queue.queueRemove(edit);
+          else agent.queue.queuePromote(edit);
+          edits.push(op);
+        } catch (error) {
+          if (!(error instanceof RpcFailure) || (error.code !== "conflict" && error.code !== "not_found")) throw error;
+        }
+      }
+    }
+
+    // Both edits name the original follow-up. At most the first can take it.
+    // A Stop invocation freezes drafts even before the terminal event.
+    const stop = Math.min(sequence.indexOf("left"), sequence.indexOf("right"));
+    const finish = sequence.indexOf("finish");
+    const first = sequence[0];
+    expect(edits, trace).toEqual(first === "promote" || first === "remove" ? [first] : []);
+    const dispatched = first !== "remove" && finish < stop;
+    expect(sent, trace).toEqual(dispatched ? [draft] : []);
+    const withdrawn = first !== "remove" && stop < finish;
+    expect(await Promise.all(replies), trace).toEqual([
+      { soon: withdrawn && first === "promote" ? [draft] : [], after: withdrawn && first !== "promote" ? [draft] : [] },
+      { soon: [], after: [] },
+    ]);
+    expect(settlements, trace).toBe(dispatched ? 2 : 1);
+  }
+  expect(seed).toBe(120);
+});
 
 // spec: DMN-1729
 test("failed admission is invisible, queued work is ordered and late output never reaches the next turn", async () => {
