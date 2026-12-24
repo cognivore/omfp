@@ -1140,5 +1140,5 @@ export class DeclaredJobs {
 /** A reused thread that cannot take a prompt now (DMN-992). */
 function isBusy(thread: ThreadRuntime): boolean {
   const state = thread.state;
-  return state.process.state === "starting" || !state.settled || state.interactions.length > 0;
+  return thread.sending() || state.process.state === "starting" || !state.settled || state.interactions.length > 0;
 }

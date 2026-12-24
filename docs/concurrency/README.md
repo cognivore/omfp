@@ -467,3 +467,12 @@ The controls wait for the start event or keep treating a settled thread
 as busy. The last two checks must reach reuse and a collision during
 preparation. This omits queues and the time before the worker gets the
 user's prompt.
+
+Replay with two WebSocket clients, the actual Pi host, the scripted
+provider and a manual scheduler clock. The test holds the workspace
+context call from Pi's `before_agent_start` hook. It checks both ways
+of starting the job, releases the user turn and proves reuse afterwards.
+
+```text
+bun test --cwd ui packages/daemon/test/jobs/services.test.ts -t 'cannot reuse'
+```
