@@ -488,3 +488,23 @@ of starting the job, releases the user turn and proves reuse afterwards.
 ```text
 bun test --cwd ui packages/daemon/test/jobs/services.test.ts -t 'cannot reuse'
 ```
+
+## Two coordinators, one remote account
+
+Combine the slot and receipt checks with three isolated daemons. Both
+coordinators see the only slot free. Hold both assignments at the
+loopback proxies, release one, wait for the worker and deliver the
+other. Repeat the admitted assignment while it runs, stop it, and
+redeliver both packets. Compare the receiver's SQLite rows and thread
+IDs with the two originating runs. A new numbered attempt can then
+use the slot.
+
+```text
+bun test --cwd ui packages/daemon/test/kernel/capacity-histories.test.ts
+```
+
+Seeds 0 and 1 choose the first sender. Seeds 2 and 3 include a receiver
+restart before the late copies. The daemons use distinct temporary
+directories and a scripted native SDK. All run on one machine.
+The existing pool tests also restart both ends after a missed reply
+and while a cancellation is disconnected.

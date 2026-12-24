@@ -1,9 +1,9 @@
 /** A test loopback link can hold a result in flight while both daemons restart (DMN-1758). */
 import { route } from "../../src/peer/channel.ts";
-import { RequestBody, ResponseBody } from "../../src/peer/protocol.ts";
+import { type Command, RequestBody, ResponseBody } from "../../src/peer/protocol.ts";
 import { within } from "./support.ts";
 
-export function wire(port: () => number) {
+export function wire(port: () => number, beforeSend?: (cmd: Extract<Command, { action: "send" }>) => Promise<void>) {
   const actions: string[] = [];
   let offline = false,
     hold = false;
@@ -21,6 +21,7 @@ export function wire(port: () => number) {
         if (command.action === "stop") rejected.resolve();
         return new Response(null, { status: 503 });
       }
+      if (command.action === "send" && beforeSend) await beforeSend(command);
       const response = await fetch(`http://127.0.0.1:${port()}${route}`, {
         method: "POST",
         body,
