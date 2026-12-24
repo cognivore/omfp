@@ -1,0 +1,35 @@
+# What survives a retry in OMFP?
+
+Written with OpenAI Codex (GPT-6). Reasoning effort unavailable.
+
+If one machine answers that it was too busy to start a task, the sender
+can ask another machine to do it. A late copy of the first message must
+then be harmless. If the answer never arrives, the sender has less
+information. It must check the original attempt before it can say what
+happened.
+
+## What to check
+
+These are the observations to compare against the daemon at `fb293633`.
+Paths below are relative to `ui/packages/daemon/src`. A restart preserves
+committed rows and loses in-memory decisions. The network can delay, drop,
+repeat and reorder whole requests or replies. The peers keep their own
+clocks. Tests advance them explicitly where a deadline matters.
+
+| What the user can count on | Where to check |
+| --- | --- |
+| A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
+| While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
+| Two runs competing for the last slot cannot both use it. A late result cannot win after cancellation or expiry. An uncertain attempt or an unconfirmed stop still occupies its slot after restart. | DMN-1740, DMN-1741, DMN-1758, DMN-1768, AGT-531 through AGT-533. `swarm/dispatch.ts` Dispatcher, `swarm/schedule.ts` decide and finish, `swarm/control.ts` recover |
+| A parent gets each child report once, on its own conversation. A rejected send leaves the reports available. A guide sent during a turn belongs to a later turn. | AGT-530, AGT-537, AGT-543. `swarm/schedule.ts` inbox and finish, `swarm/message.ts` message |
+| Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
+| One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
+| A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
+| One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` Approvals, `features/approvals.ts` and the workspace registry |
+
+These are safety checks. They assume an intact SQLite file, one kernel
+owner of each data directory, and normal protocol peers. They make no
+promise of eventual progress during an outage, permanent handoff deduplication
+after the 256-receipt window, or exactly-once execution by an external
+provider. A reply is evidence of what the client was told. Reopen the store
+and count calls at the worker boundary to check what actually happened.
