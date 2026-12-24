@@ -30,7 +30,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
 | A job that creates a thread gets its first message. A concurrent window cannot be told that its message was accepted and then lose that message when job setup rolls back. | DMN-992, DMN-993. `kernel/kernel.ts` threads.create and remove, `features/jobs/declared.ts` startPrompt and applySettings, `features/threads.ts` checkSender, `kernel/threads.ts` call |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
-| One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` Approvals, `features/approvals.ts` and the workspace registry |
+| One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
 
 These are safety checks. They assume an intact SQLite file, one kernel
 owner of each data directory, and normal protocol peers. They make no
@@ -405,3 +405,32 @@ prompts, the thread ID and the final durable status.
 ```text
 bun test --cwd ui packages/daemon/test/swarm/histories.test.ts -t 'only accepted reports'
 ```
+
+## Can two windows answer the same question?
+
+The earlier independent-harnesses study used activations 7, 8 and 9.
+The third publishes the first definition again. [questions.qnt](questions.qnt)
+adds two competing answers to a single question. Compare the decision
+at the end of a delayed check with the current profile, question and
+tool activation. A completed call can of course outlive its old catalog.
+
+```text
+quint verify questions.qnt --backend tlc --step twice --invariants safe
+quint verify questions.qnt --backend tlc --step sameBody --invariants safe
+quint verify questions.qnt --backend tlc --step earlyCheck --invariants safe
+quint verify questions.qnt --backend tlc --step forgetStop --invariants safe
+quint verify questions.qnt --backend tlc --step guarded --invariants safe
+quint verify questions.qnt --backend tlc --step guarded --invariants noSuccess
+quint verify questions.qnt --backend tlc --step guarded --invariants noRestoration
+quint verify questions.qnt --backend tlc --step guarded --invariants noRetirement
+```
+
+Only the fifth check should pass. It exhausted 48 states at depth 7.
+The controls accept two answers, compare just the tool definition,
+check before waiting or forget Stop. The covers reach a successful
+call, a restored definition during an unresolved check and retirement.
+This is a common model for two different paths. The harness question
+has a profile check and the workspace question also has an activation
+check. Resolving the dialog does not mean the tool ran. Count the effects
+separately. This model omits the provider's own UI and changes during
+an already executing tool.
