@@ -5,6 +5,13 @@ import { connectTools } from "./tool-client.ts";
 
 let tools: Awaited<ReturnType<typeof connectTools>>;
 const bridge = process.argv.find((arg) => arg.startsWith("startup-"));
+// DMN-1750. Let a test hold the app-server receipt, or the end of the
+// previous turn while a client queues its follow-up.
+const gate = process.argv.find((arg) => /^gate-\d+$/.test(arg))?.slice(5);
+async function waitForGate(stage: "end" | "receipt") {
+  const response = await fetch(`http://127.0.0.1:${gate}/${stage}`, { signal: AbortSignal.timeout(10000) });
+  if (!response.ok) throw new Error(`The slot fixture failed to release the ${stage} gate.`);
+}
 
 const id = "thread-native";
 let logins = 0;
@@ -117,6 +124,7 @@ for await (const line of console) {
     case "turn/start": {
       const text = Array.isArray(params.input) && isObject(params.input[0]) ? params.input[0].text : undefined;
       if (params.threadId !== id || typeof text !== "string") throw new Error("Wrong thread or inputs");
+      if (gate && (text === "await receipt" || text === "refuse")) await waitForGate("receipt");
       if (text === "refuse") {
         send({ id: frame.id, error: { code: -32602, message: "sensitive diagnostic" } });
         break;
@@ -128,6 +136,7 @@ for await (const line of console) {
         item: { type: "agentMessage", id: "cross", text: "cross-thread" },
       });
       result({ turn: { id: turnId, status: "inProgress" } });
+      if (gate && text === "before follow-up") await waitForGate("end");
       if (text.startsWith("tool:") && tools) {
         finish(await tools.invoke(text.slice(5)));
         break;

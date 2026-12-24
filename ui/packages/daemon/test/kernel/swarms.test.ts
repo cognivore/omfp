@@ -6,7 +6,7 @@ import { Commit, SwarmPlan, swarmSpend, swarmStatus, threadTopic } from "@omfp/p
 import { lastAssistantText } from "../../src/features/agents/wait.ts";
 import { git, initialize, repository } from "../swarm/repository.ts";
 import { configured, waitFor } from "./profiles.ts";
-import { client, RawSocket, removeDir, until } from "./support.ts";
+import { client, RawSocket, removeDir, until, within } from "./support.ts";
 
 type Client = ReturnType<typeof client>;
 async function planFor(c: Client, slots = 2) {
@@ -311,6 +311,70 @@ test("a shared turn allowance survives a restart and an explicit increase finish
     removeDir(t);
   }
 }, 30000);
+
+// spec: DMN-1750, AGT-531
+test.each(["initial", "refused", "queued"] as const)(
+  "an ordinary send holds the last account slot until the provider answers (%s)",
+  async (kind) => {
+    const f = configured();
+    const first = Promise.withResolvers<void>();
+    const sent = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const gate = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname === "/end") await first.promise;
+        else {
+          sent.resolve();
+          await release.promise;
+        }
+        return new Response(null);
+      },
+    });
+    f.write([f.claude, { ...f.codex, command: [...f.codex.command, `gate-${gate.port}`] }]);
+    const t = await f.launch();
+    const c = client(t.daemon);
+    try {
+      const { workspaceId, pool, ...plan } = await planFor(c, 1);
+      const home = pool.find((member) => member.name === "Home");
+      if (!home) throw new Error("The shared-slot test requires the scripted provider.");
+      const { id: threadId } = await c.call("harnesses.create", { workspaceId, offer: home.offer, access: "full" });
+      const text = kind === "refused" ? "refuse" : "await receipt";
+      if (kind === "queued") {
+        await c.call("thread.prompt", { threadId, text: "before follow-up" });
+        await c.call("thread.follow_up", { threadId, text });
+        first.resolve();
+      }
+      const call = kind === "queued" ? Promise.resolve() : c.call("thread.prompt", { threadId, text });
+      const result = Promise.allSettled([call] as const);
+      await within("the ordinary turn to reach the provider", sent.promise);
+      const { runId } = await c.call("swarms.start", {
+        ...plan,
+        workspaceId,
+        pool,
+        tasks: [{ id: "one", goal: "read", on: home.name }],
+      });
+      const held = await c.call("swarms.get", { runId });
+      expect(held.jobs[0]).toMatchObject({ attempt: 0, step: { kind: "queued" } });
+      release.resolve();
+      const [answer] = await result;
+      if (kind === "refused")
+        expect(answer).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("refused") } });
+      else if (answer.status === "rejected") throw answer.reason;
+      const done = await waitFor(c, runId, (v) => swarmStatus(v) === "done");
+      expect(done.jobs[0]?.attempt).toBe(1);
+    } finally {
+      first.resolve();
+      release.resolve();
+      c.close();
+      await t.stop();
+      await gate.stop(true);
+      removeDir(t);
+    }
+  },
+  30000,
+);
 
 // spec: DMN-1750
 test("ordinary Pi jobs occupy the named node before a managed CLI gets a slot", async () => {
