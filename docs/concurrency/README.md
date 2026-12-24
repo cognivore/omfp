@@ -21,6 +21,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
 | While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
+| At the 256-receipt limit a new decision must make room. If that write fails before the first prompt and the new thread is removed, an unexpired draft must not become a link to the missing thread. Reopening must find the draft or its own thread. | DMN-1800, DMN-1801, DMN-1806. `handoff/mailbox.ts` finish and expire, `features/handoffs.ts` attach, `features/threads.ts` cleanup on attach failure |
 | Two runs competing for the last slot cannot both use it. A late result cannot win after cancellation or expiry. An uncertain attempt or an unconfirmed stop still occupies its slot after restart. | DMN-1740, DMN-1741, DMN-1758, DMN-1768, AGT-531 through AGT-533. `swarm/dispatch.ts` Dispatcher, `swarm/schedule.ts` decide and finish, `swarm/control.ts` recover |
 | If a normal chat has already sent a turn to a provider, a managed run must count that work while the provider decides whether to accept it. A refusal should free the slot. This also applies when the thread takes its next queued message. | DMN-1750, AGT-531. `swarm/local.ts` otherUsage, `features/lifecycle.ts` hasPendingWork, `kernel/threads.ts` call and `native/conversation.ts` say and run |
 | An ordinary Pi turn still owns its slot between acceptance and the first visible start event. A command handled without a turn must leave the slot usable. | DMN-1750, DMN-1723. `hosts/thread.ts` say and session subscription, `kernel/threads.ts` callHost, `swarm/dispatch.ts` wake and `swarm/local.ts` otherUsage |
@@ -148,6 +149,31 @@ Append `-t 'seed 6'` to replay just the lost reply with both restarts.
 ```text
 bun test --cwd ui packages/daemon/test/kernel/handoff-histories.test.ts
 ```
+
+## What if making room for a handoff receipt fails?
+
+[prune.qnt](prune.qnt) starts with one pending draft and 256 older
+receipts. Start and Dismiss both consume the draft. A separate deletion
+removes the oldest receipt. On an error during attachment the caller
+removes the new thread before sending anything. Keep the two writes in
+one transaction so the error also leaves the draft available.
+
+```text
+quint verify prune.qnt --backend tlc --step split --invariants linked # trace
+quint verify prune.qnt --backend tlc --step split --invariants retryable # trace
+quint verify prune.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify prune.qnt --backend tlc --step guarded --invariants noRetry # trace
+quint verify prune.qnt --backend tlc --step guarded --invariants noLostReply # trace
+quint verify prune.qnt --backend tlc --step guarded --invariants noDismissal # trace
+```
+
+The guarded search finished at depth 7 with 27 states. Separating the
+writes leaves a link to a removed thread or makes a failed dismissal
+final. The final three traces require a successful retry, a committed
+link after a restart without the reply, and a completed dismissal.
+The model permits one failed deletion. It assumes an unexpired draft
+and a functioning database on retry. It does not check for orphan
+threads after an abrupt crash during creation.
 
 ## Who owns the last slot?
 
