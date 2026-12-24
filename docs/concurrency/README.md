@@ -19,6 +19,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | What the user can count on | Where to check |
 | --- | --- |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
+| One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
 | While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
 | Two runs competing for the last slot cannot both use it. A late result cannot win after cancellation or expiry. An uncertain attempt or an unconfirmed stop still occupies its slot after restart. | DMN-1740, DMN-1741, DMN-1758, DMN-1768, AGT-531 through AGT-533. `swarm/dispatch.ts` Dispatcher, `swarm/schedule.ts` decide and finish, `swarm/control.ts` recover |
 | If a normal chat has already sent a turn to a provider, a managed run must count that work while the provider decides whether to accept it. A refusal should free the slot. This also applies when the thread takes its next queued message. | DMN-1750, AGT-531. `swarm/local.ts` otherUsage, `features/lifecycle.ts` hasPendingWork, `kernel/threads.ts` call and `native/conversation.ts` say and run |
@@ -334,3 +335,27 @@ the next read and count changes in the target's reflog after inspection.
 ```text
 bun test --cwd ui packages/daemon/test/swarm/outbox.test.ts packages/daemon/test/swarm/git.test.ts
 ```
+
+## Do both machines agree on when an attempt can no longer start?
+
+[clocks.qnt](clocks.qnt) uses the boundary cases of a slow receiver's
+clock. With a 30-minute lease and the sender 61 seconds ahead, the
+first packet can look one second too early. Later it falls inside the
+31-minute window. A Stop arriving first can age out one second before
+the sender's original deadline on the receiving clock.
+
+```text
+quint verify clocks.qnt --backend tlc --step forgetEarly --invariants safe
+quint verify clocks.qnt --backend tlc --step localStop --invariants safe
+quint verify clocks.qnt --backend tlc --step guarded --invariants safe
+quint verify clocks.qnt --backend tlc --step guarded --invariants noDispatch
+quint verify clocks.qnt --backend tlc --step guarded --invariants noDelay
+```
+
+Only the third check should pass. It exhausted 32 states at depth 7.
+The two broken rules forget the early rejection and keep Stop on the
+receiver's clock alone. The covers reach an accepted send and a copy
+delayed past the local retention time after Stop. This assumes one
+deadline, clocks moving forward, a receiver able to save its answer
+and no change in clock offset. The long delay is a queued delivery,
+not a single HTTP call staying open for half an hour.
