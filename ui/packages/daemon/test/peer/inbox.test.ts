@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { Commit } from "@omfp/protocol";
 import { ManualClock } from "../../src/features/jobs/clock.ts";
 import { Store } from "../../src/kernel/store.ts";
+import { channel, exchange } from "../../src/peer/channel.ts";
 import { acceptSeat, authorise, workerGrant } from "../../src/peer/enrollment.ts";
 import { Inbox } from "../../src/peer/inbox.ts";
 import { Command } from "../../src/peer/protocol.ts";
@@ -55,6 +56,7 @@ function setup() {
     ticket,
     errors,
     calls,
+    handle: channel(f.root, (...args) => inbox.receive(...args)),
     ask: (raw: unknown) => inbox.receive(direction, Command(raw)),
     occupy() {
       occupied = true;
@@ -202,6 +204,46 @@ test("stop before admission survives a restart and an obsolete claim never start
   await tick();
   expect(r.calls).toHaveLength(0);
 });
+// spec: DMN-1753, DMN-1758
+test("a Stop delivered first covers a delayed turn on a slower receiver after restart", async () => {
+  using r = setup();
+  const arrived = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let firstRequest = true;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req) {
+      if (firstRequest) {
+        firstRequest = false;
+        arrived.resolve();
+        await release.promise;
+      }
+      return r.handle(req, "");
+    },
+  });
+  try {
+    const peer = { ...r.f.outgoing, kind: "claude" as const, origin: server.url.origin };
+    const first = Date.now();
+    r.clock.set(first - 61_000);
+    const pending = exchange(peer, "work", Command({ ...r.turn, until: first + turnDuration }));
+    await arrived.promise;
+    const stop = await exchange(peer, "work", { action: "stop", ticket: r.ticket });
+    expect(stop.kind).toBe("stopped");
+    r.restart();
+    // The local 31 minutes have passed. The original turn still has 500 ms left.
+    r.clock.set(first + turnDuration - 500);
+    release.resolve();
+    const reply = await pending;
+    await tick();
+    expect({ reply, workers: r.calls.length }).toEqual({ reply: { kind: "stopped" }, workers: 0 });
+    expect(r.errors).toEqual([]);
+  } finally {
+    release.resolve();
+    server.stop(true);
+  }
+});
+
 // spec: DMN-1753
 test("time spent waiting for a slot counts against the sender's deadline", async () => {
   using r = setup();
