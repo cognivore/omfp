@@ -90,7 +90,7 @@ function machine() {
   };
 }
 
-// spec: DMN-1740, DMN-1741, AGT-533
+// spec: DMN-1740, DMN-1741, DMN-1768, AGT-533
 test.each(["working", "stopping", "stopped"] as const)(
   "Stop can be retried after losing the SQLite acknowledgement for %s",
   async (lost) => {
@@ -116,6 +116,8 @@ test.each(["working", "stopping", "stopped"] as const)(
     if (lost !== "stopping") expect(m.faults).toEqual([fault]);
     expect(m.saved(runId)).toMatchObject({ status: lost === "working" ? "running" : lost });
     expect(m.calls.map((c) => c.permit.current())).toEqual(lost === "working" ? [] : [false]);
+    expect(() => m.owner.read(runId)).toThrow(/suspended/);
+    expect(m.owner.busy(seat)).toBe(true);
     const retried = m.stop(runId);
     expect(retried.jobs[0]?.step.kind).toBe(lost === "stopped" ? "stopped" : "stopping");
     m.stops[0]?.reply(true);
@@ -129,3 +131,24 @@ test.each(["working", "stopping", "stopped"] as const)(
     expect(m.stops).toHaveLength(1);
   },
 );
+
+// spec: DMN-1740, DMN-1741, DMN-1768
+test("a failed claim before the write keeps Stop available and never contacts the worker", async () => {
+  using m = machine();
+  const save = m.book.save.bind(m.book);
+  const fault = new Error("The disk could not accept this update.");
+  m.book.save = () => {
+    m.book.save = save;
+    throw fault;
+  };
+  const first = m.start("first");
+  const other = m.start("other");
+  await drain();
+  expect(m.faults).toEqual([fault]);
+  expect(m.calls).toHaveLength(0);
+  expect(m.saved(first.runId)).toMatchObject({ revision: first.revision });
+  expect(m.stop(first.runId).jobs[0]?.step.kind).toBe("stopped");
+  await drain();
+  expect(m.stops).toHaveLength(0);
+  expect(m.calls.map((c) => c.ticket.runId)).toEqual([other.runId]);
+});
