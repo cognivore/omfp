@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Commit, SwarmPlan, swarmSpend, swarmStatus, threadTopic } from "@omfp/protocol";
+import { AgentMethods } from "../../src/features/agents/contract.ts";
 import { lastAssistantText } from "../../src/features/agents/wait.ts";
 import { ManualClock } from "../../src/features/jobs/clock.ts";
 import { git, initialize, repository } from "../swarm/repository.ts";
@@ -392,6 +393,66 @@ test.each(["initial", "refused", "queued"] as const)(
   },
   30000,
 );
+
+// spec: DMN-1750, DMN-1723
+test("Pi accepting an ordinary turn keeps the last slot through its first event", async () => {
+  const f = configured();
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const t = await f.launch(true, {
+    features: [
+      {
+        install(k) {
+          const call = k.methods.call.bind(k.methods);
+          k.methods.call = async (method, params, caller) => {
+            if (method === AgentMethods.context) {
+              k.methods.call = call;
+              preparing.resolve();
+              await release.promise;
+            }
+            return call(method, params, caller);
+          };
+        },
+      },
+    ],
+  });
+  const c = client(t.daemon);
+  const gate = join(t.dir, "alpha", "go-build");
+  try {
+    writeFileSync(
+      join(t.dir, "harnesses.json"),
+      JSON.stringify({ version: 1, node: "desk", slots: 1, profiles: [f.claude, f.codex] }),
+    );
+    const plan = await planFor(c, 1);
+    const { id } = await c.call("threads.create", { workspace: { id: plan.workspaceId } });
+    c.subscribe(threadTopic(id));
+    const sent = Promise.allSettled([c.call("thread.prompt", { threadId: id, text: "build in background" })]);
+    await within("Pi to prepare the ordinary turn", preparing.promise);
+    const { runId } = await c.call("swarms.start", { ...plan, tasks: [{ id: "one", goal: "read", on: "Work" }] });
+    expect((await c.call("swarms.get", { runId })).jobs[0]?.attempt).toBe(0);
+    release.resolve();
+    expect(await sent).toMatchObject([{ status: "fulfilled", value: { agentInvoked: true } }]);
+    await until(
+      c,
+      "Pi to start the background job",
+      (m) => {
+        const state = m.thread(id)?.state;
+        return state?.settled === true && lastAssistantText(state) === "build started";
+      },
+      12000,
+    );
+    expect((await c.call("swarms.get", { runId })).jobs[0]?.attempt).toBe(0);
+    writeFileSync(gate, "");
+    const done = await waitFor(c, runId, (v) => swarmStatus(v) === "done");
+    expect(done.jobs[0]?.attempt).toBe(1);
+  } finally {
+    release.resolve();
+    writeFileSync(gate, "");
+    c.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 30000);
 
 // spec: DMN-1750
 test("ordinary Pi jobs occupy the named node before a managed CLI gets a slot", async () => {

@@ -58,7 +58,7 @@ export function configured() {
       }`,
       );
     },
-    launch: (pi = false, timers: Pick<DaemonOptions, "clock" | "idleTimeoutMs"> = {}) =>
+    launch: (pi = false, options: Pick<DaemonOptions, "clock" | "idleTimeoutMs" | "features"> = {}) =>
       testDaemon(
         {
           configDir: paths.dir,
@@ -66,7 +66,7 @@ export function configured() {
           threadHost: new URL(pi ? "../../src/hosts/thread.ts" : "../fixtures/missing-host.ts", import.meta.url),
           ...(pi && { model: { faux: fileURLToPath(new URL("../subagents/faux-subagents.ts", import.meta.url)) } }),
           timing: { deadlineMs: 5000, heartbeatMs: 2000, maxRestarts: 1, restartWindowMs: 30000 },
-          ...timers,
+          ...options,
         },
         paths,
       ),
