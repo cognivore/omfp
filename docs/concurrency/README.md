@@ -186,3 +186,27 @@ calls, a separate SQLite reader, the returned view and the expected owner
 after each step. It controls the worker replies and reopens the dispatcher's
 database in the same process. Worker internals and multi-owner access to
 one data directory are outside this check.
+
+## Can an old service start a different job?
+
+[jobs.qnt](jobs.qnt) separates scheduling an automatic start, admitting
+a run and the worker becoming ready. An admitted prompt may finish
+after a reload. A callback still waiting in the event queue must refer
+to the current job. There is one name, one manual client and at most
+two changes to execution settings.
+
+```text
+quint verify jobs.qnt --backend tlc --step byName --invariants safe
+quint verify jobs.qnt --backend tlc --step byTrigger --invariants safe
+quint verify jobs.qnt --backend tlc --step noReservation --invariants safe
+quint verify jobs.qnt --backend tlc --step guarded --invariants safe
+quint verify jobs.qnt --backend tlc --step guarded --invariants noRestoredService
+quint verify jobs.qnt --backend tlc --step guarded --invariants noManual
+```
+
+Only the fourth check should pass. It exhausted 99 states at depth 12.
+A name alone lets the callback start a manual job. Comparing the trigger
+misses a service changed to manual and back. Omitting the reservation
+admits two starts. The last two checks establish that restored services
+and manual clients can still run. The model omits cron time, command
+lifetimes and backoff. It permits two updates before a microtask drains.
