@@ -23,6 +23,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
 | Two runs competing for the last slot cannot both use it. A late result cannot win after cancellation or expiry. An uncertain attempt or an unconfirmed stop still occupies its slot after restart. | DMN-1740, DMN-1741, DMN-1758, DMN-1768, AGT-531 through AGT-533. `swarm/dispatch.ts` Dispatcher, `swarm/schedule.ts` decide and finish, `swarm/control.ts` recover |
 | If a normal chat has already sent a turn to a provider, a managed run must count that work while the provider decides whether to accept it. A refusal should free the slot. This also applies when the thread takes its next queued message. | DMN-1750, AGT-531. `swarm/local.ts` otherUsage, `features/lifecycle.ts` hasPendingWork, `kernel/threads.ts` call and `native/conversation.ts` say and run |
+| An ordinary Pi turn still owns its slot between acceptance and the first visible start event. A command handled without a turn must leave the slot usable. | DMN-1750, DMN-1723. `hosts/thread.ts` say and session subscription, `kernel/threads.ts` callHost, `swarm/dispatch.ts` wake and `swarm/local.ts` otherUsage |
 | Losing confirmation of a SQLite claim or stop must leave the user able to stop the saved attempt. A stale in-memory copy cannot keep dispatching on a stopped run or obstruct other runs indefinitely. | DMN-1740, DMN-1741, DMN-1768. `swarm/book.ts` save and `swarm/dispatch.ts` control, save and suspend |
 | A parent gets each child report once, on its own conversation. A rejected send leaves the reports available. A guide sent during a turn belongs to a later turn. | AGT-530, AGT-537, AGT-543. `swarm/schedule.ts` inbox and finish, `swarm/message.ts` message |
 | Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
@@ -40,6 +41,33 @@ after the 256-receipt window, or exactly-once execution by an external
 provider. A reply is evidence of what the client was told. Reopen the store
 and count calls at the worker boundary to check what actually happened.
 
+## Reproduce the checks
+
+Use the development shell at the repository root for the Bun commands.
+For the models, put Quint 0.32.0 with Apalache 0.56.1 and TLC 2.19,
+a Rust toolchain and rust-script on PATH. The runner needs only the
+Rust standard library. The second command selects one model. Omit
+the name as in the third command to check all of them.
+
+```text
+rust-script --test docs/concurrency/check.rs
+rust-script docs/concurrency/check.rs peer
+rust-script docs/concurrency/check.rs
+```
+
+The runner reads the Quint commands below. Each line ends with an
+expected result. For `complete`, TLC must finish with an empty queue.
+For `trace`, TLC must actually violate the named property and print a
+sequence. Some traces show what breaks when a rule is removed. Others
+show that an outcome is reachable by checking a claim that it can
+never happen. Neither is by itself a finding about the daemon. A tool
+failure or an unrecognised result stops the run. The runner uses one
+TLC worker and a loopback port per check. It saves logs and traces in
+the printed directory under `target`.
+
+To run a single Quint command directly, use this directory and copy the
+part before `#`. The Bun tests always run from the repository root.
+
 ## Can an old request run after a busy reply?
 
 In [peer.qnt](peer.qnt), a different job holds the only slot. One
@@ -49,17 +77,16 @@ busy reply and starting the worker are separate events. The observer
 remembers the reply even if the receiver forgets. Delaying an event
 forever covers a dropped message for these safety checks.
 
-Run each command from this directory with Quint 0.32.0 and TLC 2.19.
 The first two checks **must find a violation**. The third must finish
 with no violation. The last two must fail to demonstrate that both
 refusal and completion are reachable.
 
 ```text
-quint verify peer.qnt --backend tlc --step legacy --invariants safe
-quint verify peer.qnt --backend tlc --step volatileOnly --invariants safe
-quint verify peer.qnt --backend tlc --step guarded --invariants safe
-quint verify peer.qnt --backend tlc --step guarded --invariants noCompletion
-quint verify peer.qnt --backend tlc --step guarded --invariants noRefusal
+quint verify peer.qnt --backend tlc --step legacy --invariants safe # trace
+quint verify peer.qnt --backend tlc --step volatileOnly --invariants safe # trace
+quint verify peer.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify peer.qnt --backend tlc --step guarded --invariants noCompletion # trace
+quint verify peer.qnt --backend tlc --step guarded --invariants noRefusal # trace
 ```
 
 TLC reached 140 distinct states for the durable rule, with an empty
@@ -90,11 +117,11 @@ can arrive a second time before or after a decision. A restart
 invalidates old reviews while retaining the link.
 
 ```text
-quint verify handoff.qnt --backend tlc --step overwrite --invariants safe
-quint verify handoff.qnt --backend tlc --step stale --invariants safe
-quint verify handoff.qnt --backend tlc --step guarded --invariants safe
-quint verify handoff.qnt --backend tlc --step guarded --invariants noStart
-quint verify handoff.qnt --backend tlc --step guarded --invariants noLateCopy
+quint verify handoff.qnt --backend tlc --step overwrite --invariants safe # trace
+quint verify handoff.qnt --backend tlc --step stale --invariants safe # trace
+quint verify handoff.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify handoff.qnt --backend tlc --step guarded --invariants noStart # trace
+quint verify handoff.qnt --backend tlc --step guarded --invariants noLateCopy # trace
 ```
 
 Only the third check should pass. TLC exhausted 41 states at depth 7.
@@ -131,13 +158,13 @@ The first worker may finish, become uncertain or stop. Only confirmed
 withdrawal frees a stopped worker's slot.
 
 ```text
-quint verify slots.qnt --backend tlc --step visibleOnly --invariants safe
-quint verify slots.qnt --backend tlc --step callsOnly --invariants safe
-quint verify slots.qnt --backend tlc --step freeOnStop --invariants safe
-quint verify slots.qnt --backend tlc --step lateWins --invariants safe
-quint verify slots.qnt --backend tlc --step guarded --invariants safe
-quint verify slots.qnt --backend tlc --step guarded --invariants noResume
-quint verify slots.qnt --backend tlc --step guarded --invariants noSecond
+quint verify slots.qnt --backend tlc --step visibleOnly --invariants safe # trace
+quint verify slots.qnt --backend tlc --step callsOnly --invariants safe # trace
+quint verify slots.qnt --backend tlc --step freeOnStop --invariants safe # trace
+quint verify slots.qnt --backend tlc --step lateWins --invariants safe # trace
+quint verify slots.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify slots.qnt --backend tlc --step guarded --invariants noResume # trace
+quint verify slots.qnt --backend tlc --step guarded --invariants noSecond # trace
 ```
 
 Only the fifth check should pass. It exhausted 36 states at depth 7.
@@ -156,9 +183,9 @@ check shows the gap. The second keeps the host alive until the provider
 answers. The third must fail to show cleanup remains possible.
 
 ```text
-quint verify slots.qnt --backend tlc --step guarded --invariants idleByCalls
-quint verify slots.qnt --backend tlc --step guarded --invariants idleBySends
-quint verify slots.qnt --backend tlc --step guarded --invariants noCleanup
+quint verify slots.qnt --backend tlc --step guarded --invariants idleByCalls # trace
+quint verify slots.qnt --backend tlc --step guarded --invariants idleBySends # complete
+quint verify slots.qnt --backend tlc --step guarded --invariants noCleanup # trace
 ```
 
 ## What if a write succeeds but the scheduler gets an error?
@@ -170,12 +197,12 @@ one such fault the store works normally. A restart discards the copy
 and the live handle. The observer retains the send count.
 
 ```text
-quint verify writes.qnt --backend tlc --step cached --invariants stoppable
-quint verify writes.qnt --backend tlc --step cached --invariants retired
-quint verify writes.qnt --backend tlc --step freshStop --invariants safe
-quint verify writes.qnt --backend tlc --step guarded --invariants safe
-quint verify writes.qnt --backend tlc --step guarded --invariants noRecovery
-quint verify writes.qnt --backend tlc --step guarded --invariants noRestart
+quint verify writes.qnt --backend tlc --step cached --invariants stoppable # trace
+quint verify writes.qnt --backend tlc --step cached --invariants retired # trace
+quint verify writes.qnt --backend tlc --step freshStop --invariants safe # trace
+quint verify writes.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify writes.qnt --backend tlc --step guarded --invariants noRecovery # trace
+quint verify writes.qnt --backend tlc --step guarded --invariants noRestart # trace
 ```
 
 Only the fourth check should pass. It exhausted 33 states at depth 5.
@@ -212,12 +239,12 @@ to the current job. There is one name, one manual client and at most
 two changes to execution settings.
 
 ```text
-quint verify jobs.qnt --backend tlc --step byName --invariants safe
-quint verify jobs.qnt --backend tlc --step byTrigger --invariants safe
-quint verify jobs.qnt --backend tlc --step noReservation --invariants safe
-quint verify jobs.qnt --backend tlc --step guarded --invariants safe
-quint verify jobs.qnt --backend tlc --step guarded --invariants noRestoredService
-quint verify jobs.qnt --backend tlc --step guarded --invariants noManual
+quint verify jobs.qnt --backend tlc --step byName --invariants safe # trace
+quint verify jobs.qnt --backend tlc --step byTrigger --invariants safe # trace
+quint verify jobs.qnt --backend tlc --step noReservation --invariants safe # trace
+quint verify jobs.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify jobs.qnt --backend tlc --step guarded --invariants noRestoredService # trace
+quint verify jobs.qnt --backend tlc --step guarded --invariants noManual # trace
 ```
 
 Only the fourth check should pass. It exhausted 99 states at depth 12.
@@ -236,11 +263,11 @@ the job deletes its thread. A successful reply to another sender has
 to remain true after that cleanup.
 
 ```text
-quint verify first.qnt --backend tlc --step published --invariants kept
-quint verify first.qnt --backend tlc --step hostReady --invariants kept
-quint verify first.qnt --backend tlc --step guarded --invariants safe
-quint verify first.qnt --backend tlc --step guarded --invariants neverRemoved
-quint verify first.qnt --backend tlc --step guarded --invariants neverAccepted
+quint verify first.qnt --backend tlc --step published --invariants kept # trace
+quint verify first.qnt --backend tlc --step hostReady --invariants kept # trace
+quint verify first.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify first.qnt --backend tlc --step guarded --invariants neverRemoved # trace
+quint verify first.qnt --backend tlc --step guarded --invariants neverAccepted # trace
 ```
 
 Only the third check should pass. It exhausted six states at depth 5.
@@ -257,12 +284,12 @@ claimant may arrive during the turn or after a crash. A definitive
 refusal permits a fresh request. Missing a reply gives no such assurance.
 
 ```text
-quint verify journal.qnt --backend tlc --step markAfter --invariants noResend
-quint verify journal.qnt --backend tlc --step resetOnBoot --invariants noResend
-quint verify journal.qnt --backend tlc --step guarded --invariants safe
-quint verify journal.qnt --backend tlc --step guarded --invariants noNext
-quint verify journal.qnt --backend tlc --step guarded --invariants noUnknown
-quint verify journal.qnt --backend tlc --step guarded --invariants noRetry
+quint verify journal.qnt --backend tlc --step markAfter --invariants noResend # trace
+quint verify journal.qnt --backend tlc --step resetOnBoot --invariants noResend # trace
+quint verify journal.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify journal.qnt --backend tlc --step guarded --invariants noNext # trace
+quint verify journal.qnt --backend tlc --step guarded --invariants noUnknown # trace
+quint verify journal.qnt --backend tlc --step guarded --invariants noRetry # trace
 ```
 
 Only the third check should pass. It exhausted 15 states at depth 7.
@@ -290,13 +317,13 @@ it or stop the active turn. Stop can be waiting for terminal evidence
 when the second window acts. Count each draft sent, removed or withdrawn.
 
 ```text
-quint verify drafts.qnt --backend tlc --step twice --invariants safe
-quint verify drafts.qnt --backend tlc --step late --invariants safe
-quint verify drafts.qnt --backend tlc --step replay --invariants safe
-quint verify drafts.qnt --backend tlc --step guarded --invariants safe
-quint verify drafts.qnt --backend tlc --step guarded --invariants noWithdrawal
-quint verify drafts.qnt --backend tlc --step guarded --invariants noSend
-quint verify drafts.qnt --backend tlc --step guarded --invariants noEdit
+quint verify drafts.qnt --backend tlc --step twice --invariants safe # trace
+quint verify drafts.qnt --backend tlc --step late --invariants safe # trace
+quint verify drafts.qnt --backend tlc --step replay --invariants safe # trace
+quint verify drafts.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify drafts.qnt --backend tlc --step guarded --invariants noWithdrawal # trace
+quint verify drafts.qnt --backend tlc --step guarded --invariants noSend # trace
+quint verify drafts.qnt --backend tlc --step guarded --invariants noEdit # trace
 ```
 
 Only the fourth check should pass. It exhausted 12 states at depth 4.
@@ -323,13 +350,13 @@ Only the last position in the open-run limit matters. Other runs can
 occupy it when the run closes.
 
 ```text
-quint verify delivery.qnt --backend tlc --step unbounded --invariants safe
-quint verify delivery.qnt --backend tlc --step resend --invariants safe
-quint verify delivery.qnt --backend tlc --step overwrite --invariants safe
-quint verify delivery.qnt --backend tlc --step ignoreStop --invariants safe
-quint verify delivery.qnt --backend tlc --step guarded --invariants safe
-quint verify delivery.qnt --backend tlc --step guarded --invariants noLateEvidence
-quint verify delivery.qnt --backend tlc --step guarded --invariants noPressure
+quint verify delivery.qnt --backend tlc --step unbounded --invariants safe # trace
+quint verify delivery.qnt --backend tlc --step resend --invariants safe # trace
+quint verify delivery.qnt --backend tlc --step overwrite --invariants safe # trace
+quint verify delivery.qnt --backend tlc --step ignoreStop --invariants safe # trace
+quint verify delivery.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify delivery.qnt --backend tlc --step guarded --invariants noLateEvidence # trace
+quint verify delivery.qnt --backend tlc --step guarded --invariants noPressure # trace
 ```
 
 Only the fifth check should pass. It exhausted 70 states at depth 9.
@@ -358,11 +385,11 @@ first packet can look one second too early. Later it falls inside the
 the sender's original deadline on the receiving clock.
 
 ```text
-quint verify clocks.qnt --backend tlc --step forgetEarly --invariants safe
-quint verify clocks.qnt --backend tlc --step localStop --invariants safe
-quint verify clocks.qnt --backend tlc --step guarded --invariants safe
-quint verify clocks.qnt --backend tlc --step guarded --invariants noDispatch
-quint verify clocks.qnt --backend tlc --step guarded --invariants noDelay
+quint verify clocks.qnt --backend tlc --step forgetEarly --invariants safe # trace
+quint verify clocks.qnt --backend tlc --step localStop --invariants safe # trace
+quint verify clocks.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify clocks.qnt --backend tlc --step guarded --invariants noDispatch # trace
+quint verify clocks.qnt --backend tlc --step guarded --invariants noDelay # trace
 ```
 
 Only the third check should pass. It exhausted 32 states at depth 7.
@@ -395,12 +422,12 @@ final answer. Compare the parent's saved position with the reports the
 worker took. An instruction added during a turn must survive that turn.
 
 ```text
-quint verify reports.qnt --backend tlc --step skip --invariants safe
-quint verify reports.qnt --backend tlc --step replay --invariants safe
-quint verify reports.qnt --backend tlc --step swallowGuide --invariants safe
-quint verify reports.qnt --backend tlc --step guarded --invariants safe
-quint verify reports.qnt --backend tlc --step guarded --invariants noRetry
-quint verify reports.qnt --backend tlc --step guarded --invariants noGuideOnly
+quint verify reports.qnt --backend tlc --step skip --invariants safe # trace
+quint verify reports.qnt --backend tlc --step replay --invariants safe # trace
+quint verify reports.qnt --backend tlc --step swallowGuide --invariants safe # trace
+quint verify reports.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify reports.qnt --backend tlc --step guarded --invariants noRetry # trace
+quint verify reports.qnt --backend tlc --step guarded --invariants noGuideOnly # trace
 ```
 
 Only the fourth check should pass. It exhausted 46 states at depth 11.
@@ -428,14 +455,14 @@ at the end of a delayed check with the current profile, question and
 tool activation. A completed call can of course outlive its old catalog.
 
 ```text
-quint verify questions.qnt --backend tlc --step twice --invariants safe
-quint verify questions.qnt --backend tlc --step sameBody --invariants safe
-quint verify questions.qnt --backend tlc --step earlyCheck --invariants safe
-quint verify questions.qnt --backend tlc --step forgetStop --invariants safe
-quint verify questions.qnt --backend tlc --step guarded --invariants safe
-quint verify questions.qnt --backend tlc --step guarded --invariants noSuccess
-quint verify questions.qnt --backend tlc --step guarded --invariants noRestoration
-quint verify questions.qnt --backend tlc --step guarded --invariants noRetirement
+quint verify questions.qnt --backend tlc --step twice --invariants safe # trace
+quint verify questions.qnt --backend tlc --step sameBody --invariants safe # trace
+quint verify questions.qnt --backend tlc --step earlyCheck --invariants safe # trace
+quint verify questions.qnt --backend tlc --step forgetStop --invariants safe # trace
+quint verify questions.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify questions.qnt --backend tlc --step guarded --invariants noSuccess # trace
+quint verify questions.qnt --backend tlc --step guarded --invariants noRestoration # trace
+quint verify questions.qnt --backend tlc --step guarded --invariants noRetirement # trace
 ```
 
 Only the fifth check should pass. It exhausted 48 states at depth 7.
@@ -467,11 +494,11 @@ its start event. A job that reuses the thread can arrive while Pi prepares
 the prompt, while the thread runs, or after it settles.
 
 ```text
-quint verify reuse.qnt --backend tlc --step events --invariants safe
-quint verify reuse.qnt --backend tlc --step neverReuse --invariants safe
-quint verify reuse.qnt --backend tlc --step guarded --invariants safe
-quint verify reuse.qnt --backend tlc --step guarded --invariants noDispatch
-quint verify reuse.qnt --backend tlc --step guarded --invariants noCollision
+quint verify reuse.qnt --backend tlc --step events --invariants safe # trace
+quint verify reuse.qnt --backend tlc --step neverReuse --invariants safe # trace
+quint verify reuse.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify reuse.qnt --backend tlc --step guarded --invariants noDispatch # trace
+quint verify reuse.qnt --backend tlc --step guarded --invariants noCollision # trace
 ```
 
 Only the third check should pass. It exhausted seven states at depth 4.
