@@ -26,6 +26,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A parent gets each child report once, on its own conversation. A rejected send leaves the reports available. A guide sent during a turn belongs to a later turn. | AGT-530, AGT-537, AGT-543. `swarm/schedule.ts` inbox and finish, `swarm/message.ts` message |
 | Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
+| A job that creates a thread gets its first message. A concurrent window cannot be told that its message was accepted and then lose that message when job setup rolls back. | DMN-992, DMN-993. `kernel/kernel.ts` threads.create and remove, `features/jobs/declared.ts` startPrompt and applySettings, `features/threads.ts` checkSender, `kernel/threads.ts` call |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` Approvals, `features/approvals.ts` and the workspace registry |
 
@@ -210,3 +211,25 @@ misses a service changed to manual and back. Omitting the reservation
 admits two starts. The last two checks establish that restored services
 and manual clients can still run. The model omits cron time, command
 lifetimes and backoff. It permits two updates before a microtask drains.
+
+## Can job setup discard someone else's message?
+
+[first.qnt](first.qnt) has a job, a window and one newly created
+thread. The window learns the ID before setup finishes. The host can
+start and then reject the job's settings or first prompt. On failure
+the job deletes its thread. A successful reply to another sender has
+to remain true after that cleanup.
+
+```text
+quint verify first.qnt --backend tlc --step published --invariants kept
+quint verify first.qnt --backend tlc --step hostReady --invariants kept
+quint verify first.qnt --backend tlc --step guarded --invariants safe
+quint verify first.qnt --backend tlc --step guarded --invariants neverRemoved
+quint verify first.qnt --backend tlc --step guarded --invariants neverAccepted
+```
+
+Only the third check should pass. It exhausted six states at depth 5.
+An ID or a running host alone still allows a message to disappear.
+The covers require both a rollback and a later successful client send.
+This models the creation interval only. Reused threads, deliberate
+deletion and failure after admission are outside it.
