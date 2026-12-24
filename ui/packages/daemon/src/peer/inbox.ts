@@ -9,6 +9,10 @@ import { type Dispatcher, lease } from "../swarm/dispatch.ts";
 import { channelId, enrolled, type Receive, sameProject } from "./enrollment.ts";
 import { type Command, Incoming, type Reply } from "./protocol.ts";
 
+const admissionWindow = lease + 60_000;
+// Remember a decision for a full lease of clock difference, without ever
+// admitting work that far ahead or retaining an arbitrarily distant deadline.
+const retention = 2 * lease;
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 function result(view: SwarmView): Reply {
   const step = view.jobs[0]?.step;
@@ -57,7 +61,7 @@ export class Inbox {
         return { kind: "declined" };
       if (cmd.action === "stop") {
         if (entry) return result(this.owner.control({ action: "stop", runId: entry.view.runId }));
-        return { kind: this.book.withdrawn(requestId, now, now + lease + 60_000) ? "stopped" : "uncertain" };
+        return { kind: this.book.withdrawn(requestId, now, now + admissionWindow) ? "stopped" : "uncertain" };
       }
       if (this.book.withdrawn(requestId, now)) return { kind: "stopped" };
       if (cmd.action === "read" && (!prior || prior.request.ticket.attempt !== cmd.ticket.attempt))
@@ -72,7 +76,8 @@ export class Inbox {
       // A repeated send might already have run before the profile changed.
       if (prior?.request.ticket.attempt === cmd.ticket.attempt)
         return { kind: digest(prior.request) === digest(cmd) ? "uncertain" : "declined" };
-      if (cmd.until <= now || cmd.until > now + lease + 60_000) return { kind: "declined" };
+      if (cmd.until <= now) return { kind: "declined" };
+      if (cmd.until > now + retention) return { kind: "uncertain" };
       return { kind: this.book.refuse(attempt, now, cmd.until, kind) };
     };
     let approved: ReturnType<typeof enrolled>;
@@ -102,7 +107,7 @@ export class Inbox {
       if (result(entry.view).kind !== "done" || JSON.stringify(cmd.checkout) !== JSON.stringify(prior.request.checkout))
         return refuse("declined");
     }
-    if (cmd.action !== "send" || cmd.until <= now || cmd.until > now + lease + 60_000) return { kind: "declined" };
+    if (cmd.action !== "send" || cmd.until <= now || cmd.until > now + admissionWindow) return refuse("declined");
     if (cmd.grant !== revision || (cmd.checkout && !rule.staging)) return refuse("declined");
     if (busy()) return refuse("busy");
     const incoming = Incoming({ source: rule.source, project: rule.project, channel, request: cmd });
