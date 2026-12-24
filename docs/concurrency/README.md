@@ -33,3 +33,31 @@ promise of eventual progress during an outage, permanent handoff deduplication
 after the 256-receipt window, or exactly-once execution by an external
 provider. A reply is evidence of what the client was told. Reopen the store
 and count calls at the worker boundary to check what actually happened.
+
+## Can an old request run after a busy reply?
+
+In [peer.qnt](peer.qnt), a different job holds the only slot. One
+assignment can arrive twice. The other job can finish, the receiver can
+restart once, and the lease can expire. Receiving the request, seeing a
+busy reply and starting the worker are separate events. The observer
+remembers the reply even if the receiver forgets. Delaying an event
+forever covers a dropped message for these safety checks.
+
+Run each command from this directory with Quint 0.32.0 and TLC 2.19.
+The first two checks **must find a violation**. The third must finish
+with no violation. The last two must fail to demonstrate that both
+refusal and completion are reachable.
+
+```text
+quint verify peer.qnt --backend tlc --step legacy --invariants safe
+quint verify peer.qnt --backend tlc --step volatileOnly --invariants safe
+quint verify peer.qnt --backend tlc --step guarded --invariants safe
+quint verify peer.qnt --backend tlc --step guarded --invariants noCompletion
+quint verify peer.qnt --backend tlc --step guarded --invariants noRefusal
+```
+
+TLC reached 140 distinct states for the durable rule, with an empty
+queue at depth 8. Forgetting the refusal allowed a duplicate to start
+after the other job released its slot. Remembering only in memory added
+one restart to that trace. The model omits distinct attempt numbers,
+storage limits, other worker failures and real transport timing.
