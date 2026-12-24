@@ -144,3 +144,29 @@ quint verify slots.qnt --backend tlc --step guarded --invariants idleByCalls
 quint verify slots.qnt --backend tlc --step guarded --invariants idleBySends
 quint verify slots.qnt --backend tlc --step guarded --invariants noCleanup
 ```
+
+## What if a write succeeds but the scheduler gets an error?
+
+[writes.qnt](writes.qnt) separates the store, the scheduler's copy and
+the current worker. A claim, Stop or cancellation receipt can fail
+before the write or lose its acknowledgement just after it. After
+one such fault the store works normally. A restart discards the copy
+and the live handle. The observer retains the send count.
+
+```text
+quint verify writes.qnt --backend tlc --step cached --invariants stoppable
+quint verify writes.qnt --backend tlc --step cached --invariants retired
+quint verify writes.qnt --backend tlc --step freshStop --invariants safe
+quint verify writes.qnt --backend tlc --step guarded --invariants safe
+quint verify writes.qnt --backend tlc --step guarded --invariants noRecovery
+quint verify writes.qnt --backend tlc --step guarded --invariants noRestart
+```
+
+Only the fourth check should pass. It exhausted 33 states at depth 5.
+Using a cached revision can prevent Stop after a claim. Rereading on
+the next Stop still leaves the original worker live after a lost Stop
+reply. The last two traces include a recovered cancellation and a
+restart with no prompt sent. This bounds writes at the RunBook interface.
+It does not show how often a storage engine can lose a reply or simulate
+damage to a page. Losing a window's network reply after a normal save
+is a different fault.
