@@ -53,6 +53,9 @@ function setup() {
     occupy() {
       occupied = true;
     },
+    release() {
+      occupied = false;
+    },
     restart() {
       owner.close();
       owner = dispatcher();
@@ -65,6 +68,42 @@ function setup() {
     },
   };
 }
+// spec: DMN-1753, AGT-532, AGT-540
+test("a delayed copy cannot run after the peer said busy, even after restart", async () => {
+  for (const restart of [false, true]) {
+    using r = setup();
+    r.occupy();
+    expect(r.ask(r.turn).kind).toBe("busy");
+    r.release();
+    if (restart) r.restart();
+    const late = r.ask(r.turn);
+    await tick();
+    expect({ reply: late.kind, starts: r.calls.length }).toEqual({ reply: "busy", starts: 0 });
+    const next = { ...r.turn, ticket: { ...r.ticket, attempt: 2 } };
+    expect(r.ask(next).kind).toBe("working");
+    await tick();
+    expect(r.calls).toHaveLength(1);
+    expect(r.ask(r.turn).kind).toBe("declined");
+    expect(r.errors).toEqual([]);
+  }
+});
+
+// spec: DMN-1753, AGT-532
+test("restoring availability cannot revive an attempt the peer already declined", async () => {
+  using r = setup();
+  r.f.profile({ login: "changed@example.invalid" });
+  expect(r.ask(r.turn).kind).toBe("declined");
+  r.f.profile();
+  r.restart();
+  const late = r.ask(r.turn);
+  await tick();
+  expect({ reply: late.kind, starts: r.calls.length }).toEqual({ reply: "declined", starts: 0 });
+  expect(r.ask({ ...r.turn, ticket: { ...r.ticket, attempt: 2 } }).kind).toBe("working");
+  await tick();
+  expect(r.calls).toHaveLength(1);
+  expect(r.errors).toEqual([]);
+});
+
 // spec: DMN-1753
 test("repeat dispatch, race the slot, recover and continue on the assigned conversation", async () => {
   using r = setup();
