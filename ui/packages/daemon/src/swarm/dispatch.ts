@@ -164,6 +164,8 @@ export class Dispatcher {
     try {
       return this.#commit(previous, view, incoming);
     } catch (cause) {
+      // RunBook refuses a full store before the update. The old receipt is still usable.
+      if (cause instanceof RpcFailure && cause.code === "limit_reached") throw cause;
       // The write may have committed. Keep existing reservations, including
       // a possible new claim, but never launch it. Stop rereads the store.
       if (view.jobs.some((j, i) => j.step.kind === "working" && previous.view.jobs[i]?.step.kind !== "working"))
