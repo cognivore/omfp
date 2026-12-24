@@ -11,6 +11,7 @@ import { ManualClock } from "../../src/features/jobs/clock.ts";
 import { Store } from "../../src/kernel/store.ts";
 import { RunBook } from "../../src/swarm/book.ts";
 import { Dispatcher, type Fleet } from "../../src/swarm/dispatch.ts";
+import { message } from "../../src/swarm/message.ts";
 import type { Outcome, Ticket } from "../../src/swarm/schedule.ts";
 import { orders } from "../orders.ts";
 
@@ -31,19 +32,19 @@ function plan(requestId: string) {
 }
 const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-function machine() {
+function machine(slots = 1) {
   const dir = mkdtempSync(join(tmpdir(), "omfp-schedules-"));
   const file = join(dir, "test.sqlite");
   const clock = new ManualClock(1);
-  const calls: { ticket: Ticket; permit: Permit; reply: (result: Outcome) => void }[] = [];
+  const calls: { ticket: Ticket; prompt: string; permit: Permit; reply: (result: Outcome) => void }[] = [];
   const stops: { runId: string; thread: string; reply: (confirmed: boolean) => void }[] = [];
   const faults: unknown[] = [];
   const fleet: Fleet = {
-    available: () => [seat],
+    available: () => [{ ...seat, slots, nodeSlots: slots }],
     otherUsage: () => [],
-    run(_receipt, ticket, permit) {
+    run(receipt, ticket, permit) {
       const { promise, resolve } = Promise.withResolvers<Outcome>();
-      calls.push({ ticket, permit, reply: resolve });
+      calls.push({ ticket, permit, prompt: message(receipt.view, ticket), reply: resolve });
       return promise;
     },
     halt(receipt, at) {
@@ -262,3 +263,88 @@ test.each(["connected", "disconnected"] as const)(
   },
   30000,
 );
+
+// spec: AGT-530, AGT-535, AGT-537, AGT-543, DMN-1741
+test("only accepted reports and guidance advance the parent across a refusal and restart", async () => {
+  const parts = Array.from({ length: 17 }, (_, i) => ({
+    id: `part-${i}`,
+    result: "done",
+    text: `part-${i}`.padEnd(8192, "x"),
+  }));
+  const base = plan("reports");
+  const tasks = [...base.tasks, ...parts.map(({ id }) => ({ id, parent: "lead", goal: id }))];
+  const guide = "Also check the logs.";
+  let seed = 0;
+  for (const events of orders(["left", "right", "guide", "refuse", "batch", "last"] as const)) {
+    // The last two children race. Both must finish before the first
+    // return to the parent. The refusal can affect either delivery.
+    let start = Math.max(events.indexOf("left"), events.indexOf("right"));
+    if (events.at(-1) !== "last" || Math.min(events.indexOf("refuse"), events.indexOf("batch")) < start) continue;
+    const trace = `seed ${seed++}: ${events.join(" → ")}`;
+    using m = machine(17);
+    const { runId } = m.owner.start(SwarmPlan({ ...base, slots: 17, retries: 1, tasks }), enroll);
+    await drain();
+    const lead = m.calls[0];
+    if (!lead) throw new Error(`The parent did not start in ${trace}`);
+    lead.reply({ kind: "done", text: "assigned" });
+    await drain();
+    expect(
+      m.calls.slice(1).map((call) => call.ticket.id),
+      trace,
+    ).toEqual(parts.map(({ id }) => id));
+    const finish = (i: number) => {
+      const part = parts[i],
+        call = m.calls[i + 1];
+      if (!part || !call) throw new Error(`Child ${i} never started in ${trace}`);
+      call.reply({ kind: "done", text: part.text });
+    };
+    for (let i = 0; i < 15; i++) finish(i);
+    await drain();
+    let seen = 0;
+    let delivered = false;
+    for (const [i, event] of events.entries()) {
+      if (event === "left" || event === "right") finish(event === "left" ? 15 : 16);
+      else if (event === "guide") {
+        const revision = m.owner.read(runId).revision;
+        const input = { action: "steer", runId, taskId: "lead", revision, text: guide } as const;
+        m.owner.control(input);
+        expect(() => m.owner.control(input), trace).toThrow(/changed/);
+      } else {
+        const call = m.calls.at(-1);
+        if (!call) throw new Error(`Missing parent delivery in ${trace}`);
+        expect(call.ticket.at, trace).toEqual(lead.ticket.at);
+        const batch = parts.slice(seen, seen + 16);
+        // Compare whole reports, including order and contents, without diffing a 128 KiB string.
+        expect(call.prompt.split("\n")[1] === JSON.stringify(batch), trace).toBe(true);
+        const guided: boolean = !delivered && events.indexOf("guide") < start;
+        expect(call.prompt.includes(guide), trace).toBe(guided);
+        if (event === "refuse") {
+          m.owner.control({ action: "pause", runId });
+          call.reply({ kind: "refused", reason: "busy" });
+          await drain();
+          m.restart();
+          m.owner.control({ action: "resume", runId });
+        } else {
+          seen += batch.length;
+          delivered ||= guided;
+          call.reply({ kind: "done", text: "received" });
+        }
+        start = i;
+      }
+      await drain();
+      expect(m.owner.read(runId).jobs[0]?.seen, trace).toBe(seen);
+    }
+    if (!delivered) {
+      const extra = m.calls.at(-1);
+      expect(extra?.prompt, trace).toBe(guide);
+      expect(extra?.ticket.at, trace).toEqual(lead.ticket.at);
+      extra?.reply({ kind: "done", text: "guided" });
+      await drain();
+    }
+    m.restart();
+    expect(m.saved(runId), trace).toMatchObject({ status: "done", active: 0 });
+    expect(m.calls, trace).toHaveLength(delivered ? 21 : 22);
+    expect(m.faults, trace).toEqual([]);
+  }
+  expect(seed).toBe(20);
+}, 30000);

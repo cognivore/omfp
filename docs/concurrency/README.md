@@ -395,3 +395,13 @@ The controls advance on a refusal, forget to advance after acceptance,
 or consume new guidance with an older message. The covers reach a retry
 and a third delivery for guidance alone. The model omits partial results,
 cancellation and unknown provider outcomes.
+
+Replay the 20 valid orderings of the last two child completions,
+two accepted batches, one refusal and one competing edit against
+the dispatcher. The test pauses before the refusal and reopens the
+store before retrying. It compares all 17 full-size reports in the
+prompts, the thread ID and the final durable status.
+
+```text
+bun test --cwd ui packages/daemon/test/swarm/histories.test.ts -t 'only accepted reports'
+```
