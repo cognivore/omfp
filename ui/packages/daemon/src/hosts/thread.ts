@@ -128,6 +128,7 @@ function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => vo
   const behavior = said.when === "alone" ? undefined : QUEUE[said.when];
   const answer = Promise.withResolvers<Taken>();
   let started = false;
+  let unsubscribe: (() => void) | undefined;
   telemetry
     .prompt(said.text, () =>
       session.prompt(said.text, {
@@ -136,6 +137,14 @@ function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => vo
         ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
         preflightResult: (disposition) => {
           started = true;
+          // DMN-1750. Pi accepts before emitting agent_start. Post that event before
+          // answering so a waiting swarm never sees an idle slot between the two.
+          if (disposition === "started") {
+            unsubscribe = session.subscribe((event) => {
+              if (event.type === "agent_start") answer.resolve(accepted);
+            });
+            return;
+          }
           // pi's queue keeps texts only: a queue edit gives the message its images back.
           if (disposition === "queued" && behavior !== undefined) {
             noteQueued(session, behavior === "steer" ? "steering" : "followUp", images);
@@ -152,6 +161,13 @@ function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => vo
       telemetry.promptFailed(message, session.isStreaming);
       if (started) send(promptFailureEvent(message));
       else answer.reject(new RpcFailure(PROMPT_REFUSED, message));
+    })
+    .finally(() => {
+      // Even if Pi failed before agent_start, it already took the prompt.
+      if (unsubscribe) answer.resolve(accepted);
     });
-  return answer.promise;
+  return answer.promise.finally(() => {
+    unsubscribe?.();
+    unsubscribe = undefined;
+  });
 }
