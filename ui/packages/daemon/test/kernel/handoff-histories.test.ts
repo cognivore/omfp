@@ -88,10 +88,14 @@ function machine() {
       using db = new Database(join(dataDir, "omfp.sqlite"), { readonly: true });
       return db.query("SELECT state,threadId,prompt IS NULL AS cleared FROM chat_handoffs WHERE id=?").get(id);
     },
+    countReceipts() {
+      using db = new Database(join(dataDir, "omfp.sqlite"), { readonly: true });
+      return db.query("SELECT COUNT(*) AS n FROM chat_handoffs WHERE state!='draft'").get();
+    },
     async blockPruning(workspaceId: string) {
       await crash();
       const [pairing] = paired(dir);
-      if (!pairing) throw new Error("Missing receiver pairing for the receipt fixture.");
+      if (!pairing) throw new Error("Missing pairing for the receipt fixture.");
       const store = new Store(join(dataDir, "omfp.sqlite"));
       const box = new Mailbox(store, systemClock);
       try {
@@ -99,7 +103,7 @@ function machine() {
           const id = crypto.randomUUID();
           box.record(pairing, workspaceId, id, "older draft");
           const draft = box.get(id);
-          if (draft?.state !== "draft") throw new Error("Could not fill the receiver's history.");
+          if (draft?.state !== "draft") throw new Error("Could not fill the mailbox history.");
           box.finish(draft, null);
         }
         store.db.run(`CREATE TRIGGER keep_old BEFORE DELETE ON chat_handoffs
@@ -273,3 +277,26 @@ test.each(["start", "dismiss"] as const)(
   },
   30000,
 );
+
+// spec: DMN-1800, DMN-1806
+test("a failed receipt deletion cannot grow the sender's history past 256", async () => {
+  await using a = machine(),
+    b = machine();
+  const token = randomBytes(32).toString("hex");
+  a.pair("Left", "Right", b.origin, token);
+  b.pair("Right", "Left", a.origin, token);
+  const [before] = await Promise.all([a.boot(), b.boot()]);
+  const source = await before.ui.call("threads.create", { workspace: { id: before.workspaceId } });
+  await a.blockPruning(before.workspaceId);
+  const full = await a.boot();
+  const id = crypto.randomUUID();
+  await expect(send(full.ui, full.workspaceId, source.id, id)).rejects.toThrow(/test receipt deletion failed/);
+  expect(b.receipt(id)).toBeNull();
+  expect(a.countReceipts()).toEqual({ n: 256 });
+  expect(a.receipt(id)).toBeNull();
+  await a.unblockPruning();
+  const restarted = await a.boot();
+  expect(await send(restarted.other, restarted.workspaceId, source.id, id)).toEqual({ id });
+  expect(a.countReceipts()).toEqual({ n: 256 });
+  expect(b.receipt(id)).toEqual({ state: "draft", threadId: null, cleared: 0 });
+}, 30000);
