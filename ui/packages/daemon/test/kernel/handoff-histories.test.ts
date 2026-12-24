@@ -7,7 +7,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { threadTopic } from "@omfp/protocol";
 import { CallError } from "../../../client/src/index.ts";
-import { pathName } from "../../src/handoff/pairing.ts";
+import { systemClock } from "../../src/features/jobs/clock.ts";
+import { Mailbox } from "../../src/handoff/mailbox.ts";
+import { paired, pathName } from "../../src/handoff/pairing.ts";
+import { Store } from "../../src/kernel/store.ts";
 import { launchChild } from "./child.ts";
 import { type client, removeDir, testDaemonPaths, until, within } from "./support.ts";
 
@@ -84,6 +87,32 @@ function machine() {
     receipt(id: string) {
       using db = new Database(join(dataDir, "omfp.sqlite"), { readonly: true });
       return db.query("SELECT state,threadId,prompt IS NULL AS cleared FROM chat_handoffs WHERE id=?").get(id);
+    },
+    async blockPruning(workspaceId: string) {
+      await crash();
+      const [pairing] = paired(dir);
+      if (!pairing) throw new Error("Missing receiver pairing for the receipt fixture.");
+      const store = new Store(join(dataDir, "omfp.sqlite"));
+      const box = new Mailbox(store, systemClock);
+      try {
+        for (let i = 0; i < 256; i++) {
+          const id = crypto.randomUUID();
+          box.record(pairing, workspaceId, id, "older draft");
+          const draft = box.get(id);
+          if (draft?.state !== "draft") throw new Error("Could not fill the receiver's history.");
+          box.finish(draft, null);
+        }
+        store.db.run(`CREATE TRIGGER keep_old BEFORE DELETE ON chat_handoffs
+          BEGIN SELECT RAISE(ABORT, 'test receipt deletion failed'); END`);
+      } finally {
+        box.close();
+        store.close();
+      }
+    },
+    async unblockPruning() {
+      await crash();
+      using db = new Database(join(dataDir, "omfp.sqlite"));
+      db.run("DROP TRIGGER keep_old");
     },
     async [Symbol.asyncDispose]() {
       reply.resolve();
@@ -193,6 +222,54 @@ test.each([0, 1, 2, 3, 4, 5, 6, 7])(
     expect(a.receipt(id)).toEqual({ state: "sent", threadId: source.id, cleared: 1 });
     expect(await submit()).toEqual({ id });
     expect((await left.ui.call("threads.list", {})).threads.map((t) => t.id)).toEqual([source.id]);
+  },
+  30000,
+);
+
+// spec: DMN-1800, DMN-1801, DMN-1806
+test.each(["start", "dismiss"] as const)(
+  "a failed receipt deletion keeps the draft available after %s",
+  async (action) => {
+    await using a = machine(),
+      b = machine();
+    const token = randomBytes(32).toString("hex");
+    a.pair("Left", "Right", b.origin, token);
+    b.pair("Right", "Left", a.origin, token);
+    const [left, before] = await Promise.all([a.boot(), b.boot()]);
+    const source = await left.ui.call("threads.create", { workspace: { id: left.workspaceId } });
+    const { id } = await send(left.ui, left.workspaceId, source.id, crypto.randomUUID());
+    await b.blockPruning(before.workspaceId);
+    const decide = async (window: Window) => {
+      const draft = await window.call("handoffs.open", { id });
+      if (draft.kind !== "draft") throw new Error("The unconfirmed choice consumed the draft.");
+      expect(draft.prompt).toBe("review these notes");
+      const review = { id, grant: draft.grant };
+      if (action === "dismiss") {
+        await window.call("handoffs.dismiss", review);
+        return null;
+      }
+      const created = await window.call("handoffs.start", {
+        ...review,
+        workspaceId: draft.workspaceId,
+        offer: "pi",
+        access: "supervised",
+        prompt: "picked",
+      });
+      return created.id;
+    };
+    const full = await b.boot();
+    await expect(decide(full.ui)).rejects.toThrow(/test receipt deletion failed/);
+    expect((await full.other.call("threads.list", {})).threads).toHaveLength(0);
+    await b.unblockPruning();
+    const restarted = await b.boot();
+    const [opened] = await Promise.allSettled([restarted.other.call("handoffs.open", { id })]);
+    expect({
+      row: b.receipt(id),
+      opened: opened.status === "fulfilled" ? opened.value.kind : "unavailable",
+    }).toEqual({ row: { state: "draft", threadId: null, cleared: 0 }, opened: "draft" });
+    const threadId = await decide(restarted.other);
+    expect(b.receipt(id)).toEqual({ state: threadId ? "received" : "closed", threadId, cleared: 1 });
+    expect((await restarted.ui.call("threads.list", {})).threads.map((t) => t.id)).toEqual(threadId ? [threadId] : []);
   },
   30000,
 );
