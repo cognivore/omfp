@@ -359,3 +359,16 @@ delayed past the local retention time after Stop. This assumes one
 deadline, clocks moving forward, a receiver able to save its answer
 and no change in clock offset. The long delay is a queued delivery,
 not a single HTTP call staying open for half an hour.
+
+OMFP already creates a ULID for each version 1 request. The sender
+issues Stop after the claim, so its request timestamp plus one lease
+bounds the deadline on that ticket. The receiver uses this time only to
+lengthen retention. It saves at most two leases and declines to confirm
+if that is insufficient. Opaque IDs without a timestamp keep the old
+31-minute assumption. No packet or receipt fields changed. Update the
+receiver to get this protection. Clock rollback, a sender reusing old
+request IDs and clocks jumping apart after a restart remain outside it.
+
+```text
+bun test --cwd ui packages/daemon/test/peer/inbox.test.ts
+```

@@ -41,7 +41,7 @@ export class Inbox {
     private readonly owner: Dispatcher,
     private readonly workspace: (path: string) => string | undefined,
   ) {}
-  receive(rule: Receive, cmd: Command): Reply {
+  receive(rule: Receive, cmd: Command, issuedAt?: number): Reply {
     const workspaceId = this.workspace(rule.workspace);
     if (!workspaceId) return { kind: cmd.action === "send" ? "uncertain" : "declined" };
     const now = this.clock.now();
@@ -61,7 +61,11 @@ export class Inbox {
         return { kind: "declined" };
       if (cmd.action === "stop") {
         if (entry) return result(this.owner.control({ action: "stop", runId: entry.view.runId }));
-        return { kind: this.book.withdrawn(requestId, now, now + admissionWindow) ? "stopped" : "uncertain" };
+        // The sender issued Stop after the claim. Its request time plus one lease
+        // bounds the original deadline. A peer timestamp can only extend retention.
+        const until = Math.max(now + admissionWindow, (issuedAt ?? now) + lease);
+        const saved = this.book.withdrawn(requestId, now, Math.min(until, now + retention));
+        return { kind: saved && until <= now + retention ? "stopped" : "uncertain" };
       }
       if (this.book.withdrawn(requestId, now)) return { kind: "stopped" };
       if (cmd.action === "read" && (!prior || prior.request.ticket.attempt !== cmd.ticket.attempt))

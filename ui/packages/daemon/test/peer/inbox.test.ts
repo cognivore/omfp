@@ -3,6 +3,7 @@ import { expect, test } from "bun:test";
 import { join } from "node:path";
 import { Commit } from "@omfp/protocol";
 import { ManualClock } from "../../src/features/jobs/clock.ts";
+import { ulidTime } from "../../src/kernel/ids.ts";
 import { Store } from "../../src/kernel/store.ts";
 import { channel, exchange } from "../../src/peer/channel.ts";
 import { acceptSeat, authorise, workerGrant } from "../../src/peer/enrollment.ts";
@@ -57,7 +58,7 @@ function setup() {
     errors,
     calls,
     handle: channel(f.root, (...args) => inbox.receive(...args)),
-    ask: (raw: unknown) => inbox.receive(direction, Command(raw)),
+    ask: (raw: unknown, issuedAt?: number) => inbox.receive(direction, Command(raw), issuedAt),
     occupy() {
       occupied = true;
     },
@@ -242,6 +243,22 @@ test("a Stop delivered first covers a delayed turn on a slower receiver after re
     release.resolve();
     server.stop(true);
   }
+});
+
+// spec: DMN-1753, DMN-1758
+test("the originating time can extend a withdrawal only within the retention limit", () => {
+  using r = setup();
+  const stop = { action: "stop", ticket: r.ticket };
+  const max = 2 ** 48 - 1;
+  expect(ulidTime("0".repeat(26))).toBe(0);
+  expect(ulidTime(`7${"Z".repeat(25)}`)).toBe(max);
+  expect(ulidTime(`8${"0".repeat(25)}`)).toBeUndefined();
+  expect(ulidTime("opaque")).toBeUndefined();
+  expect(r.ask(stop, max).kind).toBe("uncertain");
+  expect(r.ask(r.turn).kind).toBe("stopped");
+  expect(r.ask(stop, r.clock.now() + turnDuration).kind).toBe("stopped");
+  const expiry = r.store.db.query("SELECT expires FROM swarm_withdrawals").get();
+  expect(expiry).toEqual({ expires: r.clock.now() + 2 * turnDuration });
 });
 
 // spec: DMN-1753
