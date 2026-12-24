@@ -8,7 +8,7 @@ import { acceptSeat, authorise, workerGrant } from "../../src/peer/enrollment.ts
 import { Inbox } from "../../src/peer/inbox.ts";
 import { Command } from "../../src/peer/protocol.ts";
 import { lease, RunBook } from "../../src/swarm/book.ts";
-import { Dispatcher, type Fleet } from "../../src/swarm/dispatch.ts";
+import { Dispatcher, type Fleet, lease as turnDuration } from "../../src/swarm/dispatch.ts";
 import type { Outcome, Ticket } from "../../src/swarm/schedule.ts";
 import { fixture, token } from "./fixture.ts";
 
@@ -166,6 +166,27 @@ test("repeat dispatch, race the slot, recover and continue on the assigned conve
   expect(r.ask({ action: "read", ticket: next.ticket })).toEqual({ kind: "done", text: "second" });
   expect(r.errors).toEqual([]);
 });
+// spec: DMN-1753, DMN-1756
+test.each(["live", "reopened"] as const)(
+  "a %s receiver remembers the decline when a deadline enters range",
+  async (owner) => {
+    using r = setup();
+    const until = r.clock.now() + turnDuration + 61_000;
+    const send = { ...r.turn, until };
+    expect(r.ask(send).kind).toBe("declined");
+    if (owner === "reopened") r.restart();
+    r.clock.advance(1000);
+    const late = r.ask(send);
+    await tick();
+    expect({ late, workers: r.calls.length }).toEqual({ late: { kind: "declined" }, workers: 0 });
+    const fresh = { ...send, ticket: { ...r.ticket, attempt: 2 } };
+    expect(r.ask(fresh).kind).toBe("working");
+    await tick();
+    expect(r.calls).toHaveLength(1);
+    expect(r.errors).toEqual([]);
+  },
+);
+
 // spec: DMN-1753
 test("stop before admission survives a restart and an obsolete claim never starts", async () => {
   using r = setup();
@@ -174,7 +195,8 @@ test("stop before admission survives a restart and an obsolete claim never start
   expect(r.ask(r.turn).kind).toBe("stopped");
   const other = { ...r.turn, ticket: { ...r.ticket, thread: "other" } };
   expect(r.ask({ ...other, until: 1 }).kind).toBe("declined");
-  expect(r.ask({ ...other, until: Number.MAX_SAFE_INTEGER }).kind).toBe("declined");
+  // There is no bounded way to promise a refusal until this far in the future.
+  expect(r.ask({ ...other, until: Number.MAX_SAFE_INTEGER }).kind).toBe("uncertain");
   r.f.profile({ login: "changed@example.invalid" });
   expect(r.ask(other).kind).toBe("declined");
   await tick();
