@@ -22,6 +22,7 @@ import { RpcFailure } from "../rpc.ts";
 import { begin } from "./schedule.ts";
 
 const { bounded, exact, fail, optional, struct, where } = decode;
+const Refusal = decode.oneOf(["busy", "declined"]);
 const Peer = exact(struct({ key: Offer, slots: SwarmSlots, nodeSlots: SwarmSlots, staging: optional(decode.bool) }));
 const pin = exact(struct({ name: ProfileName, revision: optional(Offer), peer: optional(Peer) }));
 const Delivery = exact(struct({ revision: Offer, lock: Offer }));
@@ -144,6 +145,8 @@ export class RunBook {
       "CREATE INDEX swarms_active ON swarms(active,id)",
       "CREATE INDEX swarms_recent ON swarms(workspace,id)",
       "CREATE TABLE swarm_withdrawals(id TEXT PRIMARY KEY, expires INTEGER NOT NULL) STRICT",
+      `CREATE TABLE swarm_refusals(id TEXT PRIMARY KEY, expires INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('busy','declined'))) STRICT`,
     ]);
   }
   find(workspace: string, request: string) {
@@ -162,6 +165,23 @@ export class RunBook {
     }
     const row = db.query<{ expires: number }, [string]>("SELECT expires FROM swarm_withdrawals WHERE id=?").get(key);
     return !!row && row.expires >= (until ?? now);
+  }
+  /** A definitive refusal lets the sender release its slot. Retain the decision for this
+   * attempt only, separately from stops so a burst of refusals cannot crowd those out. */
+  refusal(key: string, now: number) {
+    const row = this.store.db
+      .query<{ kind: unknown }, [string, number]>("SELECT kind FROM swarm_refusals WHERE id=? AND expires>?")
+      .get(key, now);
+    return row && Refusal(row.kind);
+  }
+  refuse(key: string, now: number, until: number, kind: decode.Of<typeof Refusal>) {
+    const db = this.store.db;
+    db.query("DELETE FROM swarm_refusals WHERE expires<=?").run(now);
+    const written = db
+      .query(`INSERT INTO swarm_refusals(id,expires,kind)
+        SELECT ?,?,? WHERE (SELECT COUNT(*) FROM swarm_refusals)<4096`)
+      .run(key, until, kind);
+    return written.changes === 1 ? kind : "uncertain";
   }
   get(id: string) {
     return readRun(this.store, id);

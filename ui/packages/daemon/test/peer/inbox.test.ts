@@ -1,5 +1,6 @@
 /** Test receiver decisions with a live dispatcher and a clock advanced by the test (DMN-1753). */
 import { expect, test } from "bun:test";
+import { join } from "node:path";
 import { Commit } from "@omfp/protocol";
 import { ManualClock } from "../../src/features/jobs/clock.ts";
 import { Store } from "../../src/kernel/store.ts";
@@ -18,8 +19,9 @@ function setup() {
   const direction = authorise(f.root, `Bearer ${token}`);
   if (!direction) throw new Error("Unregistered sender in fixture");
   const { revision: grant } = acceptSeat(f.root, direction);
-  const store = new Store(":memory:");
-  const book = new RunBook(store);
+  const file = join(f.root, "receiver.sqlite");
+  let store = new Store(file);
+  let book = new RunBook(store);
   const clock = new ManualClock(1);
   const calls: { ticket: Ticket; text: string; finish: (o: Outcome) => void }[] = [];
   const errors: unknown[] = [];
@@ -43,8 +45,12 @@ function setup() {
   return {
     f,
     clock,
-    book,
-    store,
+    get book() {
+      return book;
+    },
+    get store() {
+      return store;
+    },
     turn,
     ticket,
     errors,
@@ -58,6 +64,9 @@ function setup() {
     },
     restart() {
       owner.close();
+      store.close();
+      store = new Store(file);
+      book = new RunBook(store);
       owner = dispatcher();
       inbox = receiver();
     },
@@ -99,6 +108,29 @@ test("restoring availability cannot revive an attempt the peer already declined"
   await tick();
   expect({ reply: late.kind, starts: r.calls.length }).toEqual({ reply: "declined", starts: 0 });
   expect(r.ask({ ...r.turn, ticket: { ...r.ticket, attempt: 2 } }).kind).toBe("working");
+  await tick();
+  expect(r.calls).toHaveLength(1);
+  expect(r.errors).toEqual([]);
+});
+
+// spec: DMN-1753, DMN-1756, AGT-532
+test("the peer cannot confirm a refusal if that copy was admitted or the refusal could not be saved", async () => {
+  using r = setup();
+  expect(r.ask(r.turn).kind).toBe("working");
+  await tick();
+  r.f.profile({ login: "changed@example.invalid" });
+  expect(r.ask(r.turn).kind).toBe("uncertain");
+  r.f.profile();
+  expect(r.ask(r.turn).kind).toBe("working");
+  r.store.db.exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4096)
+    INSERT INTO swarm_refusals SELECT 'full-'||i, 100, 'busy' FROM n`);
+  const other = { ...r.turn, ticket: { ...r.ticket, thread: "other" } };
+  expect(r.ask(other).kind).toBe("uncertain");
+  expect(r.ask({ action: "stop", ticket: { ...r.ticket, thread: "third" } }).kind).toBe("stopped");
+  r.clock.set(100);
+  expect(r.ask(other).kind).toBe("busy");
+  r.restart();
+  expect(r.ask(other).kind).toBe("busy");
   await tick();
   expect(r.calls).toHaveLength(1);
   expect(r.errors).toEqual([]);

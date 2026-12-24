@@ -39,12 +39,13 @@ export class Inbox {
   ) {}
   receive(rule: Receive, cmd: Command): Reply {
     const workspaceId = this.workspace(rule.workspace);
-    if (!workspaceId) return { kind: "declined" };
+    if (!workspaceId) return { kind: cmd.action === "send" ? "uncertain" : "declined" };
     const now = this.clock.now();
     const channel = channelId(rule);
     const requestId = cmd.action === "offer" ? "" : digest([channel, cmd.ticket.run, cmd.ticket.thread]).slice(0, 60);
     const entry = requestId ? this.book.find(workspaceId, requestId) : undefined;
     const prior = entry?.incoming;
+    const attempt = cmd.action === "send" ? `${requestId}:${cmd.ticket.attempt}` : undefined;
     if (cmd.action !== "offer") {
       if (
         entry &&
@@ -62,12 +63,24 @@ export class Inbox {
       if (cmd.action === "read" && (!prior || prior.request.ticket.attempt !== cmd.ticket.attempt))
         return { kind: "missing" };
     }
+    if (attempt) {
+      const saved = this.book.refusal(attempt, now);
+      if (saved) return { kind: saved };
+    }
+    const refuse = (kind: "declined" | "busy"): Reply => {
+      if (cmd.action !== "send" || !attempt) return { kind };
+      // A repeated send might already have run before the profile changed.
+      if (prior?.request.ticket.attempt === cmd.ticket.attempt)
+        return { kind: digest(prior.request) === digest(cmd) ? "uncertain" : "declined" };
+      if (cmd.until <= now || cmd.until > now + lease + 60_000) return { kind: "declined" };
+      return { kind: this.book.refuse(attempt, now, cmd.until, kind) };
+    };
     let approved: ReturnType<typeof enrolled>;
     try {
       approved = enrolled(this.dir, rule);
     } catch (error) {
       if (!(error instanceof RpcFailure)) throw error;
-      return { kind: "declined" };
+      return refuse("declined");
     }
     const { seat, binding } = approved;
     const { identity: i, revision, slots, nodeSlots } = seat;
@@ -82,17 +95,16 @@ export class Inbox {
         saved.thread !== cmd.ticket.thread ||
         prior.request.grant !== revision
       )
-        return { kind: "declined" };
+        return refuse("declined");
       if (cmd.action === "read") return result(entry.view);
       if (cmd.ticket.attempt === prior.request.ticket.attempt)
         return digest(prior.request) === digest(cmd) ? result(entry.view) : { kind: "declined" };
       if (result(entry.view).kind !== "done" || JSON.stringify(cmd.checkout) !== JSON.stringify(prior.request.checkout))
-        return { kind: "declined" };
+        return refuse("declined");
     }
-    if (cmd.action !== "send" || cmd.grant !== revision || cmd.until <= now || cmd.until > now + lease + 60_000)
-      return { kind: "declined" };
-    if (cmd.checkout && !rule.staging) return { kind: "declined" };
-    if (busy()) return { kind: "busy" };
+    if (cmd.action !== "send" || cmd.until <= now || cmd.until > now + lease + 60_000) return { kind: "declined" };
+    if (cmd.grant !== revision || (cmd.checkout && !rule.staging)) return refuse("declined");
+    if (busy()) return refuse("busy");
     const incoming = Incoming({ source: rule.source, project: rule.project, channel, request: cmd });
     if (entry) return result(this.owner.follow(entry, incoming));
     const plan = SwarmPlan({
