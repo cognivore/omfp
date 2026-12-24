@@ -256,6 +256,18 @@ a second send. The final checks cover a later turn, unresolved work and
 retry after refusal. The model omits partial text, storage damage and
 the provider's internal execution.
 
+The process test kills `main.ts` at four observed points with a scripted
+app-server. It inspects the native WAL database after the kill and
+retries from two windows if the outcome is unresolved. A separate race
+starts a declared prompt job from two windows. The test kills the
+daemon during the winning run and checks the same interrupted row and
+end time after two restarts. These are process crashes on one local
+filesystem. A machine losing power is outside this check.
+
+```text
+bun test --cwd ui packages/daemon/test/kernel/recovery-histories.test.ts
+```
+
 ## Can two windows take one draft?
 
 [drafts.qnt](drafts.qnt) tracks a follow-up as windows promote it, remove
