@@ -434,3 +434,14 @@ has a profile check and the workspace question also has an activation
 check. Resolving the dialog does not mean the tool ran. Count the effects
 separately. This model omits the provider's own UI and changes during
 an already executing tool.
+
+Replay the 120 orderings of Yes, No, the scripted account response,
+profile withdrawal and retirement in the native adapter. The loopback
+test gives two windows the same dialog. In the restoration history a
+second window reloads the temporary workspace twice. Read back the
+version after each edit, count invocations in the workspace, then
+request a fresh approval on the same thread to check the positive case.
+
+```text
+bun test --cwd ui packages/daemon/test/agent/approval-lifetime.test.ts packages/daemon/test/kernel/question-histories.test.ts
+```
