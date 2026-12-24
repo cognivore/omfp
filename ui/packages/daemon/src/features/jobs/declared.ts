@@ -574,7 +574,12 @@ export class DeclaredJobs {
       // A run being killed, whatever its trigger, makes way for the enabled service when it ends.
       if (running?.kill !== undefined) running.kill = "replace";
       if (entry.run === undefined && !space.starting.has(name) && entry.service.waitingUntil === null) {
-        queueMicrotask(() => void this.#background(space, name, "service"));
+        // A reload can keep the name and even restore the old settings.
+        // Only this generation requested the pending automatic start.
+        const generation = entry.generation;
+        queueMicrotask(() => {
+          if (space.jobs.get(name)?.generation === generation) void this.#background(space, name, "service");
+        });
       }
     }
   }
