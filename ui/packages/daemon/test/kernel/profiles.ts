@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SwarmView } from "@omfp/protocol";
+import type { DaemonOptions } from "../../src/kernel/daemon.ts";
 import { type client, testDaemon, testDaemonPaths } from "./support.ts";
 
 export function installProfiles(dir: string, workspace: string) {
@@ -57,7 +58,7 @@ export function configured() {
       }`,
       );
     },
-    launch: (pi = false) =>
+    launch: (pi = false, timers: Pick<DaemonOptions, "clock" | "idleTimeoutMs"> = {}) =>
       testDaemon(
         {
           configDir: paths.dir,
@@ -65,6 +66,7 @@ export function configured() {
           threadHost: new URL(pi ? "../../src/hosts/thread.ts" : "../fixtures/missing-host.ts", import.meta.url),
           ...(pi && { model: { faux: fileURLToPath(new URL("../subagents/faux-subagents.ts", import.meta.url)) } }),
           timing: { deadlineMs: 5000, heartbeatMs: 2000, maxRestarts: 1, restartWindowMs: 30000 },
+          ...timers,
         },
         paths,
       ),

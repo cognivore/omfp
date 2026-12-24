@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Commit, SwarmPlan, swarmSpend, swarmStatus, threadTopic } from "@omfp/protocol";
 import { lastAssistantText } from "../../src/features/agents/wait.ts";
+import { ManualClock } from "../../src/features/jobs/clock.ts";
 import { git, initialize, repository } from "../swarm/repository.ts";
 import { configured, waitFor } from "./profiles.ts";
 import { client, RawSocket, removeDir, until, within } from "./support.ts";
@@ -312,7 +313,7 @@ test("a shared turn allowance survives a restart and an explicit increase finish
   }
 }, 30000);
 
-// spec: DMN-1750, AGT-531
+// spec: DMN-1750, AGT-531, DMN-034
 test.each(["initial", "refused", "queued"] as const)(
   "an ordinary send holds the last account slot until the provider answers (%s)",
   async (kind) => {
@@ -333,7 +334,8 @@ test.each(["initial", "refused", "queued"] as const)(
       },
     });
     f.write([f.claude, { ...f.codex, command: [...f.codex.command, `gate-${gate.port}`] }]);
-    const t = await f.launch();
+    const clock = new ManualClock(Date.now());
+    const t = await f.launch(false, { clock, idleTimeoutMs: 1000 });
     const c = client(t.daemon);
     try {
       const { workspaceId, pool, ...plan } = await planFor(c, 1);
@@ -349,6 +351,19 @@ test.each(["initial", "refused", "queued"] as const)(
       const call = kind === "queued" ? Promise.resolve() : c.call("thread.prompt", { threadId, text });
       const result = Promise.allSettled([call] as const);
       await within("the ordinary turn to reach the provider", sent.promise);
+      if (kind === "queued") {
+        c.subscribe(threadTopic(threadId));
+        await until(c, "the previous turn to settle and its queue to drain", (m) => {
+          const state = m.thread(threadId)?.state;
+          return !!state?.settled && state.transcript.length > 0 && !state.queue.follow_up.length;
+        });
+        c.unsubscribe(threadTopic(threadId));
+      }
+      const processState = async () =>
+        (await c.call("threads.list", {})).threads.find((thread) => thread.id === threadId)?.process.state;
+      expect(await processState()).toBe("running");
+      clock.advance(2000);
+      expect(await processState()).toBe("running");
       const { runId } = await c.call("swarms.start", {
         ...plan,
         workspaceId,
@@ -364,6 +379,8 @@ test.each(["initial", "refused", "queued"] as const)(
       else if (answer.status === "rejected") throw answer.reason;
       const done = await waitFor(c, runId, (v) => swarmStatus(v) === "done");
       expect(done.jobs[0]?.attempt).toBe(1);
+      clock.advance(2000);
+      expect(await processState()).toBe("stopped");
     } finally {
       first.resolve();
       release.resolve();
