@@ -115,6 +115,9 @@ export class ThreadRuntime {
   readonly #watchers = new Set<{ watching: boolean }>();
   #lastUsed: number;
   #calls = 0;
+  #prompts = 0;
+  #continuing = false;
+  readonly #onReply = new Set<() => void>();
   /** Resolved once {@link calls} is back to 0. */
   #callsDone: { promise: Promise<void>; resolve: () => void } | undefined;
   /** Why the host never starts again: the daemon shuts down, or the thread was deleted. */
@@ -183,6 +186,13 @@ export class ThreadRuntime {
   /** Calls of the thread's host in flight. */
   get calls(): number {
     return this.#calls;
+  }
+
+  /** DMN-1750. An ordinary send can be ahead of agent_start. A refusal
+   * need not emit any agent event, so wake interested schedulers on reply. */
+  sending(onReply?: () => void): boolean {
+    if (this.#prompts && onReply) this.#onReply.add(onReply);
+    return this.#prompts > 0 || this.#continuing;
   }
 
   /** Resolves once no call of the thread's host is in flight (a test moving a manual clock waits on it). */
@@ -321,6 +331,7 @@ export class ThreadRuntime {
 
   /** Applies one event to the thread's topic, its images by reference (DMN-1697); listeners get it as it came. */
   push(event: ThreadEvent): void {
+    if (event.kind === "process" || activity(event)?.type === "agent_start") this.#continuing = false;
     this.context.harness.tools?.observe?.(event);
     this.#log.push(this.#images.externalize(event));
     this.#images.retain(this.#log, event.kind);
@@ -416,6 +427,8 @@ export class ThreadRuntime {
         "The thread stopped before dispatch. Nothing changed. Start the thread and try again.",
       );
     this.#offer.require(method);
+    const prompt = method === Conversation.say.name;
+    if (prompt) this.#prompts++;
     this.#calls++;
     this.#used();
     try {
@@ -424,6 +437,10 @@ export class ThreadRuntime {
       throw hostFailure(error, "thread_failed");
     } finally {
       this.#calls--;
+      if (prompt && --this.#prompts === 0) {
+        for (const wake of this.#onReply) wake();
+        this.#onReply.clear();
+      }
       this.#used();
       if (this.#calls === 0) {
         this.#callsDone?.resolve();
@@ -503,6 +520,9 @@ export class ThreadRuntime {
       {
         attach: (endpoint) => {
           endpoint.onNotice(ThreadNotices.event, (payload) => this.push(readNotice(payload)));
+          endpoint.onNotice(ThreadNotices.continuing, (payload) => {
+            if (payload === null) this.#continuing = true;
+          });
           harness.tools?.attach(endpoint, this);
         },
         accept: (value) => {

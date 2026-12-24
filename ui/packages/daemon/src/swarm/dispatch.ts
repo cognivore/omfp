@@ -33,7 +33,7 @@ import {
 
 export interface Fleet {
   available(receipt: Receipt): readonly Capacity[];
-  otherUsage(): readonly Usage[];
+  otherUsage(onReply?: () => void): readonly Usage[];
   readonly integration?: OpenIntegration;
   run(receipt: Receipt, ticket: Ticket, permit: Permit, observe: boolean): Promise<Outcome>;
   halt(receipt: Receipt, at: SwarmPosition, attempt: number): Promise<boolean>;
@@ -190,12 +190,13 @@ export class Dispatcher {
   }
 
   #expiry: (() => void) | undefined;
+  readonly #onReply = () => this.wake();
   #dispatch() {
     this.#expiry?.();
     this.#expiry = undefined;
     let earliest = Infinity;
     const pool = new Map<Receipt, readonly Capacity[]>();
-    const load = [...this.fleet.otherUsage()];
+    const load = [...this.fleet.otherUsage(this.#onReply)];
     for (const entry of this.#open.values()) {
       const suspended = this.#suspended.has(entry.view.runId);
       if (!suspended && this.#outbox.consider(entry)) continue;

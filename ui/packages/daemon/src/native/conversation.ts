@@ -69,6 +69,7 @@ export class NativeConversation implements Does<typeof Conversation> {
     private readonly session: Session,
     private readonly publish: (event: ThreadEvent) => void,
     private readonly during: DuringTurn = (_, send) => send(),
+    private readonly continuing?: () => void,
   ) {}
 
   readonly say = async (input: Said): Promise<Taken> => {
@@ -229,14 +230,16 @@ export class NativeConversation implements Does<typeof Conversation> {
       }
     } finally {
       this.#active = undefined;
+      // DMN-1750. Keep the reservation through the previous settlement. The
+      // next turn has no pending client call while it waits for acceptance.
+      const next =
+        !turn.signal.aborted && !this.#lost ? (this.#waiting.soon.shift() ?? this.#waiting.after.shift()) : undefined;
+      if (next) this.continuing?.();
       if (flight.accepted) this.publish(wireEvent({ type: "agent_settled", aborted: turn.signal.aborted }));
       flight.done.resolve();
-      if (!turn.signal.aborted && !this.#lost) {
-        const next = this.#waiting.soon.shift() ?? this.#waiting.after.shift();
-        if (next) {
-          this.#queue();
-          this.#start(next);
-        }
+      if (next) {
+        this.#queue();
+        this.#start(next);
       }
     }
   }

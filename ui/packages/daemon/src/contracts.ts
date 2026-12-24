@@ -109,6 +109,8 @@ export interface VoiceLogTurn {
 export const ThreadNotices = {
   /** `ThreadEvent`: one input of the thread reducer, in order. */
   event: "thread.event",
+  /** `null`: the host is taking another queued turn immediately after this one (DMN-1750). */
+  continuing: "thread.continuing",
 } as const;
 
 /** The payload of `thread.event`. */
