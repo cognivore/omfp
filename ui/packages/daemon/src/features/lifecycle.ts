@@ -43,6 +43,7 @@ export function hasNothingToDo(k: KernelContext, thread: ThreadRuntime): boolean
     state.interactions.length === 0 &&
     !isFollowed(k, thread.id) &&
     thread.calls === 0 &&
+    !thread.sending() &&
     !hasPendingWork(k, thread)
   );
 }
