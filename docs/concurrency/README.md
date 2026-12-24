@@ -21,6 +21,8 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
 | Two runs competing for the last slot cannot both use it. A late result cannot win after cancellation or expiry. An uncertain attempt or an unconfirmed stop still occupies its slot after restart. | DMN-1740, DMN-1741, DMN-1758, DMN-1768, AGT-531 through AGT-533. `swarm/dispatch.ts` Dispatcher, `swarm/schedule.ts` decide and finish, `swarm/control.ts` recover |
+| If a normal chat has already sent a turn to a provider, a managed run must count that work while the provider decides whether to accept it. A refusal should free the slot. This also applies when the thread takes its next queued message. | DMN-1750, AGT-531. `swarm/local.ts` otherUsage, `features/lifecycle.ts` hasPendingWork, `kernel/threads.ts` call and `native/conversation.ts` say and run |
+| Losing confirmation of a SQLite claim or stop must leave the user able to stop the saved attempt. A stale in-memory copy cannot keep dispatching on a stopped run or obstruct other runs indefinitely. | DMN-1740, DMN-1741, DMN-1768. `swarm/book.ts` save and `swarm/dispatch.ts` control, save and suspend |
 | A parent gets each child report once, on its own conversation. A rejected send leaves the reports available. A guide sent during a turn belongs to a later turn. | AGT-530, AGT-537, AGT-543. `swarm/schedule.ts` inbox and finish, `swarm/message.ts` message |
 | Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
@@ -85,3 +87,21 @@ allows a stale start. The last two checks establish reachability of a
 prompt and of a late duplicate with an obsolete review. The model
 combines dismissal and expiry, treats attachment as one decision,
 and omits the sender's local database, receipt eviction and return trips.
+
+The daemon replay uses two real processes and two windows. The low bit
+of each seed loses a request instead of a reply. The next two bits
+restart the sender and receiver respectively. The two windows race
+different combinations of Start and Dismiss. Either can win. The test
+checks the losing reply, counts user messages, reads the SQLite rows
+directly and opens the link again after killing the receiver. A return
+trip needs a fresh ID. The proxy simulates loss with a failed HTTP
+response. It holds a later acknowledgement until after those checks.
+The agents are scripted. This does not interrupt SQLite mid-write or
+kill a host between creating a thread and sending its first prompt.
+
+Run all eight schedules from the repository root in the dev shell.
+Append `-t 'seed 6'` to replay just the lost reply with both restarts.
+
+```text
+bun test --cwd ui packages/daemon/test/kernel/handoff-histories.test.ts
+```
