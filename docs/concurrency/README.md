@@ -372,3 +372,26 @@ request IDs and clocks jumping apart after a restart remain outside it.
 ```text
 bun test --cwd ui packages/daemon/test/peer/inbox.test.ts
 ```
+
+## Which reports has a parent received?
+
+[reports.qnt](reports.qnt) uses two deliveries. The last two children
+finish in either order. The worker can refuse one attempt before seeing
+the input. An owner may add one instruction at any time before the
+final answer. Compare the parent's saved position with the reports the
+worker took. An instruction added during a turn must survive that turn.
+
+```text
+quint verify reports.qnt --backend tlc --step skip --invariants safe
+quint verify reports.qnt --backend tlc --step replay --invariants safe
+quint verify reports.qnt --backend tlc --step swallowGuide --invariants safe
+quint verify reports.qnt --backend tlc --step guarded --invariants safe
+quint verify reports.qnt --backend tlc --step guarded --invariants noRetry
+quint verify reports.qnt --backend tlc --step guarded --invariants noGuideOnly
+```
+
+Only the fourth check should pass. It exhausted 46 states at depth 11.
+The controls advance on a refusal, forget to advance after acceptance,
+or consume new guidance with an older message. The covers reach a retry
+and a third delivery for guidance alone. The model omits partial results,
+cancellation and unknown provider outcomes.
