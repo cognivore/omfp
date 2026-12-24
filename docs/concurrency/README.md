@@ -68,6 +68,18 @@ after the other job released its slot. Remembering only in memory added
 one restart to that trace. The model omits distinct attempt numbers,
 storage limits, other worker failures and real transport timing.
 
+The receiver adds step 5 of the swarm store. Keep a pre-upgrade copy
+of the data directory for rollback. A daemon with the four steps from
+`fb293633` refuses the newer store (DMN-1720). The upgrade cannot recover
+earlier refusals that were never saved. The disk test runs the four
+original migration statements, writes an assignment and a withdrawal,
+then upgrades and reopens the file. The inbox test also fills the 4,096
+refusal positions and checks that Stop can still use its separate space.
+
+```text
+bun test --cwd ui packages/daemon/test/swarm/book.test.ts packages/daemon/test/peer/inbox.test.ts
+```
+
 ## Can an old copy reopen a handoff?
 
 In [handoff.qnt](handoff.qnt), a window reads a draft and prepares to

@@ -143,3 +143,37 @@ test("an unreadable or transplanted receipt cannot dispatch and never includes r
     expect(() => a.book.get(first.view.runId)).not.toThrow(/private text|change|report/);
   }
 });
+
+// spec: DMN-1720, DMN-1740, DMN-1753
+test("upgrading the four-step swarm store keeps withdrawals and assignments and prevents an old reader", () => {
+  using f = file();
+  // The statements before swarm_refusals are the four shipped in fb293633.
+  function previous(store: Store) {
+    return new RunBook({
+      db: store.db,
+      migrate: (feature, statements) => store.migrate(feature, statements.slice(0, 4)),
+    });
+  }
+  const old = new Store(f.path);
+  try {
+    const book = previous(old);
+    expect(book.withdrawn("stopped", 1, 200)).toBe(true);
+    book.start(plan, enroll);
+    expect(() => old.db.query("SELECT * FROM swarm_refusals").all()).toThrow(/no such table/);
+  } finally {
+    old.close();
+  }
+  {
+    using current = open(f.path);
+    expect(current.book.withdrawn("stopped", 2)).toBe(true);
+    expect(current.book.active()).toHaveLength(1);
+    expect(current.book.active()).toEqual([current.book.start(plan, enroll)]);
+    expect(current.book.refuse("another", 2, 200, "busy")).toBe("busy");
+    expect(() => previous(current.store)).toThrow(/swarms.*step 5.*knows 4/);
+  }
+  using reopened = open(f.path);
+  expect(reopened.book.withdrawn("stopped", 3)).toBe(true);
+  expect(reopened.book.refusal("another", 3)).toBe("busy");
+  expect(reopened.book.refusal("another", 200)).toBeNull();
+  expect(reopened.book.active()).toHaveLength(1);
+});
