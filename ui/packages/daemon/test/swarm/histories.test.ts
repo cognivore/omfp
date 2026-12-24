@@ -12,6 +12,7 @@ import { Store } from "../../src/kernel/store.ts";
 import { RunBook } from "../../src/swarm/book.ts";
 import { Dispatcher, type Fleet } from "../../src/swarm/dispatch.ts";
 import type { Outcome, Ticket } from "../../src/swarm/schedule.ts";
+import { orders } from "../orders.ts";
 
 const seat = { name: "local", node: "desk", account: "pi", slots: 1, nodeSlots: 1 };
 const enroll = () => [{ member: { kind: "pi", name: seat.name } }] as const;
@@ -152,3 +153,112 @@ test("a failed claim before the write keeps Stop available and never contacts th
   expect(m.stops).toHaveLength(0);
   expect(m.calls.map((c) => c.ticket.runId)).toEqual([other.runId]);
 });
+
+type Event = "answer" | "stop" | "restart" | "expire";
+type First = "working" | "done" | "uncertain" | "stopping" | "stopped";
+
+// The observer knows which requests crossed the worker boundary. A local
+// restart cannot vouch for a lost worker, and only its owner can accept a reply.
+function after(first: First, event: Event): First {
+  if (first === "done" || first === "stopping" || first === "stopped") return first;
+  if (event === "stop") return "stopping";
+  if (event === "answer" && first === "working") return "done";
+  return "uncertain";
+}
+
+// spec: DMN-1740, DMN-1741, AGT-531, AGT-532, AGT-533
+test.each(["connected", "disconnected"] as const)(
+  "each order of completion, Stop, expiry and restart respects the last slot (%s)",
+  async (link) => {
+    let seed = 0;
+    for (const events of orders<Event>(["answer", "stop", "restart", "expire"])) {
+      using m = machine();
+      const history = [link, `seed ${seed++}`];
+      // Both starts and an overlapping retry enter before the first send.
+      const a = m.start("a"),
+        b = m.start("b");
+      expect(m.start("a")).toEqual(a);
+      await drain();
+      const worker = m.calls[0];
+      if (!worker) throw new Error("The shared slot never reached the first worker.");
+      let first: First = "working";
+      const check = async () => {
+        await drain();
+        const trace = history.join(" → ");
+        const free = first === "done" || first === "stopped";
+        const expected = free ? [a.runId, b.runId] : [a.runId];
+        expect(
+          m.calls.map((c) => c.ticket.runId),
+          trace,
+        ).toEqual(expected);
+        expect(worker.permit.current(), trace).toBe(first === "working");
+        if (free) {
+          m.calls[1]?.reply({ kind: "done", text: "second" });
+          await drain();
+        }
+        for (const [id, request, step] of [
+          [a.runId, "a", first],
+          [b.runId, "b", free ? "done" : "queued"],
+        ] as const) {
+          const view = m.owner.read(id);
+          expect(view.jobs[0]?.step.kind, trace).toBe(step);
+          const status =
+            view.mode === "stopped" && step === "done"
+              ? "stopped"
+              : step === "working" || step === "queued"
+                ? "running"
+                : step;
+          expect(m.saved(id), trace).toEqual({
+            revision: view.revision,
+            status,
+            active: Number(status !== "stopped" && status !== "done"),
+          });
+          expect(m.start(request), trace).toEqual(view);
+        }
+        expect(m.owner.busy(seat), trace).toBe(!free);
+        expect(m.faults, trace).toEqual([]);
+      };
+      await check();
+      for (const event of events) {
+        history.push(event);
+        switch (event) {
+          case "answer":
+            worker.reply({ kind: "done", text: "first" });
+            break;
+          case "stop":
+            m.stop(a.runId);
+            break;
+          case "restart":
+            m.restart();
+            break;
+          case "expire":
+            m.clock.set(worker.ticket.until);
+            break;
+        }
+        first = after(first, event);
+        await check();
+        if (event === "stop" && first === "stopping") {
+          const halt = m.stops.at(-1);
+          expect(halt?.thread, history.join(" → ")).toBe(worker.ticket.at.threadId);
+          halt?.reply(link === "connected");
+          history.push(link === "connected" ? "confirmed" : "missed");
+          if (link === "connected") first = "stopped";
+          await check();
+        }
+      }
+      if (first === "stopping") {
+        m.clock.advance(2000);
+        await drain();
+        for (const stop of m.stops) stop.reply(true);
+        first = "stopped";
+        history.push("reconnected");
+        await check();
+      }
+      m.restart();
+      history.push("reopened");
+      await check();
+    }
+    expect(seed).toBe(24);
+  },
+  30000,
+);

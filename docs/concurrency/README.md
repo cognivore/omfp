@@ -170,3 +170,19 @@ restart with no prompt sent. This bounds writes at the RunBook interface.
 It does not show how often a storage engine can lose a reply or simulate
 damage to a page. Losing a window's network reply after a normal save
 is a different fault.
+
+Run the daemon dispatcher histories in the dev shell.
+
+```text
+bun test --cwd ui packages/daemon/test/swarm/histories.test.ts
+```
+
+The test orders Answer, Stop, Restart and Expire in all 24 ways, first
+with a working link and then with a missed cancellation. The zero-based
+seed indexes those permutations. Each assertion includes the events
+through the current step. Duplicate client starts enter before the first
+worker call and again during recovery. The checker compares the worker
+calls, a separate SQLite reader, the returned view and the expected owner
+after each step. It controls the worker replies and reopens the dispatcher's
+database in the same process. Worker internals and multi-owner access to
+one data directory are outside this check.
