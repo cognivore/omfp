@@ -12,7 +12,8 @@
  * For the idle reaper (`features/lifecycle.ts`, DMN-034) a thread knows its subscriptions (PRT-025): watching it, or
  * only keeping it (`watch: false`, PRT-222), when it was last used (an event, a call of its host, a subscription that
  * ended or stopped watching) and how many calls of its host are in flight, including startup (DMN-1069). A stop
- * cancels starts still waiting for the user host, before the supervisor takes over (DMN-1809). Once the daemon shuts
+ * cancels starts still waiting for the user host, before the supervisor takes over (DMN-1809). A creator or job
+ * reserves its prompt across setup and can only send it to the worker it prepared (DMN-1811). Once the daemon shuts
  * down (`close`), its host does not start again. A stopped thread that nothing follows can `release` its conversation
  * (DMN-365): its topic starts over empty in a new epoch and is hydrated from the session file again when next shown.
  */
@@ -57,6 +58,11 @@ export interface ThreadWatch {
 
 /** Events of a thread kept for replay. */
 const THREAD_CAPACITY = 4096;
+
+/** Only the owner of the current setup may submit its prepared prompt (DMN-1811). */
+interface PromptSetup {
+  state: "preparing" | "sent" | "cancelled";
+}
 
 // These replies and notices belong to a live agent. Never wake a replacement to accept them.
 const liveOnly = new Set([
@@ -118,6 +124,7 @@ export class ThreadRuntime {
   #lastUsed: number;
   #calls = 0;
   #prompts = 0;
+  #setup: PromptSetup | undefined;
   #continuing = false;
   readonly #onReply = new Set<() => void>();
   /** Resolved once {@link calls} is back to 0. */
@@ -381,6 +388,41 @@ export class ThreadRuntime {
   /** The conversation with the thread's agent (`agent/conversation.ts`), its host started first when needed. */
   readonly conversation = asking(Conversation, (name, asked, deadlineMs) => this.call(name, asked, deadlineMs));
 
+  requireSender(): void {
+    this.requireIndependent();
+    if (this.#setup)
+      throw new RpcFailure(
+        "conflict",
+        "This thread is preparing another prompt. Nothing was sent. Wait for setup to finish and try again.",
+      );
+  }
+
+  /** One send after startup and settings, while the creator can still roll back or the job is listening for its turn. */
+  reservePrompt() {
+    this.requireSender();
+    const owner: PromptSetup = { state: "preparing" };
+    this.#setup = owner;
+    this.#beginCall(true);
+    const { say } = asking(Conversation, (name, value, deadline) => {
+      const host = this.#host;
+      if (this.#setup !== owner || owner.state !== "preparing" || !host)
+        throw new RpcFailure(
+          "conflict",
+          "The thread is no longer ready for this prompt. Nothing was sent. Start a new request to try again.",
+        );
+      owner.state = "sent";
+      return this.#callHost(host, name, value, deadline);
+    });
+    return {
+      say,
+      [Symbol.dispose]: () => {
+        if (this.#setup !== owner) return;
+        this.#setup = undefined;
+        this.#endCall(true);
+      },
+    };
+  }
+
   #permit: Permit | undefined;
   get permit() {
     return this.#permit;
@@ -418,7 +460,8 @@ export class ThreadRuntime {
 
   /** Live replies and managed reads never start a replacement worker (DMN-1669, DMN-1771). */
   async call(method: string, params: unknown, deadlineMs?: number): Promise<unknown> {
-    if (method === Conversation.say.name || method === Conversation.stop.name) this.requireIndependent();
+    if (method === Conversation.say.name) this.requireSender();
+    if (method === Conversation.stop.name) this.requireIndependent();
     this.context.harness.initial.require(method);
     if (!this.row.swarmId && !liveOnly.has(method)) return this.#callHost("start", method, params, deadlineMs);
     if (this.#host?.state !== "running") throw new RpcFailure("conflict", `thread ${this.id} is not running`);
@@ -428,9 +471,7 @@ export class ThreadRuntime {
   async #callHost(target: Host | "start", method: string, params: unknown, deadlineMs?: number): Promise<unknown> {
     // Reserve the call before the first wait. A move must not redirect a cold prompt to another workspace.
     const prompt = method === Conversation.say.name;
-    if (prompt) this.#prompts++;
-    this.#calls++;
-    this.#used();
+    this.#beginCall(prompt);
     try {
       const host = target === "start" ? await this.start() : target;
       if (host !== this.#host || host.state !== "running")
@@ -443,16 +484,26 @@ export class ThreadRuntime {
     } catch (error) {
       throw hostFailure(error, "thread_failed");
     } finally {
-      this.#calls--;
-      if (prompt && --this.#prompts === 0) {
-        for (const wake of this.#onReply) wake();
-        this.#onReply.clear();
-      }
-      this.#used();
-      if (this.#calls === 0) {
-        this.#callsDone?.resolve();
-        this.#callsDone = undefined;
-      }
+      this.#endCall(prompt);
+    }
+  }
+
+  #beginCall(prompt: boolean): void {
+    if (prompt) this.#prompts++;
+    this.#calls++;
+    this.#used();
+  }
+
+  #endCall(prompt: boolean): void {
+    this.#calls--;
+    if (prompt && --this.#prompts === 0) {
+      for (const wake of this.#onReply) wake();
+      this.#onReply.clear();
+    }
+    this.#used();
+    if (this.#calls === 0) {
+      this.#callsDone?.resolve();
+      this.#callsDone = undefined;
     }
   }
 
@@ -474,6 +525,7 @@ export class ThreadRuntime {
   /** Terminates the thread's host, if any runs, once it ended its shell commands; resolves when it is gone. */
   stop(): Promise<void> {
     this.#stops++;
+    if (this.#setup) this.#setup.state = "cancelled";
     const host = this.#host;
     if (!host) return Promise.resolve();
     const changed = host.state !== "stopped";
@@ -543,6 +595,7 @@ export class ThreadRuntime {
           this.#process({ state: "running" });
         },
         exited: (exit, willRestart) => {
+          if (this.#setup) this.#setup.state = "cancelled";
           this.#process({ state: "failed", message: exit.message });
           // A listener of the failure may have cancelled this restart synchronously (DMN-1810).
           if (willRestart && this.hostState === "starting") this.#process({ state: "starting" });

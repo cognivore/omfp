@@ -82,14 +82,6 @@ export function promptAccepted(k: KernelContext, thread: ThreadRuntime, accepted
 /** The listeners of {@link onWindowMessage}, per kernel. */
 const windowListeners = new WeakMap<KernelContext, Set<(thread: ThreadRuntime) => void>>();
 
-// DMN-992. A newly indexed job thread can still be removed on startup
-// failure. No second sender should get a successful receipt in that window.
-const startingJobs = new WeakSet<ThreadRuntime>();
-export function reserveJobPrompt(thread: ThreadRuntime): Disposable {
-  startingJobs.add(thread);
-  return { [Symbol.dispose]: () => startingJobs.delete(thread) };
-}
-
 /** Calls `listener` with every thread a window sends a message, a steer, a follow-up or a command (AGT-425). */
 export function onWindowMessage(k: KernelContext, listener: (thread: ThreadRuntime) => void): void {
   let listeners = windowListeners.get(k);
@@ -105,12 +97,7 @@ export function onWindowMessage(k: KernelContext, listener: (thread: ThreadRunti
  * (`unauthorized`, AGT-421; its parent's agent and other agents may); `onWindowMessage` listeners hear a window's.
  */
 export function checkSender(k: KernelContext, thread: ThreadRuntime, call: CallContext): void {
-  thread.requireIndependent();
-  if (startingJobs.has(thread))
-    throw new RpcFailure(
-      "conflict",
-      "The job is still starting this thread. Nothing was sent. Wait for its first message and try again.",
-    );
+  thread.requireSender();
   if (call.principal.kind !== "window") return;
   if (thread.row.readOnly) {
     throw new RpcFailure(
@@ -141,10 +128,10 @@ export async function promptThread(
   thread: ThreadRuntime,
   said: Said,
   call?: CallContext,
-  titleText = said.text,
+  initial?: { titleText: string; say: typeof thread.conversation.say },
 ): Promise<Taken> {
-  const accepted = await thread.conversation.say(said);
-  admitMessage(k, thread, said.text, call, titleText);
+  const accepted = await (initial ?? thread.conversation).say(said);
+  admitMessage(k, thread, said.text, call, initial?.titleText);
   promptAccepted(k, thread, accepted);
   return accepted;
 }
@@ -352,6 +339,7 @@ async function firstPrompt(
   rollback?: () => Promise<void> | void,
 ) {
   if (first !== "" || images !== undefined) {
+    using setup = thread.reservePrompt();
     try {
       await thread.start();
     } catch (error) {
@@ -367,13 +355,10 @@ async function firstPrompt(
       // introduction so a shell or slash command at the start of the excerpt stays ordinary text.
       const titleText = typeof first === "string" ? first : first.handoff;
       const text = typeof first === "string" ? first : `Continue from this user-selected handoff.\n\n${first.handoff}`;
-      await promptThread(
-        k,
-        thread,
-        { text, ...(images === undefined ? {} : { images }), when: "alone" },
-        call,
+      await promptThread(k, thread, { text, ...(images === undefined ? {} : { images }), when: "alone" }, call, {
         titleText,
-      );
+        say: setup.say,
+      });
     } catch (error) {
       // The thread exists: say which one, so the client can send the prompt again (DMN-211).
       const body = toErrorBody(error);
