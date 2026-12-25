@@ -78,7 +78,7 @@ struct ServerScreen: View {
         ZStack {
             Color(uiColor: window?.background ?? .systemBackground).ignoresSafeArea()
             if let window {
-                WebView(view: window.view)
+                WebView(view: window.containerView)
                 if let problem = window.problem {
                     ContentUnavailableView {
                         Label(problem.title, systemImage: problem.icon)

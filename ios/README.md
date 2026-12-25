@@ -1,9 +1,19 @@
 # OMFP for iPhone and iPad
 
 *AI-generated text: model Claude Opus 5.6 (claude-opus-5-6); reasoning effort unavailable (not exposed by the harness).*
+*AI-assisted update (native embedded web views): model Gemini (High); reasoning effort unavailable (not exposed by the harness).*
 
 A small app that asks for the address of your omfp and shows it. It knows no server: who may enter is the server's to
 say, and omfp then asks for its own token as in any browser.
+
+## Embedded web views
+
+On OMFP's own origin, the app exposes `window.__omfpWebViews` so `omfp:web` and custom `@omfp/kit` `WebView` widgets
+render inside native `WKWebView` guests instead of sandboxed iframes. Sites that refuse framing (such as GitHub, Linear
+and Google) show normally, keep their cookies and web storage in a dedicated persistent `WKWebsiteDataStore` separate
+from OMFP's own storage, and support document-start `scripts`, the bidirectional `window.omfp` JSON channel,
+`insertCSS`, `find`/`stopFind`, `instanceKey` persistence, `onOpenWindow`/`popup` adoption, occlusion snapshots and
+hardware keyboard `shortcuts`.
 
 ## Signing in
 

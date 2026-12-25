@@ -25,6 +25,11 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   back, and a version that does not run is taken back by itself.
 - An app for iPhone and iPad (`ios/`): it asks for the address of your omfp, signs you in with a passkey in the system's
   sign-in window when something in front of omfp asks for it, and shows omfp full screen.
+- Native embedded web views in the iPhone and iPad app (`ios/`): `omfp:web` and custom `@omfp/kit` `WebView` widgets
+  now run inside native `WKWebView` guests backed by a dedicated persistent `WKWebsiteDataStore` separate from omfp's
+  own cookies, supporting frame-blocking sites (such as GitHub), document-start `scripts`, the `window.omfp` JSON
+  channel, `insertCSS`, `find`/`stopFind`, `instanceKey`, `onOpenWindow`/`popup` adoption, occlusion snapshots and
+  hardware keyboard `shortcuts`.
 - Choose Pi, Codex, Claude Code or Antigravity for a new conversation. A reply stays with the original session and
   account. To switch, hand off selected text to a new linked thread.
 - See which sign-in each harness uses before choosing an account. The provider picker and
