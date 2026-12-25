@@ -4,6 +4,7 @@
 
 import type { ProcessState } from "@omfp/core";
 import type { AppRef, Invitation, PairedApps } from "./access.ts";
+import type { CarriedChat, CarryChat, ReceiveChat } from "./carry.ts";
 import type * as Chats from "./handoffs.ts";
 import type { ForkOrigin, Handoff, HarnessCatalog, HarnessIdentity } from "./harness.ts";
 import type {
@@ -2637,6 +2638,7 @@ export interface Methods {
   "access.invite": { params: Empty; result: Invitation };
   "access.list": { params: Empty; result: PairedApps };
   "access.remove": { params: ReturnType<typeof AppRef>; result: Empty };
+  "threads.carry": { params: ReturnType<typeof CarryChat>; result: CarriedChat };
   "servers.list": { params: Empty; result: ServerList };
   "servers.add": { params: ReturnType<typeof AddServer>; result: AddedServer };
   "servers.remove": { params: ReturnType<typeof ServerRef>; result: RemovedServer };
@@ -2659,6 +2661,7 @@ export interface Methods {
     params: Pick<CreateThreadParams, "title" | "prompt" | "images"> & { workspaceId: string; offer: string; access: HarnessIdentity["access"] };
     result: ThreadSummary;
   };
+  "harnesses.receive": { params: ReceiveChat; result: ThreadSummary };
   "harnesses.handoff": { params: Handoff; result: ThreadSummary };
   "handoffs.list": { params: ReturnType<typeof Chats.ChatSource>; result: ReturnType<typeof Chats.HandoffIndex> };
   "handoffs.send": { params: ReturnType<typeof Chats.SendDraft>; result: ReturnType<typeof Chats.HandoffRef> };

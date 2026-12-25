@@ -63,7 +63,7 @@ function pageStorage(): Storage | undefined {
 }
 
 /** The WebSocket of the daemon that served the page, or its way through to another server (UI-2010). */
-function socketUrl(): string {
+function socketUrl(server: string | undefined): string {
   const scheme = window.location.protocol === "https:" ? "wss" : "ws";
   const path = server === undefined ? "/api/ws" : SERVER_SOCKET + encodeURIComponent(server);
   return `${scheme}://${window.location.host}${path}`;
@@ -175,7 +175,7 @@ function Connection({ token, onToken }: { token: string; onToken: (token: string
 
 function openHost(token: string): { host: OmfpHost; client: Client } {
   const client = connect({
-    connector: webSocketConnector(socketUrl()),
+    connector: webSocketConnector(socketUrl(server)),
     token,
     client: CLIENT_NAME,
     liveness: MOBILE_LIVENESS,
@@ -254,7 +254,21 @@ const worker = gallery
     });
 const notifications = gallery ? undefined : browserNotifications(worker);
 const door = browserDoor({ location: window.location, fetch: (url, init) => window.fetch(url, init) });
-const place = browserPlace({ server, location: window.location, keep: (host) => keepDrafts(host, tabStorage) });
+const place = browserPlace({
+  server,
+  location: window.location,
+  keep: (host) => keepDrafts(host, tabStorage),
+  reach: (name) => {
+    const token = pageStorage()?.getItem(TOKEN_KEY) ?? "";
+    const client = connect({
+      connector: webSocketConnector(socketUrl(name)),
+      token,
+      client: CLIENT_NAME,
+      liveness: MOBILE_LIVENESS,
+    });
+    return { call: (method, params) => client.call(method, params), close: () => client.close() };
+  },
+});
 // A browser has one push subscription and one build of the page: both belong to the daemon that served it. On another
 // server that server's would replace the first and take the second for outdated.
 const push = server === undefined ? browserPush(worker, pageStorage()) : undefined;

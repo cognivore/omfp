@@ -23,6 +23,7 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
   "access.invite": "A one-time link's code with which one more app can open this omfp (PRT-700). Windows only.",
   "access.list": "The apps paired with this omfp (PRT-702). Windows only.",
   "access.remove": "Takes an app's key back and closes its windows (PRT-702). Windows only.",
+  "threads.carry": "The whole of a chat, for an app to start it on another server (PRT-720). Windows only.",
   "servers.list":
     "The other servers this daemon may open, whether each answers now, and the accounts signed in there (PRT-710). Windows only.",
   "servers.add": "Pairs with another server by its one-time link and saves it (PRT-710). Windows only.",
@@ -41,6 +42,8 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
   "workspaces.reorder": "Puts a workspace just before another in the left column, or last (PRT-170, DMN-281).",
   "harnesses.list": "Lists local native harnesses eligible for this workspace. The current offer identifies one grant.",
   "harnesses.create": "Creates a thread pinned to an offered profile, workspace and explicit access mode.",
+  "harnesses.receive":
+    "Starts a new conversation here with a chat an app carried from another server (PRT-720). Windows only.",
   "harnesses.handoff":
     "Starts a fresh thread in the same workspace with only the supplied text and an explicit destination.",
   "handoffs.list": "Lists paired projects and recent links for a local chat.",

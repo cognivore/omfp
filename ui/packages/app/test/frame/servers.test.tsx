@@ -33,7 +33,12 @@ function memory() {
 function showing(servers: readonly Server[], server?: string, keep: () => void = () => {}) {
   const base = testHost();
   const opened: string[] = [];
-  const place = browserPlace({ server, keep, location: { assign: (url) => void opened.push(String(url)) } });
+  const place = browserPlace({
+    server,
+    keep,
+    reach: () => ({ call: base.client.call.bind(base.client), close: () => {} }),
+    location: { assign: (url) => void opened.push(String(url)) },
+  });
   let list = servers;
   base.client.answers.set("servers.list", () => ({ servers: list }));
   base.client.answers.set("servers.add", () => {

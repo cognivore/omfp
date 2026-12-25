@@ -115,6 +115,7 @@ import {
   useVisualViewport,
 } from "./responsive.tsx";
 import { type Place, Servers } from "./servers.tsx";
+import { Spread } from "./spread.tsx";
 import { ConnectionBanner, StatusLiveRegion, Toasts } from "./status.tsx";
 import { ThreadPicker } from "./thread-picker.tsx";
 import { UpdateNotice } from "./update-notice.tsx";
@@ -507,6 +508,7 @@ export function Frame({
             <GuestMediaDialog />
             {!standalone && <HandoffWindow />}
             {place !== undefined && <Servers place={place} />}
+            {place !== undefined && <Spread place={place} />}
             <Help bindings={bindings} now={now} />
             <Messages />
             <Describe bindings={bindings} />

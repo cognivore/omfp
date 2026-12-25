@@ -13,6 +13,7 @@ import {
   mayHaveRun,
   pairedChats,
   receivedHandoff,
+  SPREAD,
   sameDraft,
   strings,
   useCall,
@@ -183,6 +184,8 @@ export function HandoffDialog({ source, incoming, close }: Props) {
     }
     return { available: options.length > 0, chats: options.sort((a, b) => b.thread.updatedAt - a.thread.updatedAt) };
   }, [existing, threads, workspaceId, source?.id]);
+  const carriesOut = useSupports("threads.carry");
+  const hasServers = useSupports("servers.list");
   const { chats } = targets;
   const choices = existing ? chats : accounts;
   const [picked, pick] = useState<string>();
@@ -374,6 +377,20 @@ export function HandoffDialog({ source, incoming, close }: Props) {
               }}
             >
               {existing ? text.newChat : text.existing}
+            </Button>
+          )}
+          {carriesOut && hasServers && source && !existing && (
+            <Button
+              data-testid="handoff-servers"
+              size="sm"
+              variant="quiet"
+              isDisabled={sending || unknown}
+              onPress={() => {
+                close();
+                host.window.set(SPREAD, { threadId: source.id });
+              }}
+            >
+              {text.servers}
             </Button>
           )}
           <Select

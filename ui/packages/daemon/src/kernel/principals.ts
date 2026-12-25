@@ -22,6 +22,9 @@ export const CONNECTION_ONLY: readonly string[] = [
   "access.list",
   "access.remove",
   // Another server is opened as its owner: only the owner of this one says which (D-46).
+  // What leaves for another server, and what comes in, is the owner's to say (D-46).
+  "threads.carry",
+  "harnesses.receive",
   "servers.list",
   "servers.add",
   "servers.remove",

@@ -1,7 +1,7 @@
 /** A workspace-scoped current offer is required to create a native thread (PRT-639, DMN-1735). */
 import { createHmac } from "node:crypto";
 import { decode, isObject } from "@omfp/core";
-import { Handoff, type HarnessCatalog, type ThreadSummary } from "@omfp/protocol";
+import { type CarriedChat, Handoff, type HarnessCatalog, ReceiveChat, type ThreadSummary } from "@omfp/protocol";
 import type { CallContext, KernelContext, NewThread } from "../kernel/context.ts";
 import { Params } from "../kernel/errors.ts";
 import { secret } from "../kernel/ids.ts";
@@ -13,7 +13,12 @@ import { installSwarms } from "./swarms.ts";
 
 export function installHarnesses(
   k: KernelContext,
-  create: (thread: NewThread, params: Params, call: CallContext, admit?: Admission) => Promise<ThreadSummary>,
+  create: (
+    thread: NewThread,
+    params: Params,
+    call: CallContext,
+    given?: { readonly admit?: Admission; readonly chat?: CarriedChat },
+  ) => Promise<ThreadSummary>,
 ) {
   const epoch = secret();
   function requireWindow(call: CallContext) {
@@ -77,7 +82,7 @@ export function installHarnesses(
   function begin(
     { workspaceId, offer, access, prompt, context }: Omit<Handoff, "sourceThreadId">,
     call: CallContext,
-    origin: { readonly from: string } | { readonly admit: Admission },
+    origin: { readonly from: string } | { readonly admit: Admission } | { readonly chat: CarriedChat },
   ) {
     if (offer === "pi" && k.options.pi === false) throw piUnavailable();
     return create(
@@ -87,16 +92,27 @@ export function installHarnesses(
         ...("from" in origin && { createdBy: { kind: "user", handoffFrom: origin.from } }),
         ...(offer !== "pi" && { harness: selected(workspaceId, offer, access, call) }),
       },
-      new Params("from" in origin ? "harnesses.handoff" : "handoffs.start", {
+      new Params("from" in origin ? "harnesses.handoff" : "chat" in origin ? "harnesses.receive" : "handoffs.start", {
         prompt,
         access,
         context,
       }),
       call,
-      "admit" in origin ? origin.admit : undefined,
+      "from" in origin ? undefined : origin,
     );
   }
   installHandoffs(k, (request, call, admit) => begin(request, call, { admit }));
+  k.methods.define("harnesses.receive", (raw, call) => {
+    requireWindow(call);
+    const input = decode.decodeOrUndefined(ReceiveChat, raw);
+    if (!input)
+      throw new RpcFailure(
+        "bad_request",
+        "No conversation started. It needs a project, a current account with its access, a message and the chat from `threads.carry`.",
+      );
+    const { chat, ...request } = input;
+    return begin(request, call, { chat });
+  });
   k.methods.define("harnesses.handoff", (raw, call) => {
     requireWindow(call);
     const input = decode.decodeOrUndefined(Handoff, raw);

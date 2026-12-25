@@ -12,8 +12,10 @@ import {
   errorMessage,
   type OmfpHost,
   onServer,
+  type Reached,
   reportError,
   SERVERS,
+  SPREAD,
   useCall,
   useCommand,
   useConnection,
@@ -29,8 +31,10 @@ const text = strings.shell.servers;
 export interface Place {
   /** The other server the window is on; `undefined` on its own daemon's. */
   readonly server: string | undefined;
-  /** Loads the window on `server`, keeping here what was typed and not sent. */
-  readonly go: (host: OmfpHost, server: string | undefined) => void;
+  /** Loads the window on `server`, at one of its threads if named, keeping here what was typed and not sent. */
+  readonly go: (host: OmfpHost, server: string | undefined, threadId?: string) => void;
+  /** A connection of its own to `server`, beside the window's. */
+  readonly reach: (server: string | undefined) => Reached;
 }
 
 /** The place of a browser's page. `keep` stores what was typed and throws when it does not fit. */
@@ -38,12 +42,15 @@ export function browserPlace(page: {
   readonly server: string | undefined;
   readonly location: Pick<Location, "assign">;
   readonly keep: (host: OmfpHost) => void;
+  readonly reach: Place["reach"];
 }): Place {
   return {
     server: page.server,
-    go: (host, server) => {
+    reach: page.reach,
+    go: (host, server, threadId) => {
       page.keep(host);
-      page.location.assign(onServer("/", server));
+      const at = threadId === undefined ? "/" : `/#thread=${encodeURIComponent(threadId)}`;
+      page.location.assign(onServer(at, server));
     },
   };
 }
@@ -71,9 +78,9 @@ export function Servers({ place }: { readonly place: Place }): ReactNode {
 }
 
 /** Leaves for `server`, or stays and says so when what was typed cannot be kept. */
-export function move(host: OmfpHost, place: Place, server: string | undefined): void {
+export function move(host: OmfpHost, place: Place, server: string | undefined, threadId?: string): void {
   try {
-    place.go(host, server);
+    place.go(host, server, threadId);
   } catch {
     reportError(host, text.tooMuchDraft);
   }
@@ -216,6 +223,18 @@ function ServersDialog({ place, close }: { readonly place: Place; readonly close
         </form>
       )}
       <div className="omfp-dialog__actions">
+        {list !== undefined && list.servers.length > 0 && (
+          <Button
+            variant="secondary"
+            onPress={() => {
+              close();
+              host.window.set(SPREAD, {});
+            }}
+            data-testid="servers-start"
+          >
+            {strings.shell.spread.button}
+          </Button>
+        )}
         {!form && list !== undefined && (
           <Button variant="quiet" onPress={() => setAdding(true)} data-testid="server-add-open">
             {text.addAnother}

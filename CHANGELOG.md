@@ -22,6 +22,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 - Work on your other servers from any device. Run `omfp pair` on a server, paste the link under **Servers** once, and
   every device that opens this omfp, phones included, can open that server: its projects, files, terminals and accounts,
   with full access. No SSH or tunnel is needed, only an HTTPS address for the server (`--allowed-origin`).
+- Spread work over your servers. **Start work** gives one task to agents on every server you tick, with full access where
+  an account has it. From a chat, **Continue on other servers** takes the whole chat along.
 - Ways of working, such as DevOps and FinOps: `ctx.modi.define` in your `init.ts` gives each its own views and keys over
   the same threads and data. Switch in the command palette, on each device on its own, or open one with
   `omfp desktop --modus <id>`. Agents, scripts and jobs switch a window with `windows.run`.

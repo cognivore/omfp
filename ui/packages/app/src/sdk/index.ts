@@ -586,6 +586,7 @@ export {
   useTerminal,
   useToolRun,
 } from "./sources.ts";
+export { type Reached, SPREAD } from "./spread.ts";
 export { ThreadLink, threadLaunchPath } from "./thread-link.tsx";
 export {
   type TranscriptScrollListener,

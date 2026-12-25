@@ -30,9 +30,16 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { decode, type ThreadState } from "@omfp/core";
-import type { PromptResult, ThreadSummary, ThreadsStopped } from "@omfp/protocol";
+import {
+  type CarriedChat,
+  CarryChat,
+  MAX_RECORD_CHARS,
+  type PromptResult,
+  type ThreadSummary,
+  type ThreadsStopped,
+} from "@omfp/protocol";
 import { Image, type Said, type Taken } from "../agent/conversation.ts";
-import { type ChatSnapshot, chatHandoff, chatRecord } from "../handoff/chat.ts";
+import { carryChat, chatHandoff } from "../handoff/chat.ts";
 import type { CallContext, KernelContext } from "../kernel/context.ts";
 import { Params, ProtocolError, toErrorBody } from "../kernel/errors.ts";
 import type { ThreadRuntime } from "../kernel/threads.ts";
@@ -145,7 +152,7 @@ export function install(k: KernelContext): void {
     return thread.log;
   });
   k.http.route(k.http.imageBase, (request, rest) => serveImage(k, request, rest));
-  installHarnesses(k, async (spec, params, call, admit) => {
+  installHarnesses(k, async (spec, params, call, { admit, chat: carried } = {}) => {
     const text = params.optionalString("prompt") ?? "";
     const images = promptImages(params);
     const defaults = spec.harness ? undefined : await creationAgents(k, spec.workspaceId, call.principal);
@@ -156,7 +163,7 @@ export function install(k: KernelContext): void {
         "The source thread is no longer in this workspace. Nothing was sent. Refresh the thread before handing it off.",
       );
     // Taken before anything is created: a chat that cannot be read leaves no thread behind (DMN-1921).
-    const chat = source && params.optionalString("context") === "chat" ? await chatOf(k, source) : undefined;
+    const chat = source && params.optionalString("context") === "chat" ? await chatOf(k, source) : carried;
     const handoff = admit?.();
     const thread = k.threads.create(spec);
     if (handoff) {
@@ -175,10 +182,23 @@ export function install(k: KernelContext): void {
       k,
       thread,
       call,
-      source || handoff ? { handoff: text, ...(chat && { chat }) } : text,
+      source || handoff || chat ? { handoff: text, ...(chat && { chat }) } : text,
       images,
       handoff ? () => handoff.rollback(thread.id) : undefined,
     );
+  });
+  k.methods.define("threads.carry", async (raw, { principal }) => {
+    if (principal.kind !== "window")
+      throw new RpcFailure("unauthorized", "Only a window takes a chat to another server. Ask the owner to do it.");
+    const asked = decode.decodeOrUndefined(CarryChat, raw);
+    if (asked === undefined) throw new RpcFailure("bad_request", "Name the chat to take along by its `threadId`.");
+    const chat = await chatOf(k, asked.threadId);
+    if (chat.record.length > MAX_RECORD_CHARS)
+      throw new RpcFailure(
+        "limit_reached",
+        "This chat is too long to take to another server whole. Nothing was sent. Compact it first, or send only a message.",
+      );
+    return chat;
   });
   if (k.options.pi !== false) k.methods.define("threads.create", (params, call) => createThread(k, params, call));
   k.methods.define("thread.prompt", (params, call) => prompt(k, params, call));
@@ -333,18 +353,18 @@ async function createThread(k: KernelContext, raw: unknown, call: CallContext): 
   return firstPrompt(k, thread, call, text, images, () => rollbackWorkspace(created));
 }
 
-async function chatOf(k: KernelContext, threadId: string): Promise<ChatSnapshot> {
+async function chatOf(k: KernelContext, threadId: string): Promise<CarriedChat> {
   const thread = k.threads.require(threadId);
   await thread.hydrate();
   const { transcript, settled } = thread.state;
-  return { id: thread.id, title: thread.row.title, working: !settled, entries: transcript };
+  return carryChat({ id: thread.id, title: thread.row.title, working: !settled, entries: transcript });
 }
 
 async function firstPrompt(
   k: KernelContext,
   thread: ThreadRuntime,
   call: CallContext,
-  first: string | { readonly handoff: string; readonly chat?: ChatSnapshot },
+  first: string | { readonly handoff: string; readonly chat?: CarriedChat },
   images: Image[] | undefined,
   rollback?: () => Promise<void> | void,
 ) {
@@ -355,7 +375,7 @@ async function firstPrompt(
     try {
       if (typeof first !== "string" && first.chat) {
         await mkdir(dirname(record), { recursive: true });
-        await writeFile(record, chatRecord(first.chat), { mode: 0o600, flag: "wx" });
+        await writeFile(record, first.chat.record, { mode: 0o600, flag: "wx" });
       }
       await thread.start();
     } catch (error) {

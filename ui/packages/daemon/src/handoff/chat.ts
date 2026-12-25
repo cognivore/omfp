@@ -4,6 +4,7 @@
  * Pure: the caller takes the snapshot and writes the file.
  */
 import { isObject, type ThreadState } from "@omfp/core";
+import type { CarriedChat } from "@omfp/protocol";
 
 type Entries = ThreadState["transcript"];
 
@@ -94,9 +95,15 @@ function spoken(entries: Entries, limit: number): { text: string; shortened: boo
   return { text: said.reverse().join("\n\n"), shortened: false };
 }
 
-/** The user's note first, then where the chat's record is and its spoken text. */
-export function chatHandoff(note: string, chat: ChatSnapshot, record: string, limit = INLINE_CHARS): string {
+/** All that the thread continuing `chat` needs, here or on another server. */
+export function carryChat(chat: ChatSnapshot, limit = INLINE_CHARS): CarriedChat {
   const { text, shortened } = spoken(chat.entries, limit);
+  const { id, title, working } = chat;
+  return { id, title, working, record: chatRecord(chat), spoken: text, shortened };
+}
+
+/** The user's note first, then where the chat's record is and its spoken text. */
+export function chatHandoff(note: string, chat: CarriedChat, record: string): string {
   return [
     note,
     "---",
@@ -104,9 +111,9 @@ export function chatHandoff(note: string, chat: ChatSnapshot, record: string, li
       chat.working ? " Its agent was still working when this was sent." : ""
     }`,
     `The whole chat, with its tool calls and results, is in this file:\n${record}`,
-    shortened
+    chat.shortened
       ? "Only the newest messages fit below. Before you start, read that file: whole when it is short, else its `## User` and `## Assistant` parts from the end, and search it for what the request names."
       : "Every message is below. Read the file for the tool calls and results.",
-    text || "(No messages yet.)",
+    chat.spoken || "(No messages yet.)",
   ].join("\n\n");
 }

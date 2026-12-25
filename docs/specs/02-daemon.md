@@ -523,6 +523,7 @@ checks the key itself.
 | DMN-2014 | A widget, file or image path with a key that is not this daemon's MUST be asked of the servers a window opened since the daemon started, and of no other, without any credential. |
 | DMN-2015 | Removing a server MUST close the windows open on it, take this daemon's key back there, and say so when that server did not confirm it. |
 | DMN-2016 | Removing a paired app MUST also close its windows on other servers. |
+| DMN-2017 | A chat an app brings from another server MUST start a new conversation with an account of this server and be kept as a handed-over chat is (DMN-1921). Nothing in it MAY name the other server or its keys. Agents and workspace code MUST NOT take a chat out or bring one in. |
 
 ## Telemetry
 

@@ -41,3 +41,28 @@
 .omfp-servers__away > button {
   flex: none;
 }
+
+/* One server of the start form: its fields under its name, each as wide as the form, so a phone shows them whole. */
+.omfp-spread__server {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--omfp-s2);
+  margin-block-start: var(--omfp-s3);
+}
+
+.omfp-spread__server .omfp-select,
+.omfp-spread__server .omfp-select__button {
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.omfp-spread__server .omfp-select__button {
+  justify-content: space-between;
+  block-size: auto;
+  min-block-size: var(--omfp-ctl-h);
+  padding-block: var(--omfp-s1);
+  white-space: normal;
+  text-align: start;
+  overflow-wrap: anywhere;
+}

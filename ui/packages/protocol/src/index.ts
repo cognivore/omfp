@@ -10,6 +10,7 @@
  */
 
 export * from "./access.ts";
+export * from "./carry.ts";
 export * from "./envelope.ts";
 export * from "./generated.ts";
 export * from "./handoffs.ts";
