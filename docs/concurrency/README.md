@@ -19,7 +19,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
-| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1773. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
+| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1774. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
 | A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1818. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
@@ -1303,4 +1303,45 @@ clicking the new field.
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx -t 'typing before choosing|a slow transcript|a user moving focus|a late first receipt|a switch before|leaving the loading|a broken .* handler'
 bun test --cwd ui packages/e2e/test/composer.test.ts -t 'send button lights'
+```
+
+## Which text comes back after overlapping refusals?
+
+[recovery.qnt](recovery.qnt) starts with three calls in flight and
+a newer draft. Each numbered call represents a distinct submission,
+even when two have identical text. A lost answer restores the same
+content as a refusal. The feedback model checks their different
+warnings. After a restoration the person can edit, clear or resubmit
+what is visible. This model allows one such intervention and ends
+before any new submission needs an answer. It treats each message
+as a unit. The React tests check image and paste content.
+
+```text
+quint verify recovery.qnt --backend tlc --step prepend --invariants safe # trace
+quint verify recovery.qnt --backend tlc --step appendLate --invariants safe # trace
+quint verify recovery.qnt --backend tlc --step dropNew --invariants safe # trace
+quint verify recovery.qnt --backend tlc --step reappear --invariants safe # trace
+quint verify recovery.qnt --backend tlc --step loseHistory --invariants safe # trace
+quint verify recovery.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify recovery.qnt --backend tlc --step guarded --invariants noMiddle # trace
+quint verify recovery.qnt --backend tlc --step guarded --invariants noThree # trace
+quint verify recovery.qnt --backend tlc --step guarded --invariants noEdit # trace
+quint verify recovery.qnt --backend tlc --step guarded --invariants noClear # trace
+quint verify recovery.qnt --backend tlc --step guarded --invariants noResend # trace
+```
+
+The controls always prepend, always append, discard newer text,
+restore a draft the person has already changed or drop an earlier
+failure. The independent check reads original send order, the
+answers and the last user action. The witnesses include two
+nonadjacent failures with the middle reply outstanding, three
+failures, editing, clearing and resubmitting.
+
+TLC exhausted 135 states at depth 5. The replays inspect the actual
+text in all six reply orders, including the text of colliding paste
+chips and the indentation in the unfinished draft. Another replay
+switches chats while two identical messages and a shell command fail.
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/chat/composer.test.tsx -t 'each pair of replies|three failures restore|a late failure respects|a failed literal|two equal messages'
 ```
