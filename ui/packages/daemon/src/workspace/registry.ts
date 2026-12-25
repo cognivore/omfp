@@ -22,6 +22,7 @@ import type {
 import type { AgentReader } from "./readers.ts";
 import type { SearchProvider } from "./search-providers.ts";
 import type { DeclaredSettings } from "./settings.ts";
+import { registration } from "./staged.ts";
 import type { AgentTool } from "./tools.ts";
 import type { AgentUri } from "./uris.ts";
 import type { VcsProvider } from "./vcs.ts";
@@ -78,10 +79,17 @@ let nextSeq = 0;
 export class Stacks<T> {
   private readonly stacks = new Map<string, Placed<T>[]>();
 
-  constructor(private readonly changed: () => void) {}
+  constructor(
+    private readonly changed: () => void,
+    private readonly modulePath?: (value: T) => string,
+  ) {}
 
   /** Declares `key` on top of its earlier declarations; the returned function removes this declaration only. */
   add(key: string, value: T, origin: string): () => void {
+    return registration(() => this.#place(key, value, origin), this.modulePath?.(value));
+  }
+
+  #place(key: string, value: T, origin: string) {
     const declared: Placed<T> = { value, origin, seq: nextSeq++ };
     const stack = this.stacks.get(key);
     if (stack) stack.push(declared);
@@ -145,18 +153,29 @@ export class Stacks<T> {
 export class Declarations {
   /** Every stack tells the host that what it declares changed. */
   private readonly renew = () => this.changed();
-  readonly methods = new Stacks<MethodHandler<never>>(this.renew);
-  readonly views = new Stacks<ViewSpec>(this.renew);
-  readonly widgets = new Stacks<string>(this.renew);
+  #activation: string = crypto.randomUUID();
+  private readonly activate = () => {
+    this.#activation = crypto.randomUUID();
+    this.changed();
+  };
+  activated() {
+    this.activate();
+  }
+  get activation() {
+    return this.#activation;
+  }
+  readonly methods = new Stacks<MethodHandler<never>>(this.activate);
+  readonly views = new Stacks<ViewSpec>(this.activate);
+  readonly widgets = new Stacks<string>(this.activate, (path) => path);
   readonly keys = new Stacks<WorkspaceBinding>(this.renew);
   readonly jobs = new Stacks<Job>(this.renew);
   readonly windowModules = new Stacks<string>(this.renew);
   readonly agents = new Stacks<AgentsContext>(this.renew);
   readonly agentPrompts = new Stacks<string>(this.renew);
   readonly slots = new Stacks<string>(this.renew);
-  readonly toolHooks = new Stacks<ToolHook>(this.renew);
+  readonly toolHooks = new Stacks<ToolHook>(this.activate);
   readonly mcp = new Stacks<Record<string, unknown>>(this.renew);
-  readonly tools = new Stacks<AgentTool>(this.renew);
+  readonly tools = new Stacks<AgentTool>(this.activate);
   readonly searchProviders = new Stacks<SearchProvider>(this.renew);
   readonly uris = new Stacks<AgentUri>(this.renew);
   readonly readers = new Stacks<AgentReader>(this.renew);

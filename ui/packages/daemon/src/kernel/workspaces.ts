@@ -11,10 +11,12 @@ import { readdirSync, readlinkSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { isObject } from "@omfp/core";
 import type { Workspace, WorkspaceFolder } from "@omfp/protocol";
+import { readReply } from "../capability.ts";
 import {
   type EvalParams,
   type EvalResult,
   KernelMethodsForHosts,
+  KernelRequests,
   type MethodCall,
   type MethodCaller,
   type Registry,
@@ -36,6 +38,7 @@ export type HostTiming = Pick<HostSpec, "deadlineMs" | "drainMs" | "heartbeatMs"
 
 /** How every workspace host of a daemon runs. */
 export interface WorkspaceHosting {
+  readonly webDir?: string;
   entry: URL | string;
   timing: HostTiming;
   /**
@@ -45,6 +48,7 @@ export interface WorkspaceHosting {
   dataDir: string;
   /** The user's init file, loaded in every workspace before the workspace's own. */
   userInit: string | undefined;
+  readonly models?: boolean;
   log(line: string): void;
   /** The kernel's telemetry, handed to each host. */
   telemetry: TelemetryHub;
@@ -117,7 +121,9 @@ export class WorkspaceRuntime {
       entry,
       timing,
       dataDir,
+      webDir,
       userInit,
+      models = true,
       log,
       telemetry,
       handlers,
@@ -128,6 +134,8 @@ export class WorkspaceRuntime {
   ) {
     this.#folders = topLevelFolders(row.path);
     const init: WorkspaceInit = {
+      ...(webDir !== undefined && { webDir }),
+      ...(models ? {} : { models }),
       workspaceId: row.id,
       path: row.path,
       ...(userInit === undefined ? {} : { userInit }),
@@ -218,8 +226,9 @@ export class WorkspaceRuntime {
   }
 
   /** Calls `method` of its host itself (not a workspace method), once it runs; host failures are `internal`. */
-  async callHost(method: string, params: unknown, deadlineMs?: number): Promise<unknown> {
+  async callHost(method: string, params: unknown, deadlineMs?: number, guard?: () => void): Promise<unknown> {
     await this.#running();
+    guard?.();
     try {
       return await this.host.call(method, params, deadlineMs);
     } catch (error) {
@@ -251,8 +260,8 @@ export class WorkspaceRuntime {
   }
 
   /** Runs an eval in the workspace's host (a thread's `kernel.workspace_eval`). */
-  async eval(params: EvalParams): Promise<EvalResult> {
-    return (await this.callHost(WorkspaceMethods.eval, params)) as EvalResult;
+  async eval(params: EvalParams, guard?: () => void): Promise<EvalResult> {
+    return readReply(KernelRequests.eval, await this.callHost(WorkspaceMethods.eval, params, undefined, guard));
   }
 
   /**

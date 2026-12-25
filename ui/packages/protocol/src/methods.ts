@@ -25,6 +25,23 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
     "Files across the workspace folder and its provider-managed trees: strict name/path lookup or fuzzy path search (DMN-1472).",
   "workspaces.write_file": "Writes a file of a workspace unless it changed since it was read (DMN-090).",
   "workspaces.reorder": "Puts a workspace just before another in the left column, or last (PRT-170, DMN-281).",
+  "harnesses.list": "Lists local native harnesses eligible for this workspace. The current offer identifies one grant.",
+  "harnesses.create": "Creates a thread pinned to an offered profile, workspace and explicit access mode.",
+  "harnesses.handoff":
+    "Starts a fresh thread in the same workspace with only the supplied text and an explicit destination.",
+  "handoffs.list": "Lists paired projects and recent links for a local chat.",
+  "handoffs.send": "Offers the reviewed text as a draft on the selected machine. No agent runs.",
+  "handoffs.inbox": "Lists pending drafts available to this window without their contents.",
+  "handoffs.open": "Opens a draft or locates its local thread without starting anything.",
+  "handoffs.dismiss": "Discards an unopened draft. The original conversation stays on its machine.",
+  "handoffs.start": "Starts the reviewed draft once with a local account selected by a window.",
+  "swarms.start": "Admits an explicit task tree and profile pool or returns the prior receipt for this request.",
+  "swarms.list": "Lists up to fifty recent runs in a workspace, newest first.",
+  "swarms.get": "Reads a run and its outstanding and completed work.",
+  "swarms.control": "Pauses dispatch, steers a task, resumes work, or stops a child branch or a whole swarm.",
+  "swarms.offers": "Check imported remote accounts for this workspace. They can only join a full swarm.",
+  "swarms.targets":
+    "List configured branches and their current commits. Only a window can choose an integration target.",
   "threads.create":
     "Creates a thread in an existing or a new workspace; an agent's `parentThreadId` (its own thread) makes it a child, nested under the parent (`readOnly` by default for windows, AGT-420, AGT-421). `tools` limits its agent to the tools named (exact names the model sees), `[]` to none at all (AGT-500, AGT-501). `ephemeral: true` makes a disposable thread, deleted with its session once its run settled and nothing waits for it, listed in the left column only while it needs the user (DMN-1400).",
   "threads.update": "Renames a thread or changes its approval mode.",
@@ -76,6 +93,16 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
     "The effective daemon-wide settings: what the user's init.ts declares (`ctx.settings`, `ctx.keys.bind`) with the runtime changes over it (DMN-1206, UI-097).",
   "settings.set":
     "Applies settings at once until the daemon restarts or the next `workspaces.reload_init`; nothing is written: to keep a value, declare it with `ctx.settings` in the user's init.ts (DMN-1206).",
+  "palette.list":
+    "Read saved workspace command presets, their revision and the most recently focused window's commands and shortcuts. Filter by query or page with offset.",
+  "palette.edit":
+    "Put or remove one preset, reset or undo workspace palette changes. Pass the latest revision as expected. Edits take effect live and never execute a command.",
+  "overlay.inspect":
+    "Inspect this workspace's declarations, Git copy and recent changes. Select a revision for its diff or page with before.",
+  "overlay.preview":
+    "Preview an additive version 1 layer or step back one revision, using the current head as expected. Nothing is applied.",
+  "overlay.edit":
+    "Commit a previewed layer or step back a revision against the current head. Only specified items change. Never store secrets.",
   "views.set":
     "Replaces the workspace's live views manifest, shown instead of the declared views until `workspaces.reload_init`, `views.reset` or a change of the declared views; never writes a file (DMN-977).",
   "views.reset":

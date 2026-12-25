@@ -23,6 +23,7 @@
 import { isObject } from "@omfp/core";
 import { context, type Link, ROOT_CONTEXT, type Span, trace } from "@opentelemetry/api";
 import type { HostStandby } from "./host-standby.ts";
+import { startupRefusal } from "./refusal.ts";
 import { CLOSED, DEADLINE, Endpoint, RpcFailure } from "./rpc.ts";
 import { serveTelemetry, type TelemetryHub } from "./telemetry/hosts.ts";
 import { flushTelemetry } from "./telemetry/sdk.ts";
@@ -71,7 +72,7 @@ export type HostState = "stopped" | "starting" | "running" | "failed";
 
 /** Why a host was restarted or left failed. */
 export interface HostExit {
-  reason: "deadline" | "error" | "exit";
+  reason: "deadline" | "error" | "exit" | "refused";
   message: string;
 }
 
@@ -79,6 +80,8 @@ export interface HostExit {
 export interface HostHooks {
   /** Wires the endpoint's handlers before `init` is sent (the host's calls to the kernel, its notices). */
   attach(endpoint: Endpoint): void;
+  /** Check this generation's reply before publishing it as running. */
+  accept?(value: unknown): void;
   /** The host started (again): `init` answered with `value`. */
   started?(value: unknown, restarts: number): void;
   /** The host went away and is being restarted (`willRestart`) or left failed. */
@@ -126,6 +129,7 @@ export class Host {
       const why = `${this.spec.name} keeps failing and is not started again yet: ${this.exit?.message}`;
       return Promise.reject(new RpcFailure(HOST_RESTARTED, why));
     }
+    if (this.current === "failed" && this.exit?.reason === "refused") this.restarts.push(this.now());
     this.current = "starting";
     const generation = this.generation;
     return this.track(
@@ -185,6 +189,7 @@ export class Host {
    * is gone; the kernel's telemetry waits for that too before the daemon stops (`TelemetryHub.flushHosts`).
    */
   stop(): Promise<void> {
+    if (this.current === "stopped") return this.drained;
     if (this.worker !== undefined) {
       tracer()
         .startSpan("host.stop", { attributes: hostAttributes(this.spec.name) })
@@ -201,7 +206,8 @@ export class Host {
     }
     this.teardown({ code: HOST_RESTARTED, message: `${this.spec.name} stopped` });
     this.current = "stopped";
-    if (draining === undefined || worker === undefined) return Promise.resolve();
+    // A restart may still be waiting on an earlier drain. Cancelling it does not end that drain.
+    if (draining === undefined || worker === undefined) return this.drained;
     const { promise: drained, resolve } = Promise.withResolvers<void>();
     draining.onNotice(DRAINED, () => resolve());
     // A host that does not drain in time is terminated all the same.
@@ -275,10 +281,14 @@ export class Host {
       const init = typeof this.spec.init === "function" ? await this.spec.init() : this.spec.init;
       if (generation !== this.generation) throw this.cancelled();
       value = await endpoint.call("init", init, this.spec.deadlineMs);
+      if (generation === this.generation) this.hooks.accept?.(value);
     } catch (error) {
       endSpan(span, failureOf(error));
       if (generation === this.generation) {
-        this.fail({ reason: "error", message: error instanceof Error ? error.message : String(error) });
+        this.fail({
+          reason: startupRefusal(error) ? "refused" : "error",
+          message: error instanceof Error ? error.message : String(error),
+        });
       }
       throw error;
     }
@@ -306,7 +316,7 @@ export class Host {
     this.generation++;
     this.teardown({ code: HOST_RESTARTED, message: `${this.spec.name}: ${exit.message}` });
     this.exit = exit;
-    const willRestart = this.room();
+    const willRestart = exit.reason !== "refused" && this.room();
     this.current = willRestart ? "starting" : "failed";
     const span = tracer().startSpan(
       "host.exit",

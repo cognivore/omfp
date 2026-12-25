@@ -1,9 +1,11 @@
-# ENV-066, ENV-080, ENV-081: the home-manager module evaluated with stand-ins for the home-manager options it reads and
+# ENV-066, ENV-080, ENV-081, ENV-084: the home-manager module evaluated with stand-ins for the home-manager options it reads and
 # sets (`home`, `systemd.user`, `assertions`), so `just package` catches a broken module without home-manager as a flake
-# input. Every system checks the Linux and the macOS unit. The result is the units the module asks for, as JSON.
+# input. Every system checks the Linux and the macOS unit, and runs the macOS activation step on a stand-in for the app.
+# The result is the units the module asks for, as JSON.
 {
   lib,
-  writeText,
+  runCommand,
+  writers,
   module,
   package,
 }:
@@ -20,11 +22,16 @@ let
               packages = lib.mkOption { type = lib.types.listOf lib.types.package; };
               homeDirectory = lib.mkOption { default = "/home/me"; };
               profileDirectory = lib.mkOption { default = "/home/me/.nix-profile"; };
+              activation = lib.mkOption {
+                type = lib.types.attrsOf lib.types.anything;
+                default = { };
+              };
             };
             xdg = lib.mkOption {
               type = lib.types.attrsOf lib.types.anything;
               default = { };
             };
+            targets.darwin.copyApps.enable = lib.mkOption { default = false; };
             systemd.user = {
               enable = lib.mkOption { default = lib.hasSuffix "-linux" system; };
               services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
@@ -32,7 +39,10 @@ let
           };
           config = {
             # All the module reads of it when `package` is given.
-            _module.args.pkgs.stdenv.hostPlatform = lib.systems.elaborate system;
+            _module.args.pkgs = {
+              inherit writers;
+              stdenv.hostPlatform = lib.systems.elaborate system;
+            };
             services.omfp = {
               enable = true;
               inherit package;
@@ -74,6 +84,14 @@ let
       ];
     } { }).systemd.user.services.omfp;
   omfp = lib.getExe package;
+  copyingApps = evaluateOn "aarch64-darwin" { } {
+    systemd.user.enable = true;
+    targets.darwin.copyApps.enable = true;
+  };
+  macApp = import ./mac-app.nix { inherit writers; };
+  checkApp = writers.writeRust "omfp-mac-check" { rustcArgs = [ "--edition=2021" ]; } (
+    builtins.readFile ./mac-app-check.rs
+  );
 in
 assert headless.Service.ExecStart == "${omfp} daemon";
 assert headless.Service.Restart == "on-failure";
@@ -103,15 +121,25 @@ assert
 assert lib.length (failures macosWithoutSystemL) == 1;
 assert lib.hasInfix "SystemL" (lib.head (failures macosWithoutSystemL));
 assert lib.length (failures macosTray) == 1;
+assert (evaluate { } { }).home.activation == { };
+assert copyingApps.home.activation == { };
+assert
+  macos.home.activation.omfpApp.data == "run ${macApp} install ${package} /home/me/Applications";
 assert lib.hasInfix "services.omfp.tray" (lib.head (failures macosTray));
-writeText "omfp-home-manager-unit.json" (
-  builtins.toJSON {
-    inherit
-      headless
-      listening
-      tray
-      xdg
-      ;
-    macos = macos.systemd.user.services.omfp;
+runCommand "omfp-home-manager-unit.json"
+  {
+    units = builtins.toJSON {
+      inherit
+        headless
+        listening
+        tray
+        xdg
+        ;
+      macos = macos.systemd.user.services.omfp;
+    };
+    passAsFile = [ "units" ];
   }
-)
+  ''
+    ${checkApp} ${macApp}
+    cp "$unitsPath" "$out"
+  ''

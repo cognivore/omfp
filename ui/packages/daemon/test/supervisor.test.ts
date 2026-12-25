@@ -238,7 +238,9 @@ test("generated histories of crashes, calls, stops and passing time keep the hos
     let started = 0;
     const starts = new Signals<unknown>();
     const exits = new Signals<Exit>();
-    const host = new Host(spec({ maxRestarts: MAX, restartWindowMs: WINDOW, now: () => now }), {
+    // No history is about a slow host: on a busy machine a worker may well take longer than the other tests' 300 ms.
+    const patient = { deadlineMs: 20_000, heartbeatMs: 20_000 };
+    const host = new Host(spec({ ...patient, maxRestarts: MAX, restartWindowMs: WINDOW, now: () => now }), {
       attach: () => {},
       started: (value) => {
         started++;
@@ -293,7 +295,7 @@ test("generated histories of crashes, calls, stops and passing time keep the hos
     await host.stop();
     expect(started, `seed ${seed}, at its end: ${history.join(" ")}`).toBe(spawned);
   }
-});
+}, 60_000);
 
 test("a start after a stop during the previous start spawns a new host", async () => {
   const { host, starts } = supervised();
@@ -345,6 +347,25 @@ test("a draining host's calls to the kernel, waiting or new, fail at once instea
   await host.stop();
   // Its drain ended on its own, well before the 5 s deadline would have ended it.
   expect(performance.now() - stopping).toBeLessThan(2_500);
+});
+
+// spec: DMN-1785
+test("overlapping stops wait for the worker even when a pending restart is cancelled", async () => {
+  const { host } = supervised({ deadlineMs: 5000 });
+  await host.start();
+  await host.call("drainSlowly", 100);
+  let drained = false;
+  const first = host.stop().then(() => {
+    drained = true;
+  });
+  const again = host.stop().then(() => drained);
+  const started = rejection(host.start());
+  const cancelled = host.stop().then(() => drained);
+  await first;
+  expect(await again).toBe(true);
+  expect(await cancelled).toBe(true);
+  expect((await started).code).toBe(HOST_RESTARTED);
+  expect(host.state).toBe("stopped");
 });
 
 test("a host started again while its previous worker drains starts once that worker is gone", async () => {
@@ -438,6 +459,37 @@ test("with telemetry, a host's start, failure, restart and stop are spans, and i
     await hub.shutdown();
     collector.stop();
   }
+});
+
+// spec: DMN-1782, DMN-1717
+test("refused initialization waits for a new request and every retry uses the restart budget", async () => {
+  let time = 0;
+  let attempts = 0;
+  const { host, starts, exits } = supervised({
+    deadlineMs: 10_000,
+    heartbeatMs: 10_000,
+    maxRestarts: 1,
+    restartWindowMs: 1_000,
+    now: () => time,
+    init() {
+      attempts++;
+      if (attempts <= 2)
+        throw new RpcFailure("conflict", "The account changed. No session started. Check the profile.");
+      return { tag: "restored" };
+    },
+  });
+  expect((await rejection(host.start())).code).toBe("conflict");
+  expect(await exits.next()).toMatchObject({ exit: { reason: "refused" }, willRestart: false });
+  expect(host.state).toBe("failed");
+  expect(attempts).toBe(1);
+  expect((await rejection(host.start())).code).toBe("conflict");
+  expect((await exits.next()).willRestart).toBe(false);
+  expect((await rejection(host.start())).code).toBe(HOST_RESTARTED);
+  expect(attempts).toBe(2);
+  time = 1_000;
+  await host.start();
+  expect(await starts.next()).toMatchObject({ tag: "restored" });
+  expect(attempts).toBe(3);
 });
 
 // spec: DMN-1264

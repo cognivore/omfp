@@ -4,6 +4,18 @@
 import { expect, test } from "bun:test";
 import { asked, modeAsks } from "../../src/pi/features/approvals.ts";
 
+// spec: AGT-551
+test("only listing the palette is read-only and an approval shows the proposed action", () => {
+  const change = { kind: "remove", id: "focus" };
+  for (const mode of ["always-ask", "always-ask-cached", "write"] as const) {
+    expect(modeAsks(mode, "palette_list", {})).toBe(false);
+    expect(modeAsks(mode, "omfp_call", { method: "palette.list" })).toBe(false);
+    expect(modeAsks(mode, "palette_edit", { change })).toBe(true);
+    expect(modeAsks(mode, "omfp_call", { method: "palette.edit" })).toBe(true);
+  }
+  expect(asked("palette_edit", { change })).toContain(JSON.stringify(change));
+});
+
 // spec: DMN-953, DMN-1718
 test("outside yolo every tool that may write or execute asks; only reads run freely", () => {
   const writing: [string, unknown][] = [
@@ -67,4 +79,16 @@ test("the question names what is asked for: a protocol call with its params, cut
   const long = asked("omfp_call", { method: "views.mount", params: { code: "x".repeat(5_000) } });
   expect(long.length).toBeLessThan(2_100);
   expect(long).toEndWith("… (5011 characters of params)");
+});
+
+// spec: AGT-553
+test("inspection and preview are reads but a saved overlay change needs approval outside yolo", () => {
+  const change = { kind: "revert", revision: "01H0000000000000000000000A" };
+  for (const mode of ["always-ask", "always-ask-cached", "write"] as const) {
+    for (const op of ["inspect", "preview", "edit"]) {
+      expect(modeAsks(mode, `overlay_${op}`, { change })).toBe(op === "edit");
+      expect(modeAsks(mode, "omfp_call", { method: `overlay.${op}` })).toBe(op === "edit");
+    }
+  }
+  expect(asked("overlay_edit", { change })).toContain(JSON.stringify(change));
 });

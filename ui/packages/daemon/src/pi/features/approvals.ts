@@ -17,9 +17,9 @@
  */
 
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { isObject } from "@omfp/core";
+import { decode, isObject } from "@omfp/core";
+import { ApprovalDecision, DECIDE_METHOD } from "../../agent/approval.ts";
 import { CALL_TOOL, READS_OWN_THREAD, READS_OWN_WORKSPACE, UNASKED_METHODS } from "../../features/agents/catalog.ts";
-import { type ApprovalDecision, DECIDE_METHOD } from "../../features/approvals.ts";
 import type { ThreadFeature, ThreadHostContext } from "../feature.ts";
 import { readOnlyTool } from "./declared-tools.ts";
 
@@ -29,6 +29,9 @@ import { readOnlyTool } from "./declared-tools.ts";
  * and card tools (the user answers them).
  */
 const READ_ONLY_TOOLS: Record<string, true> = {
+  palette_list: true,
+  overlay_inspect: true,
+  overlay_preview: true,
   read: true,
   grep: true,
   find: true,
@@ -56,6 +59,10 @@ const ASKED_PARAMS = 2_000;
  * `omfp_eval`, a card's), after the tool's name; a protocol call's method with its params.
  */
 export function asked(tool: string, input: Record<string, unknown>): string {
+  if (tool === "overlay_edit")
+    return `Save a revision of this workspace’s commands and panels? ${JSON.stringify(input.change ?? {})}`;
+  if (tool === "palette_edit")
+    return `Change this workspace’s command palette and shortcuts? ${JSON.stringify(input.change ?? {})}`;
   const detail =
     "command" in input && typeof input.command === "string"
       ? input.command
@@ -105,21 +112,29 @@ export const approvals: ThreadFeature = {
      */
     const allowed = new Set<string>();
     let allowedIn: ApprovalDecision["mode"] | undefined;
+    let allowedAt: number | undefined;
     pi.on("tool_call", (event, ctx: ExtensionContext) =>
       // An `approval` span under the call's (DMN-1267): the mode, whether the user was asked, the decision.
       host.telemetry.approval(
         event.toolCallId,
         event.toolName,
         async (record) => {
-          const { mode, decision, reason, readOnly } = (await host.callKernel(DECIDE_METHOD, {
-            threadId: host.init.threadId,
-            tool: event.toolName,
-            args: event.input,
-          })) as ApprovalDecision;
+          const raw = await host
+            .callKernel(DECIDE_METHOD, {
+              threadId: host.init.threadId,
+              tool: event.toolName,
+              args: event.input,
+            })
+            .catch(() => undefined);
+          const answer = decode.decodeOrUndefined(ApprovalDecision, raw);
+          if (!answer)
+            return { block: true, reason: "Denied: no valid approval was received. Check the daemon and try again." };
+          const { mode, decision, reason, readOnly, revision } = answer;
           record(mode, false);
-          if (mode !== allowedIn) {
+          if (mode !== allowedIn || revision !== allowedAt) {
             allowed.clear();
             allowedIn = mode;
+            allowedAt = revision;
           }
           if (decision === "deny") return { block: true, reason: `Denied: ${reason ?? "refused"}.` };
           const what = asked(event.toolName, event.input);
@@ -133,13 +148,14 @@ export const approvals: ThreadFeature = {
             return undefined;
           }
           // An `omfp_call` is allowed per method: allowing `threads.list` must not allow `terminals.start`.
-          const key = calledMethod(event.toolName, event.input) ?? event.toolName;
+          const method = calledMethod(event.toolName, event.input);
+          const key = method === undefined ? `tool/${event.toolName}` : `method/${method}`;
           if (mode === "always-ask-cached" && allowed.has(key)) return undefined;
           record(mode, true);
           if (mode === "always-ask-cached") {
-            const always = `Allow ${key === event.toolName ? key : `${event.toolName} ${key}`} for this session`;
+            const always = `Allow ${method === undefined ? event.toolName : `${event.toolName} ${method}`} for this session`;
             const choice = await ctx.ui.select(`Allow ${what}?`, [ALLOW, always, DENY], dialog);
-            if (choice === always) allowed.add(key);
+            if (choice === always && allowedIn === mode && allowedAt === revision) allowed.add(key);
             if (choice === ALLOW || choice === always) return undefined;
           } else if (await ctx.ui.confirm("Allow this tool call?", what, dialog)) {
             return undefined;

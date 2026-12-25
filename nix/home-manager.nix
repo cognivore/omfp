@@ -3,6 +3,8 @@
 # package changes the unit's ExecStart, so home-manager's switch restarts the daemon onto it.
 # ENV-081: on macOS the same unit runs under SystemL, a systemd-compatible user service manager whose home-manager
 # module makes `systemd.user.services` work there; without it home-manager drops the unit silently, so this refuses.
+# ENV-084: there it also copies `omfp.app` to `~/Applications`: Spotlight does not follow home-manager's links into the
+# store.
 { self }:
 {
   config,
@@ -16,6 +18,8 @@ let
   # (`omfp desktop`, `omfp call`): the unit's environment would otherwise lack the variables the session sets.
   xdg = config.xdg or { };
   inherit (pkgs.stdenv.hostPlatform) isDarwin;
+  macApp = import ./mac-app.nix { inherit (pkgs) writers; };
+  applications = "${config.home.homeDirectory}/Applications";
   # SystemL has macOS's bare PATH, not the session's, and the agents' commands inherit the daemon's.
   darwinPath = lib.concatStringsSep ":" [
     "${config.home.profileDirectory}/bin"
@@ -73,6 +77,23 @@ in
       }
     ];
     home.packages = [ cfg.package ];
+    # With `targets.darwin.copyApps` home-manager copies every app itself. The entry is what `lib.hm.dag.entryAfter`
+    # makes. A receipt beside the sealed copy identifies the exact app Home Manager installed.
+    home.activation.omfpApp = lib.mkIf (isDarwin && !(config.targets.darwin.copyApps.enable or false)) {
+      before = [ ];
+      after = [
+        "installPackages"
+        "linkGeneration"
+      ];
+      data = "run ${
+        lib.escapeShellArgs [
+          macApp
+          "install"
+          cfg.package
+          applications
+        ]
+      }";
+    };
     systemd.user.services.omfp = {
       Unit = {
         Description = "omfp daemon";

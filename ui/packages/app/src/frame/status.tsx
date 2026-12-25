@@ -13,6 +13,7 @@ import {
   useConnection,
   useHost,
   useSnapshot,
+  useSupports,
   useThreads,
   useWindowState,
 } from "../sdk/index.ts";
@@ -90,6 +91,7 @@ export function Toasts(): ReactNode {
   const [errors, setErrors] = useWindowState(ERRORS);
   const [successes, setSuccesses] = useWindowState(SUCCESSES);
   const [login] = useWindowState(LOGIN_RUN);
+  const canLogIn = useSupports("auth.login");
   const [opened, setOpened] = useWindowState(OPENED_URLS);
   const indexed = useSnapshot((snapshot) => snapshot.index.login !== null);
   if (errors.length === 0 && successes.length === 0 && login === undefined && !indexed && opened.length === 0) {
@@ -109,6 +111,7 @@ export function Toasts(): ReactNode {
             dismissLabel={strings.shell.frame.dismiss}
             onDismiss={dismiss}
             action={
+              canLogIn &&
               problem !== undefined && (
                 <Button
                   size="sm"
@@ -128,7 +131,9 @@ export function Toasts(): ReactNode {
               error.text
             ) : (
               <>
-                <span className="omfp-error-toast__problem">{problem}</span>
+                <span className="omfp-error-toast__problem">
+                  {canLogIn ? problem : strings.shell.login.noProviderLogin}
+                </span>
                 <Disclosure title={strings.shell.login.details} level={2} toggleTestId="error-details">
                   <span className="omfp-error-toast__raw" data-testid="error-raw">
                     {error.text}
