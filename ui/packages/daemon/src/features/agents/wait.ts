@@ -42,7 +42,12 @@ export class SettledTimes {
   readonly #prompts = new WeakMap<ThreadRuntime, Prompts>();
 
   constructor(k: KernelContext) {
-    k.threads.onTaken((thread, id) => this.#of(thread).running.add(id));
+    k.threads.onPrompt((thread, id, change) => {
+      const prompts = this.#of(thread);
+      if (change === "taken") prompts.running.add(id);
+      // These drafts have no turn of their own. The following queue update or settlement wakes the wait (DMN-1815).
+      else if (prompts.running.delete(id)) this.#remember(prompts, id, change === "withdrawn" ? "stopped" : "failed");
+    });
     onPromptAccepted(k, (thread, { promptId, handled }) => {
       // Only a command needs the reply. A turn might already have ended on the worker's port.
       if (handled) this.#remember(this.#of(thread), promptId, "done");

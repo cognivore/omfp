@@ -57,6 +57,7 @@ type Receipt = ReturnType<typeof Promise.withResolvers<void>>;
 
 interface PromptNotices {
   taken(promptId: string): void;
+  unsent(promptId: string, reason: "withdrawn" | "stranded"): void;
   continuing(pending: readonly string[]): void;
 }
 
@@ -122,7 +123,8 @@ export class NativeConversation implements Does<typeof Conversation> {
   /** Edit the first matching draft in place, keeping images with their message (DMN-1772). */
   readonly queue: Does<typeof Queue, true> = {
     queueRemove: (edit) => {
-      this.#take(edit);
+      const draft = this.#take(edit);
+      this.notices?.unsent(draft.promptId, "withdrawn");
       this.#queue();
       return { removed: true };
     },
@@ -241,6 +243,14 @@ export class NativeConversation implements Does<typeof Conversation> {
       }
     } finally {
       this.#active = undefined;
+      // These drafts cannot run. End their waits before the current settlement, which belongs to another ID.
+      // A refused first turn has no settlement. Stop publishes the emptied queue. On loss, retain and show it.
+      if ((this.#lost || turn.signal.aborted) && this.#count()) {
+        for (const draft of [...this.#waiting.soon, ...this.#waiting.after]) {
+          this.notices?.unsent(draft.promptId, this.#lost ? "stranded" : "withdrawn");
+        }
+        if (this.#lost && !flight.accepted) this.#queue();
+      }
       // DMN-1750. Keep the reservation through the previous settlement. The
       // next turn has no pending client call while it waits for acceptance.
       const next =

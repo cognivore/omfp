@@ -124,6 +124,10 @@ for await (const line of console) {
     case "turn/start": {
       const text = Array.isArray(params.input) && isObject(params.input[0]) ? params.input[0].text : undefined;
       if (params.threadId !== id || typeof text !== "string") throw new Error("Wrong thread or inputs");
+      if (gate && text === "lose before receipt") {
+        await waitForGate("receipt");
+        process.exit(17);
+      }
       if (gate && (text === "await receipt" || text === "refuse")) await waitForGate("receipt");
       if (text === "refuse") {
         send({ id: frame.id, error: { code: -32602, message: "sensitive diagnostic" } });
@@ -136,6 +140,10 @@ for await (const line of console) {
         item: { type: "agentMessage", id: "cross", text: "cross-thread" },
       });
       result({ turn: { id: turnId, status: "inProgress" } });
+      if (gate && text === "lose after receipt") {
+        await waitForGate("receipt");
+        process.exit(17);
+      }
       if (gate && text === "before follow-up") await waitForGate("end");
       if (text.startsWith("tool:") && tools) {
         finish(await tools.invoke(text.slice(5)));

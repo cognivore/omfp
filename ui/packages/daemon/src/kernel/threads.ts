@@ -77,6 +77,13 @@ const liveOnly = new Set([
 
 export { LONG_CALL_DEADLINE_MS } from "../agent/conversation.ts";
 
+/** A worker accepts an ID for a turn or reports why its draft cannot start (DMN-1814, DMN-1815). */
+export type PromptListener = (
+  thread: ThreadRuntime,
+  promptId: string,
+  change: "taken" | "withdrawn" | "stranded",
+) => void;
+
 /** What a thread needs from the kernel. */
 export interface ThreadContext {
   dataDir: string;
@@ -89,8 +96,7 @@ export interface ThreadContext {
   changed(thread: ThreadRuntime): void;
   /** An event was pushed to the thread's topic. */
   event(thread: ThreadRuntime, event: ThreadEvent): void;
-  /** The current worker accepted a prompt for a turn (DMN-1814). */
-  taken(thread: ThreadRuntime, promptId: string): void;
+  prompt: PromptListener;
   log(line: string): void;
   /** The kernel's telemetry, handed to the thread's host. */
   telemetry: TelemetryHub;
@@ -587,7 +593,11 @@ export class ThreadRuntime {
       {
         attach: (endpoint) => {
           endpoint.onNotice(ThreadNotices.event, (payload) => this.push(readNotice(payload)));
-          endpoint.onNotice(ThreadNotices.taken, (payload) => this.context.taken(this, readPromptId(payload)));
+          for (const change of ["taken", "withdrawn", "stranded"] as const) {
+            endpoint.onNotice(ThreadNotices[change], (payload) =>
+              this.context.prompt(this, readPromptId(payload), change),
+            );
+          }
           endpoint.onNotice(ThreadNotices.continuing, (payload) => {
             this.#continuing = new Continuation(payload);
           });

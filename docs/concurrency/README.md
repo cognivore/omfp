@@ -36,6 +36,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1812, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
 | A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1813. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
 | A turn can finish, fail or stop before the caller gets its prompt ID. Waiting on that ID must still give the original result, even if another turn has started. | AGT-345, DMN-1814. `hosts/thread.ts` say, `native/conversation.ts` say and start, `features/agents/wait.ts` SettledTimes |
+| A removed or returned native draft cannot inherit another turn's reply. Queued work stranded by lost contact must fail its waits without an automatic resend. | AGT-345, DMN-1729, DMN-1772, DMN-1815. `native/conversation.ts` queue, run and stop, `features/agents/wait.ts` SettledTimes |
 | A job that reuses a thread must leave a user's turn alone once the agent has begun preparing it. If the run is due, record a busy skip. If started by hand, return a conflict without recording a failed run. | DMN-324, DMN-992. `features/jobs/declared.ts` startPrompt, follow and isBusy, `kernel/threads.ts` callHost, `hosts/thread.ts` say and `pi/features/conventions.ts` before_agent_start |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
@@ -546,6 +547,39 @@ edits, worker inputs and withdrawn images.
 ```text
 bun test --cwd ui packages/daemon/test/agent/native.test.ts
 ```
+
+## What wakes a waiter when a queued draft never runs?
+
+[withdrawal.qnt](withdrawal.qnt) has one or two identical drafts
+behind a request. The provider can accept, refuse or lose contact.
+A window can promote the first draft, remove it or abort the turn
+before the provider replies. The check compares the reported ends
+against the IDs sent, withdrawn or stranded at the worker.
+
+```text
+quint verify withdrawal.qnt --backend tlc --step ignoreEdit --invariants safe # trace
+quint verify withdrawal.qnt --backend tlc --step ignoreAbort --invariants safe # trace
+quint verify withdrawal.qnt --backend tlc --step ignoreLoss --invariants safe # trace
+quint verify withdrawal.qnt --backend tlc --step byText --invariants safe # trace
+quint verify withdrawal.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify withdrawal.qnt --backend tlc --step guarded --invariants noTwin # trace
+quint verify withdrawal.qnt --backend tlc --step guarded --invariants noRefusedAbort # trace
+quint verify withdrawal.qnt --backend tlc --step guarded --invariants noLoss # trace
+quint verify withdrawal.qnt --backend tlc --step guarded --invariants noRun # trace
+quint verify withdrawal.qnt --backend tlc --step ignoreAbort --temporal missed # trace
+quint verify withdrawal.qnt --backend tlc --step guarded --temporal progress # complete
+```
+
+TLC exhausted 104 states at depth 6. The progress check assumes
+weak fairness of the next action,
+including an eventual decision or detected loss at the provider.
+It omits further edits during draining and a second provider failure.
+The controls miss each kind of pending wait or withdraw both equal
+texts together. A refusal has no turn to wake a forgotten waiter.
+
+`test/kernel/harnesses.test.ts` holds the scripted provider before
+or after the first receipt. It exercises removal, promotion with a
+duplicate, an abort before refusal and both losses of contact.
 
 ## Can a draft arrive while Pi is stopping?
 

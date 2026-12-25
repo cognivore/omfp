@@ -113,6 +113,10 @@ export const ThreadNotices = {
   event: "thread.event",
   /** One prompt ID accepted for a turn, before its settlement (DMN-1814). */
   taken: "thread.taken",
+  /** One native draft removed or returned before dispatch (DMN-1815). */
+  withdrawn: "thread.withdrawn",
+  /** One native draft left unsent by a lost provider session (DMN-1815). */
+  stranded: "thread.stranded",
   /** The prompt IDs that remain after this turn, including the next one (DMN-1750, DMN-1813). */
   continuing: "thread.continuing",
 } as const;

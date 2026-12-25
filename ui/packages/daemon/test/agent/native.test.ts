@@ -7,12 +7,27 @@ import { RpcFailure } from "../../src/rpc.ts";
 import { orders } from "../orders.ts";
 import { Signals } from "../workspace/harness.ts";
 
+function observer() {
+  const taken: string[] = [];
+  const continued: (readonly string[])[] = [];
+  const unsent: { id: string; reason: "withdrawn" | "stranded" }[] = [];
+  return {
+    taken,
+    continued,
+    unsent,
+    notices: {
+      taken: (id: string) => taken.push(id),
+      unsent: (id: string, reason: "withdrawn" | "stranded") => unsent.push({ id, reason }),
+      continuing: (ids: readonly string[]) => continued.push(ids),
+    },
+  };
+}
+
 function open() {
   const turns = new Signals<{ text: string; turn: Turn; end: () => void }>();
   const events: ThreadEvent[] = [];
   const settled = new Signals<boolean>();
-  const taken: string[] = [];
-  const continued: (readonly string[])[] = [];
+  const observed = observer();
   const agent = new NativeConversation(
     {
       run: async ({ text }, turn) => {
@@ -29,12 +44,12 @@ function open() {
       if (step?.type === "agent_settled") settled.push(step.aborted);
     },
     undefined,
-    { taken: (id) => taken.push(id), continuing: (ids) => continued.push(ids) },
+    observed.notices,
   );
-  return { agent, events, settled, turns, taken, continued };
+  return { agent, events, settled, turns, ...observed };
 }
 
-// spec: DMN-1729, DMN-1772
+// spec: DMN-1729, DMN-1772, DMN-1815
 test("two windows cannot both take a draft in any order of edits, completion and Stop", async () => {
   const image = { type: "image", mimeType: "image/png", data: "AAAA" } as const;
   const draft = { text: "later", images: [image] };
@@ -46,6 +61,7 @@ test("two windows cannot both take a draft in any order of edits, completion and
     const sent: Withdrawn["after"] = [];
     const replies: Promise<Withdrawn>[] = [];
     const end = Promise.withResolvers<void>();
+    const observed = observer();
     let settlements = 0;
     const agent = new NativeConversation(
       {
@@ -58,9 +74,11 @@ test("two windows cannot both take a draft in any order of edits, completion and
       (event) => {
         if (activity(event)?.type === "agent_settled") settlements++;
       },
+      undefined,
+      observed.notices,
     );
-    await agent.say({ text: "first", when: "alone" });
-    await agent.say({ ...draft, when: "after" });
+    const opening = await agent.say({ text: "first", when: "alone" });
+    const queued = await agent.say({ ...draft, when: "after" });
     const edits: string[] = [];
     for (const op of sequence) {
       if (op === "left" || op === "right") replies.push(agent.stop(null));
@@ -92,13 +110,16 @@ test("two windows cannot both take a draft in any order of edits, completion and
       { soon: [], after: [] },
     ]);
     expect(settlements, trace).toBe(dispatched ? 2 : 1);
+    expect(observed.taken, trace).toEqual([opening.promptId, queued.promptId]);
+    expect(observed.continued, trace).toEqual(dispatched ? [[queued.promptId]] : []);
+    expect(observed.unsent, trace).toEqual(dispatched ? [] : [{ id: queued.promptId, reason: "withdrawn" }]);
   }
   expect(seed).toBe(120);
 });
 
 // spec: DMN-1729, DMN-1813, DMN-1814
 test("failed admission is invisible, queued work is ordered and late output never reaches the next turn", async () => {
-  const { agent, events, turns, settled, taken, continued } = open();
+  const { agent, events, turns, settled, taken, continued, unsent } = open();
   await expect(agent.say({ text: "refused", when: "alone" })).rejects.toMatchObject({ code: "omp_error" });
   expect(events).toHaveLength(0);
   expect(taken).toEqual([]);
@@ -121,6 +142,7 @@ test("failed admission is invisible, queued work is ordered and late output neve
   expect(await settled.next()).toBe(false);
   expect(settled.pending).toBe(0);
   expect(taken).toEqual([opening.promptId, later.promptId, sooner.promptId]);
+  expect(unsent).toEqual([]);
   expect(continued).toEqual([[sooner.promptId, later.promptId], [later.promptId]]);
 });
 

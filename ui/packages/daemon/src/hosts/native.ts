@@ -87,6 +87,7 @@ serveHost<NativeInit>(async (endpoint, init) => {
         }),
       {
         taken: (id) => endpoint.notify(ThreadNotices.taken, id),
+        unsent: (id, reason) => endpoint.notify(ThreadNotices[reason], id),
         continuing: (pending) => endpoint.notify(ThreadNotices.continuing, pending),
       },
     );
