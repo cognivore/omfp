@@ -19,7 +19,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
-| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1775. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
+| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1776. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
 | A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1818. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
@@ -1388,4 +1388,52 @@ both replies without an automatic retry.
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx packages/app/test/widgets/chat/composer.test.tsx -t 'a lost first receipt|a lost reply for|each pair of replies|reminder'
 bun test --cwd ui packages/e2e/test/composer.test.ts -t 'when a success reply'
+```
+
+## Will the first click open the account picker?
+
+[accounts.qnt](accounts.qnt) starts with a nonempty draft and an
+attempted Enter on a daemon without Pi. The person needs an explicit
+account. Their first click can happen before the initial lookup
+answers or afterwards. They can close the picker while waiting, retry
+one failure by reopening it, choose an offer and submit. The model
+counts requests made without a cached list. It treats a usable list
+as stable through selection. The daemon still checks the offer at
+creation (PRT-639).
+
+```text
+quint verify accounts.qnt --backend tlc --step ignore --invariants safe # trace
+quint verify accounts.qnt --backend tlc --step duplicate --invariants safe # trace
+quint verify accounts.qnt --backend tlc --step blank --invariants safe # trace
+quint verify accounts.qnt --backend tlc --step reopen --invariants safe # trace
+quint verify accounts.qnt --backend tlc --step choose --invariants safe # trace
+quint verify accounts.qnt --backend tlc --step replay --invariants safe # trace
+quint verify accounts.qnt --backend tlc --step noRetry --invariants safe # trace
+quint verify accounts.qnt --backend tlc --step hang --temporal stuck # trace
+quint verify accounts.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify accounts.qnt --backend tlc --step guarded --temporal progress # complete
+quint verify accounts.qnt --backend tlc --step guarded --invariants noEarly # trace
+quint verify accounts.qnt --backend tlc --step guarded --invariants noDismissal # trace
+quint verify accounts.qnt --backend tlc --step guarded --invariants noSetup # trace
+quint verify accounts.qnt --backend tlc --step guarded --invariants noRecovery # trace
+quint verify accounts.qnt --backend tlc --step guarded --invariants noLate # trace
+```
+
+The controls ignore the first click, replace the pending lookup,
+confuse pending and empty results, reopen a dismissed menu, infer a
+choice, replay the early Enter, skip the retry or leave the waiting
+row on failure. Progress assumes each outstanding lookup eventually
+delivers a list or failure. The witnesses include submitting after
+an early or late click, leaving before the reply, seeing setup help
+and recovering after failure.
+
+The React test holds discovery open and exercises a choice, an empty
+result, dismissal and a failed lookup followed by a retry. The browser
+test holds the real `harnesses.list` request, clicks once, releases it
+and chooses an account. It checks the number of threads before and
+after a fresh Enter (UI-1737, UI-1776).
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx -t 'opens during discovery'
+bun test --cwd ui packages/e2e/test/composer.test.ts -t 'one click opens'
 ```

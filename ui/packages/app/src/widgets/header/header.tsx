@@ -2,7 +2,7 @@
  * `omfp:header`, the selected thread's header (UI-030, UI-202): one row with the title (rename in place), the process
  * state, `N in background` while background work runs (UI-274), a tools mark for a thread with a tool list (UI-1241), the model as a brain button (its list ends with a login) and a `⋯` popover holding the rest: rename,
  * stop/restart, archive/unarchive/immediate delete (UI-026), the thinking level, context usage and session cost. For
- * the draft thread (UI-023, UI-1763, UI-1766): its placeholder title, Pi model and account with its sign-in source.
+ * the draft thread (UI-023, UI-1763, UI-1766, UI-1776): its Pi model and account, including discovery in progress.
  * Return to a message in progress as soon as the user chooses the model (UI-1772).
  * When omp has no model it can use — its start failed saying so, or it lists no
  * model — it offers Log in (UI-388). A forked thread says where it comes from (UI-664). When a failed start's saved
@@ -177,11 +177,12 @@ function ProfilePicker({
 }) {
   const [, setDraft] = useWindowState(DRAFT_THREAD);
   const { workspaceId, harness } = draft;
-  const { data, error, refresh } = useCall("harnesses.list", supported ? { workspaceId } : null);
+  const { data, error, refreshing, refresh } = useCall("harnesses.list", supported ? { workspaceId } : null);
   const catalog = decodeHarnesses(data);
   const profiles = catalog?.profiles ?? [];
   const stale = harness !== undefined && !profiles.some((p) => p.offer === harness.offer);
-  const failed = error !== undefined || (data !== undefined && !catalog);
+  const loading = refreshing && data === undefined;
+  const failed = !loading && (error !== undefined || (data !== undefined && !catalog));
   const empty = catalog !== undefined && !profiles.length && !failed;
   return (
     <Select
@@ -190,9 +191,10 @@ function ProfilePicker({
       data-testid="harness-select"
       wrapOptions
       className="omfp-thread-header__profile"
-      isDisabled={creating || (!pi && data === undefined && !failed)}
+      isDisabled={creating || (!pi && !supported)}
       items={[
         ...(pi ? [{ id: "pi", label: text.pi, meta: text.piSignIn }] : []),
+        ...(loading ? [{ id: "loading", label: text.loadingAccounts, isDisabled: true }] : []),
         ...(failed ? [{ id: "unavailable", label: text.profileError, isDisabled: true }] : []),
         ...(empty ? [{ id: "empty", label: text.noProfiles, meta: text.setupProfiles, isDisabled: true }] : []),
         ...(stale
@@ -214,7 +216,7 @@ function ProfilePicker({
       placeholder={text.chooseAccount}
       selectedKey={harness?.offer ?? (pi ? "pi" : null)}
       onOpenChange={(open) => {
-        if (open && supported) refresh();
+        if (open && supported && !refreshing) refresh();
       }}
       onSelectionChange={(key) => {
         const selected = profiles.find((profile) => profile.offer === key);
