@@ -1168,3 +1168,44 @@ in its composer without pulling the user away from their current chat.
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx packages/app/test/widgets/chat/composer.test.tsx -t 'submitted|cannot bypass|cannot redirect|first receipt|failed attachment|cannot overwrite|dropped with its draft'
 ```
+
+## What can a window fetch during an init reload?
+
+[widgets.qnt](widgets.qnt) follows one reload in a user or workspace host.
+A browser can ask for the original widget or one in a different folder,
+including while the previous plugin is disposed and while the next one
+waits for a method call. A failed import can stick for the page lifetime.
+The declarations can stay the same, move or disappear on failure.
+
+```text
+quint verify widgets.qnt --backend tlc --step removeEarly --invariants safe # trace
+quint verify widgets.qnt --backend tlc --step publishEarly --invariants safe # trace
+quint verify widgets.qnt --backend tlc --step serveLive --invariants safe # trace
+quint verify widgets.qnt --backend tlc --step keepOld --invariants safe # trace
+quint verify widgets.qnt --backend tlc --step holdMethods --invariants safe # trace
+quint verify widgets.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify widgets.qnt --backend tlc --step guarded --invariants noGapImport # trace
+quint verify widgets.qnt --backend tlc --step guarded --invariants noStagedRejection # trace
+quint verify widgets.qnt --backend tlc --step guarded --invariants noReplacement # trace
+quint verify widgets.qnt --backend tlc --step guarded --invariants noRemoval # trace
+```
+
+The controls expose a removal between loads, announce unfinished
+declarations, serve files from the live stacks, retain a removed folder
+or withhold the method needed during the load. The witnesses require a
+successful fetch in the gap, a rejected premature request and both
+replacement and removal. This is a per-host ordering guarantee. It
+assumes stable files in disjoint folders. It does not freeze file
+contents, synchronise different hosts or cover a crash.
+
+TLC exhausted 72 states at depth 5. The user-host replay fetches the
+entry and an import outside the init folder while the replacement
+waits, then checks removal. The workspace replay pauses after declaring
+the replacement and finishes with success or a thrown error. Chromium
+opens a new document with both hosts paused and checks the canvas
+before and after release.
+
+```text
+bun test --cwd ui packages/daemon/test/views/views.test.ts packages/daemon/test/workspace/declarations.test.ts
+bun test --cwd ui packages/e2e/test/workspace.test.ts
+```
