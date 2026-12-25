@@ -17,6 +17,7 @@ import type {
 } from "./jobs.ts";
 import type * as Changes from "./overlay.ts";
 import type {SwarmTarget} from "./publication.ts";
+import type { AddedServer, AddServer, RemovedServer, ServerList, ServerRef } from "./servers.ts";
 import type { SwarmControl, SwarmPlan, SwarmSummary, SwarmView } from "./swarm.ts";
 
 /** Protocol version announced in `system.hello` (PRT-004). */
@@ -2636,6 +2637,9 @@ export interface Methods {
   "access.invite": { params: Empty; result: Invitation };
   "access.list": { params: Empty; result: PairedApps };
   "access.remove": { params: ReturnType<typeof AppRef>; result: Empty };
+  "servers.list": { params: Empty; result: ServerList };
+  "servers.add": { params: ReturnType<typeof AddServer>; result: AddedServer };
+  "servers.remove": { params: ReturnType<typeof ServerRef>; result: RemovedServer };
   "system.hello": { params: HelloParams; result: HelloResult };
   "subscribe": { params: SubscribeParams; result: SubscribeResult };
   "unsubscribe": { params: TopicParams; result: Empty };

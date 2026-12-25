@@ -14,14 +14,15 @@ import { useThreadActions } from "./actions.ts";
 import { useThreadSummary, useWindowState } from "./hooks.ts";
 import { useHost } from "./host.tsx";
 import { WORKSPACE_APP } from "./keys.ts";
+import { onServer, serverOf } from "./server.ts";
 
 function threadFragment(threadId: string): string {
   return `#thread=${encodeURIComponent(threadId)}`;
 }
 
-/** A thread launch in the normal app, never in the current standalone app. */
+/** A thread launch in the normal app, never in the current standalone app, on the server this window is on. */
 export function threadLaunchPath(threadId: string): string {
-  return `/${threadFragment(threadId)}`;
+  return onServer(`/${threadFragment(threadId)}`, serverOf(window.location.search));
 }
 
 /** The address of a new window on `threadId`: `page` (this window's address) with `#thread=<id>` as its fragment. */

@@ -5,12 +5,12 @@
  */
 
 import type { ReactNode } from "react";
-import { currentWorkspaceId, useCommand, useHost } from "../sdk/index.ts";
+import { currentWorkspaceId, onServer, serverOf, useCommand, useHost } from "../sdk/index.ts";
 import { APP_VIEW } from "../sdk/launch.ts";
 import { strings } from "../strings/index.ts";
 import { appPath } from "../vm/launch.ts";
 
-const goTo = (path: string) => window.location.assign(path);
+const goTo = (path: string) => window.location.assign(onServer(path, serverOf(window.location.search)));
 
 export function ViewAppCommand({
   view,

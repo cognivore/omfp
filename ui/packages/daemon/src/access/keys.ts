@@ -7,7 +7,7 @@ import { createHash, timingSafeEqual } from "node:crypto";
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { decode } from "@omfp/core";
-import { AppId, AppName, MAX_APPS, type Paired, type PairedApp } from "@omfp/protocol";
+import { AppId, AppName, MAX_APPS, type PairedApp } from "@omfp/protocol";
 import { secret } from "../kernel/ids.ts";
 import { reasonOf, settings } from "../operator.ts";
 import { RpcFailure } from "../rpc.ts";
@@ -62,7 +62,7 @@ export class AppKeys {
   }
 
   /** The key of a new app, shown this once; `undefined` when the code is unknown, used or too old. */
-  redeem(code: string, name: string): Paired | undefined {
+  redeem(code: string, name: string): { readonly id: string; readonly key: string } | undefined {
     this.#expire();
     const invitation = hashed(code);
     if (!this.#invitations.has(invitation)) return undefined;

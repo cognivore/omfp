@@ -1,5 +1,6 @@
 /** PRT-700..PRT-702. The apps that may open this omfp: each holds a key of its own, made from a one-time invitation. */
 import { decode } from "@omfp/core";
+import { MachineOrigin } from "./harness.ts";
 
 const { exact, struct, where, str, int, bounded } = decode;
 
@@ -22,7 +23,8 @@ export type Invitation = Readonly<decode.Of<typeof Invitation>>;
 
 export const PairRequest = exact(struct({ code: Secret, name: AppName }));
 export type PairRequest = Readonly<decode.Of<typeof PairRequest>>;
-export const Paired = struct({ id: AppId, key: Secret });
+/** `host` is what the server calls itself, so an app with several need not ask its user for a name. */
+export const Paired = struct({ id: AppId, key: Secret, host: str });
 export type Paired = Readonly<decode.Of<typeof Paired>>;
 
 export const PairedApp = struct({ id: AppId, name: AppName, addedAt: int });
@@ -30,6 +32,20 @@ export type PairedApp = Readonly<decode.Of<typeof PairedApp>>;
 export const PairedApps = struct({ apps: bounded(PairedApp, MAX_APPS) });
 export type PairedApps = Readonly<decode.Of<typeof PairedApps>>;
 export const AppRef = exact(struct({ id: AppId }));
+
+/** The server and code of a pairing link. HTTPS, or this computer's own loopback; `undefined` for anything else. */
+export function parsePairLink(link: string): { readonly origin: string; readonly code: string } | undefined {
+  let url: URL;
+  try {
+    url = new URL(link.trim());
+  } catch {
+    return undefined;
+  }
+  if (url.hostname === "localhost") url.hostname = "127.0.0.1";
+  const code = decode.decodeOrUndefined(Secret, /^#pair=([^&]+)$/.exec(url.hash)?.[1]);
+  const origin = decode.decodeOrUndefined(MachineOrigin, url.origin);
+  return code === undefined || origin === undefined || url.username !== "" ? undefined : { origin, code };
+}
 
 /** The link an app opens. The code is in the fragment, which no server or proxy on the way sees. */
 export function pairLink(origin: string, code: string): string {

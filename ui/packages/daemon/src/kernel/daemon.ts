@@ -22,11 +22,15 @@ import type { ModelChoice } from "../contracts.ts";
 import { accessFeature } from "../features/access.ts";
 import { FEATURES } from "../features/index.ts";
 import type { Clock } from "../features/jobs/clock.ts";
+import { serversFeature } from "../features/servers.ts";
 import type { Launched } from "../releases/child.ts";
+import { ServerBook } from "../servers/book.ts";
+import { ServerRelay } from "../servers/relay.ts";
 import type { TelemetryVersions } from "../telemetry/sdk.ts";
 import { daemonVersions, hasPi } from "../versions.ts";
 import { CdpRelay } from "./cdp-relay.ts";
 import {
+  type Admission,
   CLOSE_GOING_AWAY,
   CLOSE_UNAUTHORIZED,
   Connection,
@@ -175,15 +179,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
     });
     const keys = new AppKeys(options.dataDir);
     const open = new Set<Connection>();
+    const servers = new ServerRelay(new ServerBook(options.dataDir));
     const access = accessFeature(keys, {
       origin: options.allowedOrigins?.find((origin) => origin.startsWith("https://")) ?? null,
       removed: (id) => {
         for (const connection of [...open])
           if (connection.belongsTo(id)) connection.close(CLOSE_UNAUTHORIZED, "this app was removed");
+        servers.drop(({ app }) => app === id, CLOSE_UNAUTHORIZED, "this app was removed");
       },
     });
-    kernel.install([...FEATURES, access, ...(options.features ?? [])]);
-    return serve(options, kernel, { keys, open }, claim, token, versions);
+    kernel.install([...FEATURES, access, serversFeature(servers), ...(options.features ?? [])]);
+    return serve(options, kernel, { keys, open, servers }, claim, token, versions);
   } catch (error) {
     try {
       await kernel?.stop();
@@ -198,7 +204,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 function serve(
   options: DaemonOptions,
   kernel: Kernel,
-  { keys, open }: { readonly keys: AppKeys; readonly open: Set<Connection> },
+  { keys, open, servers }: { readonly keys: AppKeys; readonly open: Set<Connection>; readonly servers: ServerRelay },
   claim: DataDirClaim,
   token: string,
   { daemonVersion, piVersion }: TelemetryVersions,
@@ -206,6 +212,11 @@ function serve(
   const expected = new Bun.CryptoHasher("sha256").update(token).digest();
   const tokenMatches = (candidate: string) =>
     timingSafeEqual(new Bun.CryptoHasher("sha256").update(candidate).digest(), expected);
+  const admit = (candidate: string): Admission | undefined => {
+    if (tokenMatches(candidate)) return { kind: "owner" };
+    const id = keys.find(candidate);
+    return id === undefined ? undefined : { kind: "app", id };
+  };
   let connections = 0;
   let unauthenticated = 0;
   const maxUnauthenticated = options.unauthenticatedConnections ?? UNAUTHENTICATED_CONNECTIONS;
@@ -215,16 +226,19 @@ function serve(
       unauthenticated--;
     },
   });
+  /** What the relay to other servers shares with a window's own connection. */
+  const window = {
+    admit,
+    settled: () => {
+      unauthenticated--;
+    },
+  };
   const allowedOrigins = options.allowedOrigins ?? [];
   const context: ConnectionContext = {
     methods: kernel.methods,
     topics: kernel.topics,
     windows: kernel.windows,
-    admit: (candidate) => {
-      if (tokenMatches(candidate)) return { kind: "owner" };
-      const id = keys.find(candidate);
-      return id === undefined ? undefined : { kind: "app", id };
-    },
+    admit,
     hello: {
       daemon: daemonVersion,
       // The protocol's `omp` field names the agent runtime: here the pi SDK.
@@ -270,7 +284,8 @@ function serve(
         if (cdp.cdp === "shell") unauthenticated++;
         return undefined;
       }
-      if (pathname !== "/api/ws") {
+      const far = servers.accept(pathname);
+      if (pathname !== "/api/ws" && far === undefined) {
         const routed = kernel.http.serve(request);
         if (routed === undefined) return serveHttp(request, kernel.web);
         return routed.catch((error: unknown) => {
@@ -285,7 +300,7 @@ function serve(
       if (unauthenticated >= maxUnauthenticated) {
         return new Response("too many connections waiting for system.hello", { status: 503 });
       }
-      if (!server.upgrade(request, { data: { connection: undefined } })) {
+      if (!server.upgrade(request, { data: { connection: undefined, ...(far && { far }) } })) {
         return new Response("expected a WebSocket upgrade", { status: 400 });
       }
       unauthenticated++;
@@ -304,17 +319,26 @@ function serve(
           relay.open(socket);
           return;
         }
+        if (socket.data.far !== undefined) {
+          servers.open(socket);
+          return;
+        }
         const connection = new Connection(socket, context);
         socket.data.connection = connection;
         open.add(connection);
       },
       message(socket, message) {
         if (socket.data.cdp !== undefined) relay.message(socket, message);
+        else if (socket.data.far !== undefined) servers.message(socket, message, window);
         else socket.data.connection?.receive(message);
       },
       close(socket) {
         if (socket.data.cdp !== undefined) {
           relay.close(socket);
+          return;
+        }
+        if (socket.data.far !== undefined) {
+          servers.closed(socket, window.settled);
           return;
         }
         const connection = socket.data.connection;
@@ -341,6 +365,7 @@ function serve(
       stopping ??= (async () => {
         for (const connection of open) connection.close(CLOSE_GOING_AWAY, "daemon shutting down");
         open.clear();
+        servers.drop(() => true, CLOSE_GOING_AWAY, "daemon shutting down");
         try {
           await server.stop(true);
         } finally {

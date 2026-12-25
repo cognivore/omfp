@@ -508,6 +508,22 @@ as the daemon's token does. Invitations live in memory, so a restart withdraws t
 | DMN-2003 | Keys MUST outlive a restart. The data directory MUST hold only their hashes, in a file only the daemon's user can read. When that file cannot be trusted or read, the daemon MUST NOT start and MUST say how to repair it. |
 | DMN-2004 | `omfp pair` MUST print a pairing link on stdout and nothing else there, and say on stderr where it can be opened. |
 
+## Other servers
+
+A daemon opens a server paired with it in its own windows (D-46). Whoever deploys a server gives it an HTTPS address and
+names it with `--allowed-origin`. A sign-in in front of it has to let `/api/pair` and `/api/ws` through, where the server
+checks the key itself.
+
+| ID | Requirement |
+| --- | --- |
+| DMN-2010 | The daemon MUST save a server only after that server exchanged its pairing link for a key, in `<data>/servers.json`, which only the daemon's user can read. It MUST NOT use a file others can read or write. A link MUST name HTTPS or loopback. Agents and workspace code MUST NOT list, add or remove servers, and no answer or error MAY carry a key. A refusal MUST say what stands in the way: no answer, a used link, a sign-in page or another program. |
+| DMN-2011 | A window that says `system.hello` on `/api/server/<name>` with this daemon's token or a paired app's key MUST become a window of that server: every later frame passes unchanged both ways, except that `servers.*` stays with this daemon. |
+| DMN-2012 | The daemon MUST connect to the other server only after the window's token checked out. The origin check, the hello deadline and the limit on connections not yet authenticated MUST hold as on `/api/ws` (PRT-001). |
+| DMN-2013 | When the other server is away, refuses the saved key, speaks another protocol version or was removed, the daemon MUST close the window's connection with code 4460 and the reason, never with 4401 or 4426, which would end the window's own sign-in. |
+| DMN-2014 | A widget, file or image path with a key that is not this daemon's MUST be asked of the servers a window opened since the daemon started, and of no other, without any credential. |
+| DMN-2015 | Removing a server MUST close the windows open on it, take this daemon's key back there, and say so when that server did not confirm it. |
+| DMN-2016 | Removing a paired app MUST also close its windows on other servers. |
+
 ## Telemetry
 
 OpenTelemetry through `@opentelemetry/api`, a no-op until the user's init file turns it on; Bun has no

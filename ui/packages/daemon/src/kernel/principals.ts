@@ -21,6 +21,10 @@ export const CONNECTION_ONLY: readonly string[] = [
   "access.invite",
   "access.list",
   "access.remove",
+  // Another server is opened as its owner: only the owner of this one says which (D-46).
+  "servers.list",
+  "servers.add",
+  "servers.remove",
   // Which omfp runs is the user's to say (D-41); an agent stages a release with the `omfp evolve` command.
   "releases.apply",
   "releases.undo",

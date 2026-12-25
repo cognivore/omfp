@@ -1,6 +1,7 @@
 /** PRT-700..PRT-702, DMN-2000..DMN-2003. Pairs apps with this daemon and takes their keys back. */
+import { hostname } from "node:os";
 import { decode } from "@omfp/core";
-import { AppRef, PAIR_PATH, PairRequest } from "@omfp/protocol";
+import { AppRef, PAIR_PATH, Paired, PairRequest } from "@omfp/protocol";
 import type { AppKeys } from "../access/keys.ts";
 import type { CallContext, Feature, KernelContext } from "../kernel/context.ts";
 import { originAllowed } from "../kernel/http.ts";
@@ -61,7 +62,7 @@ async function pair(keys: AppKeys, request: Request, rest: string): Promise<Resp
     const paired = keys.redeem(asked.code, asked.name);
     return paired === undefined
       ? refused(410, "This link was already used or is older than ten minutes. Make a new one on the server.")
-      : Response.json(paired, { headers });
+      : Response.json(Paired({ ...paired, host: hostname() }), { headers });
   } catch (error) {
     if (error instanceof RpcFailure) return refused(409, error.message);
     throw error;

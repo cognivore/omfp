@@ -18,7 +18,7 @@ test("the code leaves the address bar at once and the rest stays", () => {
 test("a refused link says why in the server's words, and a page that is no omfp is a failure", async () => {
   const answering = (response: Response) => () => Promise.resolve(response);
   const key = "k".repeat(43);
-  expect(await redeem("c", "Phone", answering(Response.json({ id: "abcdefgh", key })))).toEqual({
+  expect(await redeem("c", "Phone", answering(Response.json({ id: "abcdefgh", key, host: "dune" })))).toEqual({
     kind: "paired",
     key,
   });

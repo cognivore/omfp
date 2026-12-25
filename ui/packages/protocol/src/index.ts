@@ -19,6 +19,7 @@ export * from "./methods.ts";
 export * from "./overlay.ts";
 export * from "./palette.ts";
 export * from "./publication.ts";
+export * from "./servers.ts";
 export * from "./swarm.ts";
 export * from "./topic.ts";
 export * from "./views.ts";

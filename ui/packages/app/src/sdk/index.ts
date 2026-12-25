@@ -9,8 +9,6 @@
  * hooks and components agents use: keep them complete there.
  */
 
-// View models, strings and helpers the built-in widgets use (AGT-016, AGT-021): a copied built-in imports them from
-// `omfp/sdk` like any agent widget.
 export { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 export { keyLabel } from "../keymap/keymap.ts";
 export type { Noun } from "../strings/chat.ts";
@@ -549,6 +547,9 @@ export {
   SEARCH_MATCH_HIGHLIGHT,
   type SearchMarks,
 } from "./search-highlights.ts";
+// View models, strings and helpers the built-in widgets use (AGT-016, AGT-021): a copied built-in imports them from
+// `omfp/sdk` like any agent widget.
+export { onServer, SERVERS, serverOf, serverStorage } from "./server.ts";
 export {
   DEFAULT_DENSITY,
   DEFAULT_FONT_SIZE,

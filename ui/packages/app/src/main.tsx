@@ -13,11 +13,12 @@ import "@omfp/kit/kit.css";
 import "@omfp/kit/boring.css";
 import "./styles.css";
 import "./widgets/chat/chat.css";
+import "./frame/servers.css";
 import "./boring.css";
 
 import { type Client, connect, MOBILE_LIVENESS, webSocketConnector } from "@omfp/client";
 import { hasNativeWebViews } from "@omfp/kit";
-import { INDEX_TOPIC } from "@omfp/protocol";
+import { INDEX_TOPIC, SERVER_SOCKET } from "@omfp/protocol";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TokenScreen } from "./frame/dialogs.tsx";
@@ -25,12 +26,13 @@ import { browserDoor } from "./frame/door.ts";
 import { Frame } from "./frame/frame.tsx";
 import { browserNotifications } from "./frame/notifications.ts";
 import { browserPush } from "./frame/push.ts";
+import { browserPlace } from "./frame/servers.tsx";
 import { registerServiceWorker } from "./frame/service-worker.ts";
-import { browserUpdates, restoreDrafts } from "./frame/updates.ts";
+import { browserUpdates, keepDrafts, restoreDrafts } from "./frame/updates.ts";
 import { onWake } from "./frame/wake.ts";
 import { Gallery } from "./gallery/gallery.tsx";
 import { isGalleryPath } from "./gallery/params.ts";
-import { createHost, type OmfpHost, OmfpProvider } from "./sdk/index.ts";
+import { createHost, type OmfpHost, OmfpProvider, serverOf, serverStorage } from "./sdk/index.ts";
 import { WORKSPACE_APP } from "./sdk/keys.ts";
 import { applyLaunch, openApp } from "./sdk/launch.ts";
 import { clearLaunchCache } from "./sdk/launch-cache.ts";
@@ -46,6 +48,11 @@ import { TOKEN_KEY, takeToken } from "./vm/token.ts";
 /** The client name recorded as provenance. */
 const CLIENT_NAME = "omfp/web";
 
+/** The other server this window is on; `undefined` on the daemon's own. */
+const server = serverOf(window.location.search);
+/** What was typed and not sent waits for this server's next load in this tab. */
+const tabStorage = serverStorage(window.sessionStorage, server);
+
 /** `localStorage`, or none where the page may not use it (private mode). */
 function pageStorage(): Storage | undefined {
   try {
@@ -55,10 +62,11 @@ function pageStorage(): Storage | undefined {
   }
 }
 
-/** The daemon's WebSocket on the origin that served the page. */
+/** The WebSocket of the daemon that served the page, or its way through to another server (UI-2010). */
 function socketUrl(): string {
   const scheme = window.location.protocol === "https:" ? "wss" : "ws";
-  return `${scheme}://${window.location.host}/api/ws`;
+  const path = server === undefined ? "/api/ws" : SERVER_SOCKET + encodeURIComponent(server);
+  return `${scheme}://${window.location.host}${path}`;
 }
 
 /** Read once per page: the code works once. */
@@ -156,6 +164,7 @@ function Connection({ token, onToken }: { token: string; onToken: (token: string
     <OmfpProvider host={host}>
       <Frame
         door={door}
+        place={place}
         {...(updates === undefined ? {} : { updates })}
         {...(notifications === undefined ? {} : { notifications })}
         {...(push === undefined ? {} : { push })}
@@ -189,7 +198,7 @@ function openHost(token: string): { host: OmfpHost; client: Client } {
         };
   const importWidget = worker?.importWidget ?? browserImporter;
   const host = createHost(client, {
-    ...(storage === undefined ? {} : { storage }),
+    ...(storage === undefined ? {} : { storage: serverStorage(storage, server) }),
     ...(app?.standalone === true ? { standaloneApp: app } : {}),
     importer: async (url) => {
       // A stale tab may still have the previous alias in memory after another tab changes the login.
@@ -198,7 +207,8 @@ function openHost(token: string): { host: OmfpHost; client: Client } {
       }
       return importWidget(url);
     },
-    ...(hasNativeWebViews()
+    // The hints for a start without a connection are about this daemon, never about another server.
+    ...(hasNativeWebViews() || server !== undefined
       ? {}
       : {
           browserStartup: {
@@ -224,7 +234,7 @@ function openHost(token: string): { host: OmfpHost; client: Client } {
     }
     followPlace(host);
   }
-  restoreDrafts(host, window.sessionStorage);
+  restoreDrafts(host, tabStorage);
   return { host, client };
 }
 
@@ -244,14 +254,18 @@ const worker = gallery
     });
 const notifications = gallery ? undefined : browserNotifications(worker);
 const door = browserDoor({ location: window.location, fetch: (url, init) => window.fetch(url, init) });
-const push = browserPush(worker, pageStorage());
-const updates = gallery
-  ? undefined
-  : browserUpdates({
-      document,
-      location: window.location,
-      history: window.history,
-      storage: window.sessionStorage,
-      takeOver: () => worker?.takeOver() ?? Promise.resolve(),
-    });
+const place = browserPlace({ server, location: window.location, keep: (host) => keepDrafts(host, tabStorage) });
+// A browser has one push subscription and one build of the page: both belong to the daemon that served it. On another
+// server that server's would replace the first and take the second for outdated.
+const push = server === undefined ? browserPush(worker, pageStorage()) : undefined;
+const updates =
+  gallery || server !== undefined
+    ? undefined
+    : browserUpdates({
+        document,
+        location: window.location,
+        history: window.history,
+        storage: window.sessionStorage,
+        takeOver: () => worker?.takeOver() ?? Promise.resolve(),
+      });
 createRoot(container).render(gallery ? <Gallery search={window.location.search} /> : <Root />);

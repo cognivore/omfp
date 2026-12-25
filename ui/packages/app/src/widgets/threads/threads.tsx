@@ -43,6 +43,8 @@ import {
   FOCUS_COMPOSER,
   HANDOFF,
   SELECTED_THREAD,
+  SERVERS,
+  serverOf,
   useCall,
   useCommand,
   useConnection,
@@ -180,7 +182,7 @@ export function ThreadsWidget({ reveal }: WidgetProps & { readonly reveal?: () =
       data-omfp-scope="threads"
       data-reordering={drag?.source.kind}
     >
-      <Brand host={location.hostname} />
+      <ServerBrand />
       <ThreadFilterField />
       <InboxButton />
       {spawnedRoot !== undefined && (
@@ -205,6 +207,26 @@ export function ThreadsWidget({ reveal }: WidgetProps & { readonly reveal?: () =
         <AddWorkspace open={addingWorkspace} onOpenChange={setAddingWorkspace} inputRef={newWorkspace} />
       </div>
     </nav>
+  );
+}
+
+/** The brand with the server this window is on, and the way to the others (UI-2010). */
+function ServerBrand() {
+  const [, open] = useWindowState(SERVERS);
+  const server = serverOf(location.search);
+  const supported = useSupports("servers.list");
+  return (
+    <Brand
+      host={server ?? location.hostname}
+      data-testid="brand"
+      actions={
+        supported && (
+          <Button variant="quiet" size="sm" onPress={() => open(true)} data-testid="servers-open">
+            {strings.shell.servers.button}
+          </Button>
+        )
+      }
+    />
   );
 }
 

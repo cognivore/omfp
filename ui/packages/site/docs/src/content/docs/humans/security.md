@@ -18,6 +18,9 @@ Thread approval modes do not restrict clients authenticated with the daemon toke
   The URL printed by `omfp daemon` passes it to the browser in `#token=…`. The browser saves it locally, strips it
   from the address bar and sends it in the first WebSocket message, not in the request URL. Do not share the original
   URL or paste it into logs or chats.
+- An omfp paired with other servers keeps a key for each in `<data>/servers.json`, readable by your user alone, and passes
+  its own windows on to them. Whoever opens this omfp, with its token or as a paired app, therefore controls those
+  servers too. Each server can take its key back with `access.remove`.
 - `omfp pair` prints a link that gives one app a key of its own. The link works once, for ten minutes. A key gives the
   same full control as the token. `omfp call access.list` lists the paired apps, and
   `omfp call access.remove '{"id":"…"}'` takes a key back and closes that app's windows.

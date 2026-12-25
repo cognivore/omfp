@@ -118,6 +118,7 @@ session events as the reducer of `@omfp/core` consumes them (D-26). Methods a wo
 | PRT-700 | `access.invite` MUST answer `{ code, expiresAt, origin }`: `origin` is the first HTTPS origin the operator allowed (`--allowed-origin`), `null` without one. The link is `<origin>/#pair=<code>`. |
 | PRT-701 | `POST /api/pair` with `{ code, name }` MUST answer `{ id, key }`, with `key` shown this once, or `{ message }` with status 410 for a code that is unknown, used or too old. |
 | PRT-702 | `access.list` MUST answer each paired app's `id`, `name` and `addedAt` and never a key. `access.remove { id }` MUST answer `not_found` for an unknown app. Only windows MAY call `access.*`. |
+| PRT-710 | `servers.list` MUST answer the saved servers (D-46) with `name`, `origin`, `state` (`ready`, `unreachable`, `refused`, `incompatible`) and their `accounts`, never a key. `servers.add { link }` MUST answer `{ name }`, the name that server gives itself, made unlike the saved ones, or save nothing and answer `bad_request` for a link it cannot use and `conflict` when no key came of it. `servers.remove { name }` MUST answer `{ keyRemoved }`, or `not_found` for an unknown name. Only windows MAY call them. |
 
 ## Topics, snapshots and catch-up
 

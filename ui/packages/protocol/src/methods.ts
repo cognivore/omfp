@@ -23,6 +23,11 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
   "access.invite": "A one-time link's code with which one more app can open this omfp (PRT-700). Windows only.",
   "access.list": "The apps paired with this omfp (PRT-702). Windows only.",
   "access.remove": "Takes an app's key back and closes its windows (PRT-702). Windows only.",
+  "servers.list":
+    "The other servers this daemon may open, whether each answers now, and the accounts signed in there (PRT-710). Windows only.",
+  "servers.add": "Pairs with another server by its one-time link and saves it (PRT-710). Windows only.",
+  "servers.remove":
+    "Forgets another server, closes the windows open on it and takes this omfp's key back there (PRT-710). Windows only.",
   "fs.complete": "Child directories of a path on the daemon host (DMN-1474).",
   "workspaces.create":
     "Creates a workspace: a new folder under the workspaces root, optionally holding a link to a directory.",

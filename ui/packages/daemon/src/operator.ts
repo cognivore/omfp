@@ -20,7 +20,7 @@ export function reasonOf(error: unknown) {
 const limit = 256 * 1024;
 export function settings<T>(
   configDir: string,
-  file: "harnesses.json" | "integrations.json" | "peers.json" | "handoffs.json" | "apps.json",
+  file: "harnesses.json" | "integrations.json" | "peers.json" | "handoffs.json" | "apps.json" | "servers.json",
   parse: decode.Decoder<T>,
 ) {
   let fd: number;
