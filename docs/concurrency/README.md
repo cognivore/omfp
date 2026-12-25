@@ -19,7 +19,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
-| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1772. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
+| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1773. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
 | A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1818. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
@@ -1255,4 +1255,52 @@ the retry launch instead spends the restart exactly once.
 
 ```text
 bun test --cwd ui packages/daemon/test/supervisor.test.ts -t 'launching a retry|a host left failed'
+```
+
+## Does typing survive the first receipt?
+
+[arrival.qnt](arrival.qnt) covers the time between a desktop submit
+and the first transcript. The first message is accepted. A person can
+move focus before the receipt, move it while the transcript loads, or
+leave and return during loading. If the index leads the receipt, the
+person can already be sending a follow-up. A synchronous widget
+callback can throw after acceptance. The confirmation can expire before
+the transcript arrives.
+
+```text
+quint verify arrival.qnt --backend tlc --step silent --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step dropFocus --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step grabFocus --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step staleFocus --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step lateWins --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step repeat --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step expireFocus --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify arrival.qnt --backend tlc --step guarded --invariants noTyping # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noSlowTyping # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noEarlyMove # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noLaterMove # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noReturn # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noFollowUp # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noWarning # trace
+```
+
+The controls omit the confirmation, drop the cursor, move it against
+the person's wishes, keep a focus request across navigation, let the
+first reply confirm the follow-up, leave accepted text ready for a
+second send after a widget error or expire the focus request with the
+confirmation. The witnesses require uninterrupted typing even after
+expiry, both opportunities to move focus, leaving and returning, a
+pending follow-up and a broken handler. The feedback model checks
+expiry during ordinary sends. Neither model establishes how a
+particular browser manages focus.
+
+TLC exhausted 53 states at depth 7. The React tests advance a clock
+by ten seconds, switch away at expiry and switch before the loading
+view can mount. The headless browser types its second message without
+clicking the new field.
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx -t 'typing before choosing|a slow transcript|a user moving focus|a late first receipt|a switch before|leaving the loading|a broken .* handler'
+bun test --cwd ui packages/e2e/test/composer.test.ts -t 'send button lights'
 ```
