@@ -12,6 +12,22 @@ simulator: project
     {{xcrun}} xcodebuild -project OMFP.xcodeproj -scheme OMFP -configuration Debug \
         -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build
 
+# The app's screens against two servers of its own, in a simulator made for this run and deleted after it. No window
+# opens. Not XCUITest, which needs an Xcode as new as the Mac.
+test-app: project
+    #!/usr/bin/env bash
+    set -euo pipefail
+    simctl() { {{xcrun}} simctl "$@"; }
+    {{xcrun}} xcodebuild -quiet -project OMFP.xcodeproj -scheme Journey -configuration Debug \
+        -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd CODE_SIGNING_ALLOWED=NO build
+    version=$({{xcrun}} --sdk iphonesimulator --show-sdk-version)
+    phone=$(simctl create omfp-journey "iPhone 17" "com.apple.CoreSimulator.SimRuntime.iOS-${version//./-}")
+    trap 'simctl shutdown "$phone" 2>/dev/null || true; simctl delete "$phone"' EXIT
+    simctl boot "$phone"
+    simctl bootstatus "$phone" >/dev/null
+    simctl install "$phone" build/dd/Build/Products/Debug-iphonesimulator/Journey.app
+    cd ../ui && bun packages/e2e/src/phone-app.ts "$phone"
+
 # Unsigned: the export signs it, which needs no registered device.
 archive build: test project
     {{xcrun}} xcodebuild -project OMFP.xcodeproj -scheme OMFP -configuration Release \

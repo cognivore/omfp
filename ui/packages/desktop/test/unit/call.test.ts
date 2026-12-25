@@ -387,3 +387,32 @@ test("omfp pair prints a link that works once, and nothing else on stdout", asyn
   expect(result.stdout + result.stderr).not.toContain(token);
   expect((await omfp(["pair", "extra"])).status).toBe(2);
 });
+
+// spec: DMN-2005
+test("a lost phone is found by its name and shut out alone", async () => {
+  const { url, token } = daemon.daemon;
+  const pair = (...args: string[]) => omfp(["pair", ...args, "--daemon", url, "--token", token]);
+  const paired = async (name: string) => {
+    const link = new URL((await pair()).stdout.trim());
+    const response = await fetch(`${link.origin}/api/pair`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: link.hash.slice("#pair=".length), name }),
+    });
+    return (await response.json()) as { id: string; key: string };
+  };
+  const lost = await paired("Lost iPhone");
+  const kept = await paired("iPad");
+  const before = await pair("--list");
+  expect(before.stdout).toContain(`${lost.id}\t`);
+  expect(before.stdout).toContain("\tLost iPhone\n");
+  expect(before.stdout + before.stderr).not.toContain(lost.key);
+  expect((await pair("--remove", lost.id)).status).toBe(0);
+  const after = (await pair("--list")).stdout;
+  expect(after).not.toContain(lost.id);
+  expect(after).toContain(kept.id);
+  const again = await pair("--remove", lost.id);
+  expect(again.status).not.toBe(0);
+  expect(again.stderr).toContain("not paired");
+  expect((await pair("--list", "extra")).status).toBe(2);
+});

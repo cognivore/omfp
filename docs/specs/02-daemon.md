@@ -507,6 +507,7 @@ as the daemon's token does. Invitations live in memory, so a restart withdraws t
 | DMN-2002 | Removing an app MUST refuse its key and close its open connections at once, and leave every other app alone. |
 | DMN-2003 | Keys MUST outlive a restart. The data directory MUST hold only their hashes, in a file only the daemon's user can read. When that file cannot be trusted or read, the daemon MUST NOT start and MUST say how to repair it. |
 | DMN-2004 | `omfp pair` MUST print a pairing link on stdout and nothing else there, and say on stderr where it can be opened. |
+| DMN-2005 | `omfp pair --list` MUST print each paired app's id, when it was paired and its name, never a key. `omfp pair --remove <id>` MUST remove that app (DMN-2002), or fail and say so when there is none. |
 
 ## Other servers
 

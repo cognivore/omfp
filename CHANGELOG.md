@@ -17,13 +17,15 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 ### Added
 
 - Every app can have its own key. `omfp pair` prints a link that works once within ten minutes: open it on a phone or
-  another computer to pair that app. Removing it (`access.remove`) ends its windows at once, and no other device has to
-  sign in again.
+  another computer to pair that app. `omfp pair --list` names the paired apps. `omfp pair --remove <id>` shuts one out at
+  once, such as a lost phone, and no other device has to sign in again.
 - Work on your other servers from any device. Run `omfp pair` on a server, paste the link under **Servers** once, and
   every device that opens this omfp, phones included, can open that server: its projects, files, terminals and accounts,
   with full access. No SSH or tunnel is needed, only an HTTPS address for the server (`--allowed-origin`).
 - Spread work over your servers. **Start work** gives one task to agents on every server you tick, with full access where
   an account has it. From a chat, **Continue on other servers** takes the whole chat along.
+- The iPhone and iPad app keeps several servers. Paste a pairing link to add one, and switch at the top. **Start work**
+  runs on all of them at once and carries chats between them, even when the servers do not know each other.
 - Ways of working, such as DevOps and FinOps: `ctx.modi.define` in your `init.ts` gives each its own views and keys over
   the same threads and data. Switch in the command palette, on each device on its own, or open one with
   `omfp desktop --modus <id>`. Agents, scripts and jobs switch a window with `windows.run`.

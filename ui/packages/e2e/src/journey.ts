@@ -67,7 +67,7 @@ export interface JourneyOptions {
 }
 
 /** The user init file of a journey with the default flavor. */
-const FLAVOR_INIT = `import flavor from "@omfp/flavor";\nexport default (ctx) => {\n  ctx.plugin(flavor);\n};\n`;
+export const FLAVOR_INIT = `import flavor from "@omfp/flavor";\nexport default (ctx) => {\n  ctx.plugin(flavor);\n};\n`;
 
 /**
  * Waits in the page until a rendered element (one with a box) matches `css` and, when given, contains `text`; calls

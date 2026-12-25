@@ -183,6 +183,7 @@ export const shell = {
     submit: "Connect",
   },
   servers: {
+    inApp: "Servers in this app",
     title: "Servers",
     open: "Servers: work on another computer",
     openDescription: "Open the projects, files and accounts of another computer that runs omfp.",
@@ -231,6 +232,7 @@ export const shell = {
     noAccounts: "No account is set up for this project there.",
     away: "Does not answer right now.",
     silent: (name: string) => `${name} did not answer. Untick it and try again.`,
+    quiet: "It did not answer. Try again.",
     starting: "Starting…",
     started: "Started",
     openButton: "Open",

@@ -23,6 +23,7 @@ import {
   useSupports,
   useWindowState,
 } from "../sdk/index.ts";
+import type { AskApp } from "../sdk/phone-app.ts";
 import { strings } from "../strings/index.ts";
 
 const text = strings.shell.servers;
@@ -35,6 +36,10 @@ export interface Place {
   readonly go: (host: OmfpHost, server: string | undefined, threadId?: string) => void;
   /** A connection of its own to `server`, beside the window's. */
   readonly reach: (server: string | undefined) => Reached;
+  /** The id of this app's own key on the daemon that served the page, if it was paired. */
+  readonly pairedAs?: () => string | undefined;
+  /** The phone app around the page (UI-2030). */
+  readonly app?: AskApp | undefined;
 }
 
 /** The place of a browser's page. `keep` stores what was typed and throws when it does not fit. */
@@ -43,10 +48,14 @@ export function browserPlace(page: {
   readonly location: Pick<Location, "assign">;
   readonly keep: (host: OmfpHost) => void;
   readonly reach: Place["reach"];
+  readonly pairedAs?: Place["pairedAs"];
+  readonly app?: Place["app"];
 }): Place {
   return {
     server: page.server,
     reach: page.reach,
+    ...(page.pairedAs === undefined ? {} : { pairedAs: page.pairedAs }),
+    app: page.app,
     go: (host, server, threadId) => {
       page.keep(host);
       const at = threadId === undefined ? "/" : `/#thread=${encodeURIComponent(threadId)}`;
@@ -223,7 +232,7 @@ function ServersDialog({ place, close }: { readonly place: Place; readonly close
         </form>
       )}
       <div className="omfp-dialog__actions">
-        {list !== undefined && list.servers.length > 0 && (
+        {list !== undefined && (list.servers.length > 0 || place.app !== undefined) && (
           <Button
             variant="secondary"
             onPress={() => {
@@ -233,6 +242,18 @@ function ServersDialog({ place, close }: { readonly place: Place; readonly close
             data-testid="servers-start"
           >
             {strings.shell.spread.button}
+          </Button>
+        )}
+        {place.app !== undefined && (
+          <Button
+            variant="secondary"
+            onPress={() => {
+              close();
+              place.app?.({ kind: "servers" });
+            }}
+            data-testid="servers-app"
+          >
+            {text.inApp}
           </Button>
         )}
         {!form && list !== undefined && (

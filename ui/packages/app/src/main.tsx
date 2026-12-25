@@ -38,11 +38,12 @@ import { applyLaunch, openApp } from "./sdk/launch.ts";
 import { clearLaunchCache } from "./sdk/launch-cache.ts";
 import { browserImporter } from "./sdk/modules.ts";
 import { openModus } from "./sdk/modus.ts";
+import { appAround } from "./sdk/phone-app.ts";
 import { followPlace, restorePlace } from "./sdk/place.ts";
 import { strings } from "./strings/index.ts";
 import { OFFLINE_WIDGET_PREFIX } from "./view/offline-widget.ts";
 import { appRoute, takeLaunch } from "./vm/launch.ts";
-import { appName, redeem, takePairing } from "./vm/pairing.ts";
+import { APP_ID_KEY, appName, redeem, takePairing } from "./vm/pairing.ts";
 import { TOKEN_KEY, takeToken } from "./vm/token.ts";
 
 /** The client name recorded as provenance. */
@@ -82,15 +83,22 @@ function Root(): ReactNode {
     const storage = pageStorage();
     const previous = storage?.getItem(TOKEN_KEY);
     const token = takeToken({ location: window.location, history: window.history, storage });
-    if (token !== previous) clearLaunchCache(storage);
+    if (token !== previous) {
+      clearLaunchCache(storage);
+      storage?.removeItem(APP_ID_KEY);
+    }
     return token;
   });
   // Bumped on every submitted token, so the same token can be tried again.
   const [attempt, setAttempt] = useState(0);
-  const submit = (value: string) => {
+  const submit = (value: string, id?: string) => {
     const storage = pageStorage();
-    if (storage?.getItem(TOKEN_KEY) !== value) clearLaunchCache(storage);
+    if (storage?.getItem(TOKEN_KEY) !== value) {
+      clearLaunchCache(storage);
+      storage?.removeItem(APP_ID_KEY);
+    }
     storage?.setItem(TOKEN_KEY, value);
+    if (id !== undefined) storage?.setItem(APP_ID_KEY, id);
     setToken(value);
     setAttempt((count) => count + 1);
   };
@@ -104,7 +112,7 @@ function Root(): ReactNode {
     void pairingAnswer().then((answer) => {
       if (!shown) return;
       if (answer.kind === "paired") {
-        submit(answer.key);
+        submit(answer.key, answer.id);
         setPairing(undefined);
       } else {
         setProblem(answer.message ?? strings.shell.pairing.failed);
@@ -134,7 +142,7 @@ function Root(): ReactNode {
       />
     );
   }
-  return <Connection key={attempt} token={token} onToken={submit} />;
+  return <Connection key={attempt} token={token} onToken={(value) => submit(value)} />;
 }
 
 /** One connection with `token` while mounted; the token screen again when the daemon refuses it. */
@@ -258,6 +266,8 @@ const place = browserPlace({
   server,
   location: window.location,
   keep: (host) => keepDrafts(host, tabStorage),
+  pairedAs: () => pageStorage()?.getItem(APP_ID_KEY) ?? undefined,
+  app: appAround(window),
   reach: (name) => {
     const token = pageStorage()?.getItem(TOKEN_KEY) ?? "";
     const client = connect({

@@ -5,7 +5,7 @@ public struct ServerAddress: Equatable, Sendable {
     public let origin: URL
 
     public enum Problem: Error, Equatable {
-        case empty, notAnAddress, notSecure, holdsCredentials
+        case empty, notAnAddress, notSecure, holdsCredentials, brokenLink
     }
 
     /// Accepts `omfp.example`, `https://omfp.example/any/page#anything`; only the origin is kept, so a pasted link

@@ -20,6 +20,7 @@ test("a refused link says why in the server's words, and a page that is no omfp 
   const key = "k".repeat(43);
   expect(await redeem("c", "Phone", answering(Response.json({ id: "abcdefgh", key, host: "dune" })))).toEqual({
     kind: "paired",
+    id: "abcdefgh",
     key,
   });
   expect(await redeem("c", "Phone", answering(Response.json({ message: "used" }, { status: 410 })))).toEqual({

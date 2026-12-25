@@ -6,6 +6,9 @@ import { decode } from "@omfp/core";
 import { PAIR_PATH, Paired } from "@omfp/protocol";
 import { fragmentParameters } from "./token.ts";
 
+/** Where this app keeps its id on the server, beside the key. */
+export const APP_ID_KEY = "omfp.app";
+
 /** The code of a pairing link, once: a reload must not spend it again. */
 export function takePairing(page: {
   readonly location: Pick<Location, "hash" | "pathname" | "search">;
@@ -30,7 +33,8 @@ export function appName(userAgent: string): string {
 }
 
 export type PairingResult =
-  | { readonly kind: "paired"; readonly key: string }
+  /** `id`: what the server calls this app, to take the key back by. */
+  | { readonly kind: "paired"; readonly id: string; readonly key: string }
   /** `message`: the server's own words, when it gave any. */
   | { readonly kind: "failed"; readonly message: string | undefined };
 
@@ -48,7 +52,10 @@ export async function redeem(
       body: JSON.stringify({ code, name }),
     });
     const body: unknown = await response.json();
-    if (response.ok) return { kind: "paired", key: Paired(body).key };
+    if (response.ok) {
+      const { id, key } = Paired(body);
+      return { kind: "paired", id, key };
+    }
     return { kind: "failed", message: decode.decodeOrUndefined(Refusal, body)?.message };
   } catch {
     // Offline, or a sign-in page in front of the server answered instead: the screen says what to do.

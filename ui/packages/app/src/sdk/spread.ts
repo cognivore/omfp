@@ -47,10 +47,10 @@ export function startThere(
 }
 
 /** `asked`, or a failure after `ms`: a server that went away answers when it is back, which may be never. */
-export async function within<T>(asked: Promise<T>, ms: number, why: string): Promise<T> {
+export async function within<T>(asked: Promise<T>, ms: number, why: string | Error): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(why)), ms);
+    timer = setTimeout(() => reject(why instanceof Error ? why : new Error(why)), ms);
   });
   try {
     return await Promise.race([asked, late]);

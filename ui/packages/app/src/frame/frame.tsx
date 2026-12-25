@@ -95,6 +95,7 @@ import { Notifier } from "./notifier.tsx";
 import { OpenedUrls } from "./opened-urls.tsx";
 import { usePaletteSwipe } from "./palette-swipe.ts";
 import { PaneCommands } from "./pane-commands.tsx";
+import { PhoneApp } from "./phone-app.tsx";
 import type { PushBrowser } from "./push.ts";
 import { PushCommand } from "./push-command.tsx";
 import { LEFT_OPEN, MOBILE_AREA } from "./responsive.ts";
@@ -508,7 +509,7 @@ export function Frame({
             <GuestMediaDialog />
             {!standalone && <HandoffWindow />}
             {place !== undefined && <Servers place={place} />}
-            {place !== undefined && <Spread place={place} />}
+            {place !== undefined && (place.app === undefined ? <Spread place={place} /> : <PhoneApp place={place} />)}
             <Help bindings={bindings} now={now} />
             <Messages />
             <Describe bindings={bindings} />
