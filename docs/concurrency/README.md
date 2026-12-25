@@ -35,6 +35,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A job that reuses a thread must leave a user's turn alone once the agent has begun preparing it. If the run is due, record a busy skip. If started by hand, return a conflict without recording a failed run. | DMN-324, DMN-992. `features/jobs/declared.ts` startPrompt, follow and isBusy, `kernel/threads.ts` callHost, `hosts/thread.ts` say and `pi/features/conventions.ts` before_agent_start |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
+| Stop returns every waiting Pi draft once. Another window cannot add to the cleared queue while Stop waits for the turn to settle. | DMN-1068, DMN-1251, DMN-1723, DMN-1808. `hosts/thread.ts` say and stop, `pi/features/session-ops.ts` takeQueue |
 
 These are safety checks. They assume an intact SQLite file, one kernel
 owner of each data directory, and normal protocol peers. They make no
@@ -386,6 +387,41 @@ edits, worker inputs and withdrawn images.
 
 ```text
 bun test --cwd ui packages/daemon/test/agent/native.test.ts
+```
+
+## Can a draft arrive while Pi is stopping?
+
+[abort.qnt](abort.qnt) starts with Pi preparing a turn and one
+follow-up waiting. Stop takes the queue before it waits for settlement.
+Another window can send before, during or after that wait. A second
+Stop can join it. Count the drafts accepted for the old turn and
+compare them with what the two callers get back.
+
+```text
+quint verify abort.qnt --backend tlc --step openQueue --invariants safe # trace
+quint verify abort.qnt --backend tlc --step twice --invariants safe # trace
+quint verify abort.qnt --backend tlc --step early --invariants safe # trace
+quint verify abort.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify abort.qnt --backend tlc --step guarded --invariants noCollision # trace
+quint verify abort.qnt --backend tlc --step guarded --invariants noPair # trace
+quint verify abort.qnt --backend tlc --step guarded --invariants noFresh # trace
+```
+
+TLC exhausted 22 states at depth 6. With the queue still open, Pi
+accepted two drafts but returned only one. The other controls return
+the same draft twice or answer the second Stop before settlement.
+The covers reach overlapping calls, withdrawal of both drafts, and
+a fresh send after Stop. The model assumes a live worker, no other
+queue edits and no delivery to the model while Pi prepares the turn.
+
+The replay pauses Pi in `before_agent_start`. Two windows stop it.
+While Pi waits, the second window tries ordinary steering, running-only
+steering and two ways to submit a follow-up. Before the fix a third
+Stop recovered two forgotten follow-ups. The test checks the original
+image, each refusal and the transcript after a new turn.
+
+```text
+bun test --cwd ui packages/daemon/test/threads/host.test.ts -t 'cannot strand'
 ```
 
 ## Can an inspection prevent a restart?

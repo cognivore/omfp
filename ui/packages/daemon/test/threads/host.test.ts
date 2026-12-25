@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INDEX_TOPIC, type ThreadSummary, threadTopic } from "@omfp/protocol";
 import type { Client } from "../../../client/src/index.ts";
+import { AgentMethods } from "../../src/features/agents/contract.ts";
 import { CRASH_RESUME_NOTICE, RESUME_NOTICE } from "../../src/features/threads/interrupted.ts";
 import type { DaemonOptions } from "../../src/index.ts";
 import { imageKey } from "../../src/kernel/thread-images.ts";
@@ -491,6 +492,70 @@ test("an abort gives the queued messages back with their images", async () => {
     steering: [{ text: "now" }],
     followUp: [{ text: "look", images: [PNG] }],
   });
+});
+
+// spec: DMN-1068, DMN-1251, DMN-1723, DMN-1808, PRT-622
+test("two windows stopping Pi cannot strand a new draft after clearing the queue", async () => {
+  const { test: daemon, kernel } = await started(REAL);
+  const owner = client(daemon, "owner");
+  const other = client(daemon, "other");
+  const [id] = await workspaceIds(owner);
+  if (!id) throw new Error("The Pi test needs a workspace for the paused turn.");
+  const { id: threadId } = await owner.call("threads.create", { workspace: { id } });
+  owner.subscribe(threadTopic(threadId));
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const call = kernel.methods.call.bind(kernel.methods);
+  kernel.methods.call = async (method, params, caller) => {
+    if (method === AgentMethods.context) {
+      kernel.methods.call = call;
+      preparing.resolve();
+      await release.promise;
+    }
+    return call(method, params, caller);
+  };
+  const sent = Promise.allSettled([owner.call("thread.prompt", { threadId, text: "opening" })]);
+  const draft = { text: "already waiting", images: [PNG] };
+  let replies = 0;
+  const stop = (user: Client) => user.call("thread.abort", { threadId }).finally(() => replies++);
+  try {
+    await within("Pi to enter before_agent_start", preparing.promise);
+    await other.call("thread.follow_up", { threadId, ...draft });
+    const queued = () => owner.model.thread(threadId)?.state.queue.follow_up;
+    await until(owner, "the waiting draft", () => queued()?.length === 1);
+    const first = Promise.allSettled([stop(owner)]);
+    await until(owner, "Stop to withdraw the draft", () => queued()?.length === 0);
+    const second = Promise.allSettled([stop(other)]);
+    const late = { threadId, text: "after withdrawal", images: [PNG] };
+    const sends = await Promise.allSettled([
+      other.call("thread.follow_up", late),
+      other.call("thread.steer", late),
+      other.call("thread.steer", { ...late, onlyWhileRunning: true }),
+      other.call("thread.prompt", { ...late, behavior: "followUp" }),
+    ]);
+    expect(replies).toBe(0);
+    release.resolve();
+    expect(await first).toEqual([{ status: "fulfilled", value: { steering: [], followUp: [draft] } }]);
+    expect(await second).toEqual([{ status: "fulfilled", value: { steering: [], followUp: [] } }]);
+    expect((await sent)[0]?.status).toBe("fulfilled");
+    expect(await stop(owner)).toEqual({ steering: [], followUp: [] });
+    for (const result of sends)
+      expect(result).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+    await other.call("thread.prompt", { threadId, text: "fresh" });
+    await until(owner, "only the fresh turn to finish", (m) => {
+      return (
+        m.thread(threadId)?.state.settled === true && transcript(owner, threadId).at(-1) === "assistant: you said fresh"
+      );
+    });
+    expect(transcript(owner, threadId).filter((line) => line.startsWith("user:"))).toEqual([
+      "user: opening",
+      "user: fresh",
+    ]);
+  } finally {
+    kernel.methods.call = call;
+    release.resolve();
+    await sent;
+  }
 });
 
 // spec: DMN-1070

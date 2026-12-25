@@ -8,12 +8,13 @@
  * The host answers the conversation (`agent/conversation.ts`) with pi: `say` answers once pi accepted the prompt (it
  * started a run, queued it, or handled it as a command), not when the run ends; a prompt pi refuses fails the call,
  * and a prompt that fails after it was accepted shows as a failed assistant reply. The agent's turns, model requests
- * and tool calls are spans (`telemetry/agent.ts`).
+ * and tool calls are spans (`telemetry/agent.ts`). DMN-1808: once Stop takes the queue, keep it closed until Pi
+ * settles. Concurrent callers wait for the same cancellation, but only the owner returns the drafts.
  */
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { ThreadEvent } from "@omfp/core";
-import { Conversation, type Said, type Taken } from "../agent/conversation.ts";
+import { Conversation, type Said, type Taken, type Withdrawn } from "../agent/conversation.ts";
 import { readyWithOperations } from "../agent/offer.ts";
 import { Voice } from "../agent/operations.ts";
 import { serve } from "../capability.ts";
@@ -77,12 +78,29 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
   for (const feature of THREAD_FEATURES) {
     if (feature !== models) await feature.attach?.(host);
   }
+  let stopping: Promise<Withdrawn> | undefined;
   serve(endpoint, Conversation, {
     say: async (said) => {
+      if (stopping)
+        throw new RpcFailure(
+          "conflict",
+          "This thread is stopping. Nothing was sent. Wait for it to stop and try again.",
+        );
       requireUsableModel(host);
       return say(session, said, send, telemetry);
     },
-    stop: () => stop(session),
+    stop: async () => {
+      if (stopping) {
+        await stopping;
+        return { soon: [], after: [] };
+      }
+      stopping = stop(session);
+      try {
+        return await stopping;
+      } finally {
+        stopping = undefined;
+      }
+    },
     answer: async (answered) => answer(host, answered),
   });
   // Accept every finalized call into this worker before waiting for pi to settle. The drain can then persist
