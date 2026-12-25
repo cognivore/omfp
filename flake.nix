@@ -181,6 +181,17 @@
             };
           };
 
+          # Keep the JVM and Rust toolchain for the offline TLC checks out of the regular shell (ENV-001).
+          devShells.models = pkgs.mkShell {
+            packages = [
+              pkgs.quint
+              pkgs.rust-script
+              pkgs.cargo
+              pkgs.rustc
+              pkgs.just
+            ];
+          };
+
           devShells.default = pkgs.mkShell {
             packages = [
               # TypeScript (D-10, D-25): Bun is runtime, package manager and test runner of the daemon, the UI and

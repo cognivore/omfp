@@ -10,7 +10,8 @@ happened.
 
 ## What to check
 
-These are the observations to compare against the daemon at `fb293633`.
+The original review started at `fb293633`. Compare the following
+observations against the daemon and the replays in the same checkout.
 Paths below are relative to `ui/packages/daemon/src`. A restart preserves
 committed rows and loses in-memory decisions. The network can delay, drop,
 repeat and reorder whole requests or replies. The peers keep their own
@@ -50,11 +51,21 @@ and count calls at the worker boundary to check what actually happened.
 
 ## Reproduce the checks
 
-Use the development shell at the repository root for the Bun commands.
-For the models, put Quint 0.32.0 with Apalache 0.56.1 and TLC 2.19,
-a Rust toolchain and rust-script on PATH. The runner needs only the
-Rust standard library. The second command selects one model. Omit
-the name as in the third command to check all of them.
+At the repository root, the first command checks all the models.
+The second runs only the supervisor restart checks. Both run the
+runner's tests first. The regular development shell runs the Bun
+replays, including the ones in `just test-ts`.
+
+```text
+nix develop .#models -c just check-models
+nix develop .#models -c just check-models restart
+```
+
+The separate shell uses the versions in `flake.lock`, including
+Quint 0.33.1 with Apalache 0.62.4 and TLC. It supplies Rust and
+rust-script for the standard-library runner. The runner also reads
+Quint 0.32.0 with Apalache 0.56.1 and TLC 2.19. With the tools on
+`PATH`, these commands work directly.
 
 ```text
 rust-script --test docs/concurrency/check.rs
@@ -62,8 +73,13 @@ rust-script docs/concurrency/check.rs peer
 rust-script docs/concurrency/check.rs
 ```
 
-The runner reads the Quint commands below. Each line ends with an
-expected result. For `complete`, TLC must finish with an empty queue.
+The runner reads the Quint commands below. Every `.qnt` file needs
+a guarded `safe` check, a negative control and a reachability witness.
+Progress checks need a negative control too. Missing models and
+duplicate log names stop the run before TLC starts.
+
+Each line ends with an expected result. For `complete`, TLC must
+report a finished graph with reachable transitions and an empty queue.
 For `trace`, TLC must actually violate the named property and print a
 sequence. A temporal check must also report the temporal search. Its
 counterexample must show how execution can repeat or stop changing.
@@ -71,8 +87,10 @@ Some traces show what breaks when a rule is removed. Others
 show that an outcome is reachable by checking a claim that it can
 never happen. Neither is by itself a finding about the daemon. A tool
 failure or an unrecognised result stops the run. The runner uses one
-TLC worker and a loopback port per check. It saves logs and traces in
-the printed directory under `target`.
+TLC worker and a loopback port per check. It copies the selected models,
+this runbook and the runner into the printed directory under `target`
+before checking the copies. Each log includes the TLC output. A
+successful run also writes `summary.txt`.
 
 To run a single Quint command directly, use this directory and copy the
 part before `#`. The Bun tests always run from the repository root.
