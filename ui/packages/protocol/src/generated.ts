@@ -14,6 +14,7 @@ import type {
   TerminalInfo,
   TerminalStatus,
 } from "./jobs.ts";
+import type { AddMachine, MachineList, MachineRef } from "./machines.ts";
 import type * as Changes from "./overlay.ts";
 import type {SwarmTarget} from "./publication.ts";
 import type { SwarmControl, SwarmPlan, SwarmSummary, SwarmView } from "./swarm.ts";
@@ -2632,6 +2633,9 @@ export interface Methods {
   "releases.apply": { params: { id: string }; result: ReleasesState };
   "releases.undo": { params: Empty; result: ReleasesState };
   "releases.restart": { params: Empty; result: Empty };
+  "machines.list": { params: Empty; result: MachineList };
+  "machines.add": { params: ReturnType<typeof AddMachine>; result: Empty };
+  "machines.remove": { params: ReturnType<typeof MachineRef>; result: Empty };
   "system.hello": { params: HelloParams; result: HelloResult };
   "subscribe": { params: SubscribeParams; result: SubscribeResult };
   "unsubscribe": { params: TopicParams; result: Empty };

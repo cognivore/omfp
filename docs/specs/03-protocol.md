@@ -115,6 +115,7 @@ session events as the reducer of `@omfp/core` consumes them (D-26). Methods a wo
 | PRT-671 | `releases.list` MUST answer the releases of this installation, newest first, with `current`, `previous`, `waiting` and `problem`. `releases.apply { id }` and `releases.undo` answer the same after the change. A daemon without its launcher MUST answer `unsupported`, an unknown release `not_found`, an undo or restart with nothing to do `conflict`. |
 | PRT-680 | `Settings` MAY carry `modi`, the ways of working the user's init file declares (D-42): `{ id, title, description?, views: { id, title, layout }[], keymap }`. |
 | PRT-681 | A window's report, `windows.list` and `windows.state` MUST name the modus the window is in as `modus`, `null` for none. `windows.run { command: "modus.<id>" }` changes it. |
+| PRT-690 | `machines.list` MUST answer the saved machines (D-43) with `name`, `origin`, `state` (`ready`, `unreachable`, `refused`, `incompatible`) and their `accounts`, never a token. `machines.add { name, link }` MUST answer `conflict` when the other machine does not accept the link and `bad_request` for a link it cannot use, and save nothing then. `machines.remove { name }` MUST answer `not_found` for an unknown name. Only windows MAY call them. |
 
 ## Topics, snapshots and catch-up
 

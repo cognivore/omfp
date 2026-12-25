@@ -22,6 +22,7 @@ import { announcement, banner } from "../vm/connection.ts";
 import { loginProblem } from "../vm/login.ts";
 import type { Door } from "./door.ts";
 import { IndexLoginUrlToast, LOGIN_RUN, LoginProgressToast } from "./login.tsx";
+import { move, type Place } from "./machines.tsx";
 import { OPENED_URLS, OpenedUrlToast } from "./opened-urls.tsx";
 
 /** Whether a server before the daemon wants a sign-in, asked at each failed attempt to reconnect (UI-1851). */
@@ -54,7 +55,14 @@ function useSignInNeeded(connection: ConnectionStatus, door: Door | undefined): 
 }
 
 /** Non-blocking: the window stays usable (and keeps its drafts) while the client reconnects. */
-export function ConnectionBanner({ door }: { readonly door?: Door | undefined }): ReactNode {
+export function ConnectionBanner({
+  door,
+  place,
+}: {
+  readonly door?: Door | undefined;
+  readonly place?: Place | undefined;
+}): ReactNode {
+  const host = useHost();
   const connection = useConnection();
   const signInNeeded = useSignInNeeded(connection, door);
   const shown = banner(connection);
@@ -67,6 +75,23 @@ export function ConnectionBanner({ door }: { readonly door?: Door | undefined })
         {strings.shell.connection.signInExpired}{" "}
         <Button size="sm" variant="primary" onPress={door.signIn} data-testid="connection-sign-in">
           {strings.shell.connection.signIn}
+        </Button>
+      </div>
+    );
+  }
+  // On another machine the daemon that serves this page may be fine, so say which one is away and offer the way back
+  // (UI-1893).
+  if (place?.machine !== undefined && (connection.kind === "connecting" || connection.kind === "reconnecting")) {
+    const words = strings.shell.machines;
+    return (
+      <div className="omfp-banner omfp-machines__away" data-testid="connection-banner" data-tone={shown.tone}>
+        <span>
+          {connection.kind === "connecting"
+            ? words.connecting(place.machine)
+            : words.away(place.machine, connection.error)}
+        </span>
+        <Button size="sm" onPress={() => move(host, place, undefined)} data-testid="connection-home">
+          {words.goBack}
         </Button>
       </div>
     );

@@ -20,6 +20,9 @@ import { adapters } from "../adapters.ts";
 import type { ModelChoice } from "../contracts.ts";
 import { FEATURES } from "../features/index.ts";
 import type { Clock } from "../features/jobs/clock.ts";
+import { machinesFeature } from "../features/machines.ts";
+import { MachineBook } from "../machines/book.ts";
+import { MachineRelay } from "../machines/relay.ts";
 import type { Launched } from "../releases/child.ts";
 import type { TelemetryVersions } from "../telemetry/sdk.ts";
 import { daemonVersions, hasPi } from "../versions.ts";
@@ -165,8 +168,9 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       log: options.log ?? (() => {}),
     });
-    kernel.install([...FEATURES, ...(options.features ?? [])]);
-    return serve(options, kernel, claim, token, versions);
+    const machines = new MachineRelay(new MachineBook(options.dataDir));
+    kernel.install([...FEATURES, machinesFeature(machines), ...(options.features ?? [])]);
+    return serve(options, kernel, machines, claim, token, versions);
   } catch (error) {
     try {
       await kernel?.stop();
@@ -181,6 +185,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 function serve(
   options: DaemonOptions,
   kernel: Kernel,
+  machines: MachineRelay,
   claim: DataDirClaim,
   token: string,
   { daemonVersion, piVersion }: TelemetryVersions,
@@ -197,6 +202,13 @@ function serve(
       unauthenticated--;
     },
   });
+  /** What the relay to other machines shares with a window's own connection. */
+  const window = {
+    tokenMatches,
+    settled: () => {
+      unauthenticated--;
+    },
+  };
   const allowedOrigins = options.allowedOrigins ?? [];
   const context: ConnectionContext = {
     methods: kernel.methods,
@@ -249,7 +261,8 @@ function serve(
         if (cdp.cdp === "shell") unauthenticated++;
         return undefined;
       }
-      if (pathname !== "/api/ws") {
+      const machine = machines.accept(pathname);
+      if (pathname !== "/api/ws" && machine === undefined) {
         const routed = kernel.http.serve(request);
         if (routed === undefined) return serveHttp(request, kernel.web);
         return routed.catch((error: unknown) => {
@@ -264,7 +277,7 @@ function serve(
       if (unauthenticated >= maxUnauthenticated) {
         return new Response("too many connections waiting for system.hello", { status: 503 });
       }
-      if (!server.upgrade(request, { data: { connection: undefined } })) {
+      if (!server.upgrade(request, { data: { connection: undefined, ...(machine && { machine }) } })) {
         return new Response("expected a WebSocket upgrade", { status: 400 });
       }
       unauthenticated++;
@@ -283,17 +296,26 @@ function serve(
           relay.open(socket);
           return;
         }
+        if (socket.data.machine !== undefined) {
+          machines.open(socket);
+          return;
+        }
         const connection = new Connection(socket, context);
         socket.data.connection = connection;
         open.add(connection);
       },
       message(socket, message) {
         if (socket.data.cdp !== undefined) relay.message(socket, message);
+        else if (socket.data.machine !== undefined) machines.message(socket, message, window);
         else socket.data.connection?.receive(message);
       },
       close(socket) {
         if (socket.data.cdp !== undefined) {
           relay.close(socket);
+          return;
+        }
+        if (socket.data.machine !== undefined) {
+          machines.closed(socket, window.settled);
           return;
         }
         const connection = socket.data.connection;
@@ -320,6 +342,7 @@ function serve(
       stopping ??= (async () => {
         for (const connection of open) connection.close(CLOSE_GOING_AWAY, "daemon shutting down");
         open.clear();
+        machines.drop(undefined, CLOSE_GOING_AWAY, "daemon shutting down");
         try {
           await server.stop(true);
         } finally {

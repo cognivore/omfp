@@ -16,6 +16,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Work on your other computers from any window, phones included. Run `omfp link` on the other computer, open **Machines**
+  in the left column and paste the link once. Its projects, files, terminals and accounts then open as if you sat there,
+  with full access where its accounts have it. Holding the link is the proof that the computer is yours, so add only
+  computers you trust. Your omfp must reach the other one over HTTPS or through a tunnel.
 - Ways of working, such as DevOps and FinOps: `ctx.modi.define` in your `init.ts` gives each its own views and keys over
   the same threads and data. Switch in the command palette, on each device on its own, or open one with
   `omfp desktop --modus <id>`. Agents, scripts and jobs switch a window with `windows.run`.

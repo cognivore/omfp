@@ -8,6 +8,7 @@
  *   `--connect` (M7), optionally on a persistent standalone view (UI-1701);
  * - `omfp theme set <file>` sets the UI theme of a running daemon (UI-091);
  * - `omfp call <method> [<params>]` calls one protocol method and prints its result (`call.ts`, DMN-1300).
+ * - `omfp link` prints this machine's sign-in link, to open it from another omfp (DMN-1875);
  * - `omfp evolve [<checkout>]` turns edited sources into the running version, `--undo` goes back (`evolve.ts`, D-41).
  *
  * The desktop shell is an Electron app (`ui/packages/desktop`, `src/shell/main.ts`): `OMFP_ELECTRON`, else
@@ -30,6 +31,7 @@ const USAGE = `usage: omfp daemon [--tray] [<daemon args>]
                     [--prompt <text>]] [--view <id>] [--modus <id>] [-- <daemon args>]
        omfp desktop [--connect <url>] [--token <token>] [--data-dir <dir>]
                     --standalone --workspace <ws> --view <id> [-- <daemon args>]
+       omfp link [--daemon <url>] [--token <token>] [--data-dir <dir>]
        omfp theme set <file> [--daemon <url>] [--token <token>] [--data-dir <dir>]
        ${CALL_USAGE.replace("usage: ", "")}
        ${EVOLVE_USAGE}
@@ -105,6 +107,22 @@ async function themeSet(args: string[]): Promise<number> {
   return 0;
 }
 
+/** The link that opens the daemon as its owner. Asked for by name, so it prints the token wherever stdout goes. */
+async function link(args: string[]): Promise<number> {
+  const [daemon, afterDaemon] = take(args, "daemon");
+  const [token, afterToken] = take(afterDaemon, "token");
+  const [dataDir, rest] = take(afterToken, "data-dir");
+  if (rest.length > 0) throw new Error(USAGE);
+  const target = await resolveTarget({
+    ...(daemon === undefined ? {} : { daemon }),
+    ...(token === undefined ? {} : { token }),
+    ...(dataDir === undefined ? {} : { dataDir }),
+  });
+  const { origin } = new URL(target.url.replace(/^ws/, "http"));
+  console.log(`${origin}/#token=${encodeURIComponent(target.token)}`);
+  return 0;
+}
+
 async function evolveCommand(args: string[]): Promise<number> {
   const [title, afterTitle] = take(args, "title");
   const [daemon, afterDaemon] = take(afterTitle, "daemon");
@@ -136,6 +154,8 @@ export async function main(argv: string[]): Promise<number> {
       if (sub !== "set") throw new Error(USAGE);
       return themeSet(rest);
     }
+    case "link":
+      return link(args);
     case "call":
       return call(args);
     case "evolve":

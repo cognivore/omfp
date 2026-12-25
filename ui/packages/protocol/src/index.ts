@@ -14,6 +14,7 @@ export * from "./generated.ts";
 export * from "./handoffs.ts";
 export * from "./harness.ts";
 export * from "./jobs.ts";
+export * from "./machines.ts";
 export * from "./methods.ts";
 export * from "./overlay.ts";
 export * from "./palette.ts";

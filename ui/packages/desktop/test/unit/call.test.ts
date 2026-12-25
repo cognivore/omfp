@@ -375,3 +375,12 @@ test("omfp call gives up with 4 after --timeout, and --help prints its usage", a
   expect(help.stdout).toContain("Exit status");
   expect((await omfp(["--help"])).stdout).toContain("omfp call <method>");
 });
+
+// spec: DMN-1875
+test("omfp link prints the link that opens this daemon as its owner", async () => {
+  const { url, token } = daemon.daemon;
+  const result = await omfp(["link", "--daemon", url, "--token", token]);
+  expect(result).toMatchObject({ status: 0, stderr: "" });
+  expect(result.stdout).toBe(`${new URL(url.replace(/^ws/, "http")).origin}/#token=${token}\n`);
+  expect((await omfp(["link", "extra"])).status).toBe(2);
+});

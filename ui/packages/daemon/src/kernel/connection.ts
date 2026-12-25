@@ -27,6 +27,7 @@
 
 import { type ErrorBody, type HelloResult, PROTOCOL_VERSION, type Response, type ResyncRequired } from "@omfp/protocol";
 import type { ServerWebSocket } from "bun";
+import type { MachineSocketData } from "../machines/relay.ts";
 import { RpcFailure } from "../rpc.ts";
 import type { CdpSocketData } from "./cdp-relay.ts";
 import type { CallContext, MethodRegistry, TopicRegistry } from "./context.ts";
@@ -73,6 +74,8 @@ export interface SocketData {
   connection: Connection | undefined;
   /** A socket of the desktop's DevTools relay (`/api/cdp`) instead of the protocol. */
   cdp?: CdpSocketData;
+  /** A window opened on another machine (`/api/machine/<name>`), whose frames pass through. */
+  machine?: MachineSocketData;
 }
 
 /** A decoded request. */

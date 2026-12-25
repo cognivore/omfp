@@ -1,0 +1,43 @@
+/* The list of machines (UI-1891): one block per machine, its actions at the end of its line. */
+.omfp-machines__machine {
+  margin-block-end: var(--omfp-s4);
+}
+
+.omfp-machines__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--omfp-s2);
+}
+
+.omfp-machines__row > strong {
+  flex: 1 1 8rem;
+  overflow-wrap: anywhere;
+}
+
+.omfp-machines__accounts {
+  margin: var(--omfp-s1) 0 0;
+  padding-inline-start: var(--omfp-s5);
+}
+
+.omfp-machines__add {
+  display: grid;
+  gap: var(--omfp-s3);
+}
+
+/* The reason changes with each attempt and wraps to another number of lines: the way back stays under the finger. */
+.omfp-machines__away {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--omfp-s2);
+}
+
+.omfp-machines__away > span {
+  flex: 1 1 0;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.omfp-machines__away > button {
+  flex: none;
+}

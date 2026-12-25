@@ -17,6 +17,10 @@ export const CONNECTION_ONLY: readonly string[] = [
   "widgets.report",
   "windows.answer",
   "user.call",
+  // Another machine is opened as its owner: only the owner of this one says which (D-43).
+  "machines.list",
+  "machines.add",
+  "machines.remove",
   // Which omfp runs is the user's to say (D-41); an agent stages a release with the `omfp evolve` command.
   "releases.apply",
   "releases.undo",

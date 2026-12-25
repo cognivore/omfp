@@ -34,6 +34,7 @@ import {
   chooseView,
   EDITOR_MODE,
   FRAME_LAYOUT,
+  onMachine,
   type ReportTimers,
   SELECTED_THREAD,
   useActiveView,
@@ -86,6 +87,7 @@ import { Help } from "./help.tsx";
 import { InitErrors, InitLoader, useInit } from "./init.tsx";
 import { useAddWidget, widgetReferences } from "./layout.tsx";
 import { Login } from "./login.tsx";
+import { Machines, type Place } from "./machines.tsx";
 import { Messages } from "./messages.tsx";
 import { useMode, WindowModeLine } from "./mode-line.tsx";
 import { ModusCommands } from "./modus.tsx";
@@ -147,6 +149,8 @@ export interface FrameProps {
   readonly door?: Door;
   /** The way to another build of the page (UI-1870); absent where the page cannot tell which one it is. */
   readonly updates?: Updates;
+  /** The machine the window is on and the way to the others (UI-1890); none by default (main.tsx passes it). */
+  readonly place?: Place;
   readonly hasFocus?: () => boolean;
   readonly focusWindow?: () => void;
   /** Timers of the out-of-sight widget checks agents ask for (UI-1210); the global timers by default. */
@@ -166,6 +170,7 @@ export function Frame({
   push,
   door,
   updates,
+  place,
   hasFocus = documentHasFocus,
   focusWindow = focusThisWindow,
   checkTimers,
@@ -340,16 +345,18 @@ export function Frame({
             data-views={state ? "daemon" : cached ? "cache" : "fallback"}
             data-launching={(launching && !launched) || undefined}
           >
-            <ConnectionBanner door={door} />
+            <ConnectionBanner door={door} place={place} />
             {updates !== undefined && <UpdateNotice updates={updates} />}
             {standalone && (
               <nav className="omfp-banner" aria-label={strings.shell.standalone.navigation}>
-                <a href="/">{strings.shell.standalone.back}</a>
+                <a href={onMachine("/", place?.machine)}>{strings.shell.standalone.back}</a>
                 {workspaceId !== undefined && (
                   <>
                     {" "}
                     ·{" "}
-                    <a href={`/#workspace=${encodeURIComponent(workspaceId)}`}>{strings.shell.standalone.newThread}</a>
+                    <a href={onMachine(`/#workspace=${encodeURIComponent(workspaceId)}`, place?.machine)}>
+                      {strings.shell.standalone.newThread}
+                    </a>
                   </>
                 )}
               </nav>
@@ -499,6 +506,7 @@ export function Frame({
             <CloseThreadDialog />
             <GuestMediaDialog />
             {!standalone && <HandoffWindow />}
+            {place !== undefined && <Machines place={place} />}
             <Help bindings={bindings} now={now} />
             <Messages />
             <Describe bindings={bindings} />

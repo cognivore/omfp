@@ -495,6 +495,21 @@ A modus (D-42) is a way of working: views and keys a window puts over whatever w
 | DMN-1860 | `ctx.modi.define(id, { title, description?, views?, keys? })` in the user's init file MUST declare a modus for every window: its views in the order written, its keys in `normal` mode unless they name another. A reload of the init file MUST replace it. |
 | DMN-1861 | A modus with an invalid id, field, layout or key MUST fail the file declaring it with what is wrong, and so MUST one a workspace's init file declares. |
 
+## Other machines
+
+A daemon opens another one in its own windows as that machine's owner (D-43). Whoever deploys omfp provides the way to
+it: HTTPS, or a tunnel that ends on loopback. The tunnel's local port equals the other daemon's, or that daemon allows
+the origin (`--allowed-origin`), since it checks `Host` (DMN-935).
+
+| ID | Requirement |
+| --- | --- |
+| DMN-1870 | The daemon MUST save a machine only after that machine accepted the token of its sign-in link, in `<data>/machines.json`, which only the daemon's user can read. It MUST NOT use a file others can read or write. A link MUST name HTTPS or loopback. Agents and workspace code MUST NOT list, add or remove machines, and no answer or error MAY carry a token. |
+| DMN-1871 | A window that says `system.hello` with this daemon's token on `/api/machine/<name>` MUST become a window of that machine: every later frame passes unchanged both ways, except that `machines.*` stays with this daemon. |
+| DMN-1872 | The daemon MUST connect to the other machine only after the window's token checked out. The origin check, the hello deadline and the limit on connections not yet authenticated MUST hold as on `/api/ws` (PRT-001). |
+| DMN-1873 | When the other machine is away, refuses the saved token, speaks another protocol version or was removed, the daemon MUST close the window's connection with code 4460 and the reason, never with 4401 or 4426, which would end the window's own sign-in. Removing a machine or replacing its link MUST close the windows open on it. |
+| DMN-1874 | A widget, file or image path with a key that is not this daemon's MUST be asked of the machines a window opened since the daemon started, and of no other, without any credential. |
+| DMN-1875 | `omfp link` MUST print the sign-in link of the daemon on this machine. |
+
 ## Telemetry
 
 OpenTelemetry through `@opentelemetry/api`, a no-op until the user's init file turns it on; Bun has no

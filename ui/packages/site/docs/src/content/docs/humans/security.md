@@ -38,6 +38,22 @@ Leave the daemon on `127.0.0.1` and bring the other device to it through somethi
 Avoid `--listen 0.0.0.0:…` (or any public address) on a network you do not control, and never forward the daemon's
 port on your router: the token alone would then stand between the internet and a shell on your machine.
 
+## Working on another computer from your omfp
+
+A window can also work on another computer that runs omfp, through the daemon you already use:
+
+1. On the other computer, run `omfp link`. It prints that daemon's address and token. Only its user can read them, so
+   having the link shows that you control that computer.
+2. Give your daemon a way to it: HTTPS, or a tunnel that ends on its own loopback, such as
+   `ssh -N -L 7421:127.0.0.1:7421 you@other` with the other daemon on port 7421. Use the same port at both ends, or
+   start the other daemon with `--allowed-origin` for the tunnel's address.
+3. Open **Machines** in the left column, give the computer a name and paste the link, with the address as your daemon
+   reaches it.
+
+Your daemon keeps the link in `<data>/machines.json`, readable by you alone. From then on whoever can open your omfp
+can open that computer too, and widgets from its projects run in your window. Add only computers you trust. **Remove**
+forgets the link and closes its windows. To revoke it on the other side, change that daemon's token as above.
+
 ## Agents and untrusted content
 
 Agents read web pages, issues and files written by others, and that text can try to instruct them. Threads run

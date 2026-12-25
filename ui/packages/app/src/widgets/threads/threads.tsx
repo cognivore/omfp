@@ -42,6 +42,8 @@ import {
   DRAFT_THREAD,
   FOCUS_COMPOSER,
   HANDOFF,
+  MACHINES,
+  machineOf,
   SELECTED_THREAD,
   useCall,
   useCommand,
@@ -180,7 +182,7 @@ export function ThreadsWidget({ reveal }: WidgetProps & { readonly reveal?: () =
       data-omfp-scope="threads"
       data-reordering={drag?.source.kind}
     >
-      <Brand host={location.hostname} />
+      <MachineBrand />
       <ThreadFilterField />
       <InboxButton />
       {spawnedRoot !== undefined && (
@@ -205,6 +207,26 @@ export function ThreadsWidget({ reveal }: WidgetProps & { readonly reveal?: () =
         <AddWorkspace open={addingWorkspace} onOpenChange={setAddingWorkspace} inputRef={newWorkspace} />
       </div>
     </nav>
+  );
+}
+
+/** The brand with the machine this window is on, and the way to the others (UI-1890). */
+function MachineBrand() {
+  const [, open] = useWindowState(MACHINES);
+  const machine = machineOf(location.search);
+  const supported = useSupports("machines.list");
+  return (
+    <Brand
+      host={machine ?? location.hostname}
+      data-testid="brand"
+      actions={
+        supported && (
+          <Button variant="quiet" size="sm" onPress={() => open(true)} data-testid="machines-open">
+            {strings.shell.machines.button}
+          </Button>
+        )
+      }
+    />
   );
 }
 

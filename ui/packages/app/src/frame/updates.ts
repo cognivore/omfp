@@ -55,6 +55,13 @@ export function restoreDrafts(host: OmfpHost, storage: Pick<Storage, "getItem" |
   if (isObject(value.thread)) host.window.set(DRAFT_THREAD, value.thread as unknown as typeof DRAFT_THREAD.initial);
 }
 
+/** Keeps what was typed here for the next load of this page in this tab; throws when it does not fit. */
+export function keepDrafts(host: OmfpHost, storage: Pick<Storage, "setItem">): void {
+  const kept = drafts(host);
+  if (kept.length === 0) return;
+  storage.setItem(STASH, JSON.stringify({ drafts: kept, thread: host.window.get(DRAFT_THREAD) }));
+}
+
 /** The updates of a browser's page. `takeOver` lets the new service worker take the page first. */
 export function browserUpdates(page: {
   readonly document: Pick<Document, "querySelector" | "visibilityState" | "addEventListener" | "removeEventListener">;
@@ -81,10 +88,7 @@ export function browserUpdates(page: {
     },
     reload: async (host) => {
       await page.takeOver();
-      const kept = drafts(host);
-      if (kept.length > 0) {
-        page.storage.setItem(STASH, JSON.stringify({ drafts: kept, thread: host.window.get(DRAFT_THREAD) }));
-      }
+      keepDrafts(host, page.storage);
       const url = new URL(page.location.href);
       url.searchParams.delete(PREVIOUS_PAGE);
       url.searchParams.set(UPDATED, "1");

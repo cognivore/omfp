@@ -9,8 +9,6 @@
  * hooks and components agents use: keep them complete there.
  */
 
-// View models, strings and helpers the built-in widgets use (AGT-016, AGT-021): a copied built-in imports them from
-// `omfp/sdk` like any agent widget.
 export { elementScroll, useVirtualizer, type VirtualItem } from "@tanstack/react-virtual";
 export { keyLabel } from "../keymap/keymap.ts";
 export type { Noun } from "../strings/chat.ts";
@@ -513,6 +511,9 @@ export {
   SUCCESSES,
   type Success,
 } from "./keys.ts";
+// View models, strings and helpers the built-in widgets use (AGT-016, AGT-021): a copied built-in imports them from
+// `omfp/sdk` like any agent widget.
+export { MACHINES, machineOf, machineStorage, onMachine } from "./machine.ts";
 export { type Mcp, type McpOptions, mcpText, useMcp, useMcpTool } from "./mcp.ts";
 export { callUser, callWorkspace, onThreadSignal, useDeclaresMethod, useMethod } from "./methods.ts";
 export type { Importer, LoadedWidget, WidgetLoadError } from "./modules.ts";
