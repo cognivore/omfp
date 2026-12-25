@@ -8,7 +8,7 @@
  * button, `Ctrl-C` in normal mode, UI-368), and drafts per thread. With no thread selected, the composer of the draft
  * thread (UI-023): its first message creates the thread. Send readiness and receipts stay visible while the daemon
  * answers and attachments load. The first receipt can carry typing focus into the new chat. Failures restore in
- * submission order, keeping a reminder on an uncertain draft (UI-1967, UI-1968, UI-1970, UI-1973..1775).
+ * submission order, keeping a reminder on an uncertain draft (UI-1967, UI-1968, UI-1970, UI-1973..1975).
  */
 
 import type { AvailableSlashCommand } from "@omfp/core";
@@ -115,6 +115,7 @@ import { useCompletions } from "./completion.tsx";
 import { usePromptHistory } from "./history.ts";
 import { useLineKeys } from "./line-keys.ts";
 import { PasteChips, usePastes } from "./pastes.tsx";
+import { trackPending } from "./pending.tsx";
 import { testId, type WidgetProps } from "./props.ts";
 import { QueueChips } from "./queue.tsx";
 import { RunButton } from "./run.tsx";
@@ -1126,9 +1127,14 @@ export const Composer = memo(function Composer({
     } else {
       delivery.begin();
     }
-    const ended = (result: "accepted" | "refused" | "unknown") => {
-      settle(result);
-      if (ran === undefined) delivery.finish(result === "accepted");
+    const landed =
+      ran === undefined
+        ? trackPending(host, threadId, { text: message, images, queued: queued !== undefined })
+        : undefined;
+    const ended = (result: "accepted" | "handled" | "refused" | "unknown") => {
+      settle(result === "handled" ? "accepted" : result);
+      landed?.(result);
+      if (ran === undefined) delivery.finish(result === "accepted" || result === "handled");
       else setShell((current) => (current === ran ? undefined : current));
     };
     call("thread.prompt", {
@@ -1137,8 +1143,8 @@ export const Composer = memo(function Composer({
       ...(images.length === 0 ? {} : { images: [...images] }),
       ...(queued === undefined ? {} : { behavior: queued }),
     }).then(
-      () => {
-        ended("accepted");
+      ({ agentInvoked }) => {
+        ended(agentInvoked ? "accepted" : "handled");
         if (queued !== undefined) {
           announce(strings.chat.announce.queued);
         }
