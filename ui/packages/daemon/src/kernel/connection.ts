@@ -47,13 +47,16 @@ export const HELLO_TIMEOUT_MS = 10_000;
 /** Protocol versions `system.hello` accepts (PRT-004). */
 export const SUPPORTED_PROTOCOLS = [PROTOCOL_VERSION];
 
+/** Who a connection belongs to. An app's ends when its key is taken back (DMN-2002). */
+export type Admission = { readonly kind: "owner" } | { readonly kind: "app"; readonly id: string };
+
 /** What every connection of one daemon shares. */
 export interface ConnectionContext {
   methods: MethodRegistry;
   topics: TopicRegistry;
   windows: Windows;
-  /** Compares a token with the daemon's in constant time. */
-  tokenMatches(token: string): boolean;
+  /** Whom a hello's token lets in: the owner, or a paired app (DMN-2001); `undefined` refuses it. */
+  admit(token: string): Admission | undefined;
   /** `HelloResult` without `protocol`, `connection` and `methods` (the registry's, when the hello comes). */
   hello: Omit<HelloResult, "protocol" | "connection" | "methods">;
   /** Number of the next connection. */
@@ -93,6 +96,7 @@ export class Connection implements WindowLink {
   readonly number: number;
   /** The `system.hello` client name, once authenticated. */
   #client: string | undefined;
+  #admission: Admission | undefined;
   #imageUrls = false;
   #agentErrors = false;
   #helloTimer: ReturnType<typeof setTimeout> | undefined;
@@ -197,6 +201,11 @@ export class Connection implements WindowLink {
     return !this.#closed && this.#subscriptions.has(topic);
   }
 
+  /** Whether app `id` opened this connection. */
+  belongsTo(id: string): boolean {
+    return this.#admission?.kind === "app" && this.#admission.id === id;
+  }
+
   /** Closes the socket with `code`, as the daemon shutting down or refusing the client does. */
   close(code: number, reason: string): void {
     this.#close(code, reason);
@@ -222,7 +231,8 @@ export class Connection implements WindowLink {
       return;
     }
     const { id } = request;
-    if (!this.context.tokenMatches(token)) {
+    this.#admission = this.context.admit(token);
+    if (this.#admission === undefined) {
       this.#respond(id, { error: { code: "unauthorized", message: "invalid token" } });
       this.#close(CLOSE_UNAUTHORIZED, "invalid token");
       return;

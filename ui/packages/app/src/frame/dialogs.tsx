@@ -252,7 +252,16 @@ function DeleteWorkspaceForm({
 }
 
 /** Asks for the token printed by `omfp daemon` when none is known or the daemon refused it (UI-002). */
-export function TokenScreen({ rejected, onSubmit }: { rejected: boolean; onSubmit: (token: string) => void }) {
+export function TokenScreen({
+  rejected,
+  problem,
+  onSubmit,
+}: {
+  rejected: boolean;
+  /** Why the pairing link this page was opened with did not work. */
+  problem?: string | undefined;
+  onSubmit: (token: string) => void;
+}) {
   const [token, setToken] = useState("");
   const text = strings.shell.token;
   const submit = (event: FormEvent) => {
@@ -277,6 +286,11 @@ export function TokenScreen({ rejected, onSubmit }: { rejected: boolean; onSubmi
           autoFocus
           inputProps={{ "data-testid": "token-input" }}
         />
+        {problem !== undefined && !rejected && (
+          <p className="omfp-form-error" role="alert" data-testid="pairing-failed">
+            {problem}
+          </p>
+        )}
         {rejected && (
           <p className="omfp-form-error" role="alert" data-testid="token-rejected">
             {text.rejected}

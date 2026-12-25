@@ -495,6 +495,19 @@ A modus (D-42) is a way of working: views and keys a window puts over whatever w
 | DMN-1860 | `ctx.modi.define(id, { title, description?, views?, keys? })` in the user's init file MUST declare a modus for every window: its views in the order written, its keys in `normal` mode unless they name another. A reload of the init file MUST replace it. |
 | DMN-1861 | A modus with an invalid id, field, layout or key MUST fail the file declaring it with what is wrong, and so MUST one a workspace's init file declares. |
 
+## Paired apps
+
+An app opens a daemon with a key of its own (D-45), made from an invitation. Such a key gives the owner's full control,
+as the daemon's token does. Invitations live in memory, so a restart withdraws them.
+
+| ID | Requirement |
+| --- | --- |
+| DMN-2000 | An invitation MUST give one key, once, within ten minutes. A refused request MUST NOT spend it. A page of another origin MUST NOT exchange it, and at most 16 MAY wait at a time. |
+| DMN-2001 | A paired app's key MUST open the daemon as its token does. An invitation's code MUST NOT. |
+| DMN-2002 | Removing an app MUST refuse its key and close its open connections at once, and leave every other app alone. |
+| DMN-2003 | Keys MUST outlive a restart. The data directory MUST hold only their hashes, in a file only the daemon's user can read. When that file cannot be trusted or read, the daemon MUST NOT start and MUST say how to repair it. |
+| DMN-2004 | `omfp pair` MUST print a pairing link on stdout and nothing else there, and say on stderr where it can be opened. |
+
 ## Telemetry
 
 OpenTelemetry through `@opentelemetry/api`, a no-op until the user's init file turns it on; Bun has no

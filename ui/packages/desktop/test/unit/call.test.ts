@@ -375,3 +375,15 @@ test("omfp call gives up with 4 after --timeout, and --help prints its usage", a
   expect(help.stdout).toContain("Exit status");
   expect((await omfp(["--help"])).stdout).toContain("omfp call <method>");
 });
+
+// spec: DMN-2004
+test("omfp pair prints a link that works once, and nothing else on stdout", async () => {
+  const { url, token } = daemon.daemon;
+  const result = await omfp(["pair", "--daemon", url, "--token", token]);
+  expect(result.status).toBe(0);
+  const link = new URL(result.stdout.trim());
+  expect(link.origin).toBe(new URL(url.replace(/^ws/, "http")).origin);
+  expect(link.hash).toMatch(/^#pair=[A-Za-z0-9_-]{43}$/);
+  expect(result.stdout + result.stderr).not.toContain(token);
+  expect((await omfp(["pair", "extra"])).status).toBe(2);
+});

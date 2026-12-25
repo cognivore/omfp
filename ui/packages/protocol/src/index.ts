@@ -9,6 +9,7 @@
  * - `views.ts`: the reducer of a `views/<id>` topic.
  */
 
+export * from "./access.ts";
 export * from "./envelope.ts";
 export * from "./generated.ts";
 export * from "./handoffs.ts";

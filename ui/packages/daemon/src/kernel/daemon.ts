@@ -16,15 +16,23 @@
  */
 
 import { timingSafeEqual } from "node:crypto";
+import { AppKeys } from "../access/keys.ts";
 import { adapters } from "../adapters.ts";
 import type { ModelChoice } from "../contracts.ts";
+import { accessFeature } from "../features/access.ts";
 import { FEATURES } from "../features/index.ts";
 import type { Clock } from "../features/jobs/clock.ts";
 import type { Launched } from "../releases/child.ts";
 import type { TelemetryVersions } from "../telemetry/sdk.ts";
 import { daemonVersions, hasPi } from "../versions.ts";
 import { CdpRelay } from "./cdp-relay.ts";
-import { CLOSE_GOING_AWAY, Connection, type ConnectionContext, type SocketData } from "./connection.ts";
+import {
+  CLOSE_GOING_AWAY,
+  CLOSE_UNAUTHORIZED,
+  Connection,
+  type ConnectionContext,
+  type SocketData,
+} from "./connection.ts";
 import type { Feature } from "./context.ts";
 import { hostAllowed, originAllowed, serveHttp } from "./http.ts";
 import { secret } from "./ids.ts";
@@ -165,8 +173,17 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
       },
       log: options.log ?? (() => {}),
     });
-    kernel.install([...FEATURES, ...(options.features ?? [])]);
-    return serve(options, kernel, claim, token, versions);
+    const keys = new AppKeys(options.dataDir);
+    const open = new Set<Connection>();
+    const access = accessFeature(keys, {
+      origin: options.allowedOrigins?.find((origin) => origin.startsWith("https://")) ?? null,
+      removed: (id) => {
+        for (const connection of [...open])
+          if (connection.belongsTo(id)) connection.close(CLOSE_UNAUTHORIZED, "this app was removed");
+      },
+    });
+    kernel.install([...FEATURES, access, ...(options.features ?? [])]);
+    return serve(options, kernel, { keys, open }, claim, token, versions);
   } catch (error) {
     try {
       await kernel?.stop();
@@ -181,6 +198,7 @@ export async function startDaemon(options: DaemonOptions): Promise<Daemon> {
 function serve(
   options: DaemonOptions,
   kernel: Kernel,
+  { keys, open }: { readonly keys: AppKeys; readonly open: Set<Connection> },
   claim: DataDirClaim,
   token: string,
   { daemonVersion, piVersion }: TelemetryVersions,
@@ -202,7 +220,11 @@ function serve(
     methods: kernel.methods,
     topics: kernel.topics,
     windows: kernel.windows,
-    tokenMatches,
+    admit: (candidate) => {
+      if (tokenMatches(candidate)) return { kind: "owner" };
+      const id = keys.find(candidate);
+      return id === undefined ? undefined : { kind: "app", id };
+    },
     hello: {
       daemon: daemonVersion,
       // The protocol's `omp` field names the agent runtime: here the pi SDK.
@@ -225,7 +247,6 @@ function serve(
       topic.startsWith("thread/") ? kernel.threads.get(topic.slice("thread/".length))?.watch(watching) : undefined,
   };
   let stopping: Promise<void> | undefined;
-  const open = new Set<Connection>();
   const server = Bun.serve<SocketData>({
     hostname: options.hostname ?? "127.0.0.1",
     port: options.port ?? 0,

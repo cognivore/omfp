@@ -37,8 +37,10 @@ import { clearLaunchCache } from "./sdk/launch-cache.ts";
 import { browserImporter } from "./sdk/modules.ts";
 import { openModus } from "./sdk/modus.ts";
 import { followPlace, restorePlace } from "./sdk/place.ts";
+import { strings } from "./strings/index.ts";
 import { OFFLINE_WIDGET_PREFIX } from "./view/offline-widget.ts";
 import { appRoute, takeLaunch } from "./vm/launch.ts";
+import { appName, redeem, takePairing } from "./vm/pairing.ts";
 import { TOKEN_KEY, takeToken } from "./vm/token.ts";
 
 /** The client name recorded as provenance. */
@@ -59,6 +61,14 @@ function socketUrl(): string {
   return `${scheme}://${window.location.host}/api/ws`;
 }
 
+/** Read once per page: the code works once. */
+const pairingCode = takePairing(window);
+let answer: ReturnType<typeof redeem> | undefined;
+function pairingAnswer(): ReturnType<typeof redeem> {
+  answer ??= redeem(pairingCode ?? "", appName(navigator.userAgent), (path, init) => window.fetch(path, init));
+  return answer;
+}
+
 function Root(): ReactNode {
   const [token, setToken] = useState(() => {
     const storage = pageStorage();
@@ -76,8 +86,45 @@ function Root(): ReactNode {
     setToken(value);
     setAttempt((count) => count + 1);
   };
-  if (token === undefined) {
-    return <TokenScreen rejected={false} onSubmit={submit} />;
+  const [pairing, setPairing] = useState<"working" | "failed" | undefined>(
+    pairingCode === undefined ? undefined : "working",
+  );
+  const [problem, setProblem] = useState<string>();
+  useEffect(() => {
+    if (pairing !== "working") return;
+    let shown = true;
+    void pairingAnswer().then((answer) => {
+      if (!shown) return;
+      if (answer.kind === "paired") {
+        submit(answer.key);
+        setPairing(undefined);
+      } else {
+        setProblem(answer.message ?? strings.shell.pairing.failed);
+        setPairing("failed");
+      }
+    });
+    return () => {
+      shown = false;
+    };
+  });
+  if (pairing === "working") {
+    return (
+      <main className="omfp-token" data-testid="pairing">
+        <p role="status">{strings.shell.pairing.working}</p>
+      </main>
+    );
+  }
+  if (token === undefined || pairing === "failed") {
+    return (
+      <TokenScreen
+        rejected={false}
+        problem={problem}
+        onSubmit={(value) => {
+          setPairing(undefined);
+          submit(value);
+        }}
+      />
+    );
   }
   return <Connection key={attempt} token={token} onToken={submit} />;
 }

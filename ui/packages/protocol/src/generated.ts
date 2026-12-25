@@ -3,6 +3,7 @@
 // method or type it describes. Biome leaves its formatting alone (ui/biome.json), as the generator wrote it.
 
 import type { ProcessState } from "@omfp/core";
+import type { AppRef, Invitation, PairedApps } from "./access.ts";
 import type * as Chats from "./handoffs.ts";
 import type { ForkOrigin, Handoff, HarnessCatalog, HarnessIdentity } from "./harness.ts";
 import type {
@@ -2632,6 +2633,9 @@ export interface Methods {
   "releases.apply": { params: { id: string }; result: ReleasesState };
   "releases.undo": { params: Empty; result: ReleasesState };
   "releases.restart": { params: Empty; result: Empty };
+  "access.invite": { params: Empty; result: Invitation };
+  "access.list": { params: Empty; result: PairedApps };
+  "access.remove": { params: ReturnType<typeof AppRef>; result: Empty };
   "system.hello": { params: HelloParams; result: HelloResult };
   "subscribe": { params: SubscribeParams; result: SubscribeResult };
   "unsubscribe": { params: TopicParams; result: Empty };

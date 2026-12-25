@@ -18,6 +18,9 @@ Thread approval modes do not restrict clients authenticated with the daemon toke
   The URL printed by `omfp daemon` passes it to the browser in `#token=…`. The browser saves it locally, strips it
   from the address bar and sends it in the first WebSocket message, not in the request URL. Do not share the original
   URL or paste it into logs or chats.
+- `omfp pair` prints a link that gives one app a key of its own. The link works once, for ten minutes. A key gives the
+  same full control as the token. `omfp call access.list` lists the paired apps, and
+  `omfp call access.remove '{"id":"…"}'` takes a key back and closes that app's windows.
 - The token does not expire. To revoke it, stop the daemon, delete `<data>/token` and restart the daemon. If you
   supplied `--token`, replace that value instead. Reconnect your clients with the new token.
 

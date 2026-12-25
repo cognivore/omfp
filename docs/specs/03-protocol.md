@@ -115,6 +115,9 @@ session events as the reducer of `@omfp/core` consumes them (D-26). Methods a wo
 | PRT-671 | `releases.list` MUST answer the releases of this installation, newest first, with `current`, `previous`, `waiting` and `problem`. `releases.apply { id }` and `releases.undo` answer the same after the change. A daemon without its launcher MUST answer `unsupported`, an unknown release `not_found`, an undo or restart with nothing to do `conflict`. |
 | PRT-680 | `Settings` MAY carry `modi`, the ways of working the user's init file declares (D-42): `{ id, title, description?, views: { id, title, layout }[], keymap }`. |
 | PRT-681 | A window's report, `windows.list` and `windows.state` MUST name the modus the window is in as `modus`, `null` for none. `windows.run { command: "modus.<id>" }` changes it. |
+| PRT-700 | `access.invite` MUST answer `{ code, expiresAt, origin }`: `origin` is the first HTTPS origin the operator allowed (`--allowed-origin`), `null` without one. The link is `<origin>/#pair=<code>`. |
+| PRT-701 | `POST /api/pair` with `{ code, name }` MUST answer `{ id, key }`, with `key` shown this once, or `{ message }` with status 410 for a code that is unknown, used or too old. |
+| PRT-702 | `access.list` MUST answer each paired app's `id`, `name` and `addedAt` and never a key. `access.remove { id }` MUST answer `not_found` for an unknown app. Only windows MAY call `access.*`. |
 
 ## Topics, snapshots and catch-up
 

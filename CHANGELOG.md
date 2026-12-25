@@ -16,6 +16,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Every app can have its own key. `omfp pair` prints a link that works once within ten minutes: open it on a phone or
+  another computer to pair that app. Removing it (`access.remove`) ends its windows at once, and no other device has to
+  sign in again.
 - Ways of working, such as DevOps and FinOps: `ctx.modi.define` in your `init.ts` gives each its own views and keys over
   the same threads and data. Switch in the command palette, on each device on its own, or open one with
   `omfp desktop --modus <id>`. Agents, scripts and jobs switch a window with `windows.run`.

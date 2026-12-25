@@ -8,6 +8,7 @@
  *   `--connect` (M7), optionally on a persistent standalone view (UI-1701);
  * - `omfp theme set <file>` sets the UI theme of a running daemon (UI-091);
  * - `omfp call <method> [<params>]` calls one protocol method and prints its result (`call.ts`, DMN-1300).
+ * - `omfp pair` prints a one-time link with which one more app opens this omfp (DMN-2004);
  * - `omfp evolve [<checkout>]` turns edited sources into the running version, `--undo` goes back (`evolve.ts`, D-41).
  *
  * The desktop shell is an Electron app (`ui/packages/desktop`, `src/shell/main.ts`): `OMFP_ELECTRON`, else
@@ -18,10 +19,11 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { Invitation, pairLink } from "@omfp/protocol";
 import { CALL_USAGE, call } from "./call.ts";
 import { currentProgram, note } from "./daemon.ts";
 import { EVOLVE_USAGE, type EvolveCommand, runEvolve } from "./evolve.ts";
-import { resolveTarget, setTheme } from "./remote.ts";
+import { Connection, resolveTarget, setTheme } from "./remote.ts";
 import { version } from "./version.ts";
 
 const USAGE = `usage: omfp daemon [--tray] [<daemon args>]
@@ -30,6 +32,7 @@ const USAGE = `usage: omfp daemon [--tray] [<daemon args>]
                     [--prompt <text>]] [--view <id>] [--modus <id>] [-- <daemon args>]
        omfp desktop [--connect <url>] [--token <token>] [--data-dir <dir>]
                     --standalone --workspace <ws> --view <id> [-- <daemon args>]
+       omfp pair [--daemon <url>] [--token <token>] [--data-dir <dir>]
        omfp theme set <file> [--daemon <url>] [--token <token>] [--data-dir <dir>]
        ${CALL_USAGE.replace("usage: ", "")}
        ${EVOLVE_USAGE}
@@ -105,6 +108,32 @@ async function themeSet(args: string[]): Promise<number> {
   return 0;
 }
 
+/** The link goes to stdout alone, so a script can take it; what to do with it goes to stderr. */
+async function pair(args: string[]): Promise<number> {
+  const [daemon, afterDaemon] = take(args, "daemon");
+  const [token, afterToken] = take(afterDaemon, "token");
+  const [dataDir, rest] = take(afterToken, "data-dir");
+  if (rest.length > 0) throw new Error(USAGE);
+  const target = await resolveTarget({
+    ...(daemon === undefined ? {} : { daemon }),
+    ...(token === undefined ? {} : { token }),
+    ...(dataDir === undefined ? {} : { dataDir }),
+  });
+  const connection = await Connection.open(target);
+  try {
+    const { code, origin } = Invitation(await connection.call("access.invite", {}));
+    console.log(pairLink(origin ?? new URL(target.url.replace(/^ws/, "http")).origin, code));
+    console.error(
+      origin === null
+        ? "Open it on this computer within ten minutes; it works once. For other devices, start omfp with --allowed-origin <its https address>."
+        : "Open it in the app within ten minutes. It works once and gives full control of this computer: send it to nobody else.",
+    );
+    return 0;
+  } finally {
+    connection.close();
+  }
+}
+
 async function evolveCommand(args: string[]): Promise<number> {
   const [title, afterTitle] = take(args, "title");
   const [daemon, afterDaemon] = take(afterTitle, "daemon");
@@ -136,6 +165,8 @@ export async function main(argv: string[]): Promise<number> {
       if (sub !== "set") throw new Error(USAGE);
       return themeSet(rest);
     }
+    case "pair":
+      return pair(args);
     case "call":
       return call(args);
     case "evolve":

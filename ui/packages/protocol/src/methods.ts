@@ -20,6 +20,9 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
     "Runs a staged version: its windows at once, its daemon at the next idle moment (PRT-671). Windows only.",
   "releases.undo": "Goes back to the version before the last update (PRT-671). Windows only.",
   "releases.restart": "Restarts the daemon now for the update that waits, cutting what runs (PRT-671). Windows only.",
+  "access.invite": "A one-time link's code with which one more app can open this omfp (PRT-700). Windows only.",
+  "access.list": "The apps paired with this omfp (PRT-702). Windows only.",
+  "access.remove": "Takes an app's key back and closes its windows (PRT-702). Windows only.",
   "fs.complete": "Child directories of a path on the daemon host (DMN-1474).",
   "workspaces.create":
     "Creates a workspace: a new folder under the workspaces root, optionally holding a link to a directory.",

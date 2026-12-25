@@ -170,9 +170,13 @@ export const shell = {
     undoCommand: "Go back to omfp before the last update",
     tooMuchDraft: "The images in your unsent message are too large to keep. Send or remove them, then reload.",
   },
+  pairing: {
+    working: "Pairing this app with omfp…",
+    failed: "Could not pair this app. Check the connection, then open the link again. It works for ten minutes.",
+  },
   token: {
     title: "Connect to the daemon",
-    help: "Open the link printed by `omfp daemon`, or paste the access token from its data directory.",
+    help: "Open the link printed by `omfp daemon`, or one made with `omfp pair`. You can also paste an access token.",
     label: "Access token",
     rejected: "The daemon rejected this token.",
     submit: "Connect",
