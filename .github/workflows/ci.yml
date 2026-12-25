@@ -6,7 +6,8 @@ name: CI
 
 on:
   push:
-    branches: [master]
+    # `main` is what forks may call it.
+    branches: [master, main]
   # TST-132: not `edited`. Every edit of a pull request, its description too, would cancel the running CI and start it
   # over (one concurrency group per pull request); the title has a workflow of its own (pr-title.yml).
   pull_request:
