@@ -44,6 +44,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | Stop returns every waiting Pi draft once. Another window cannot add to the cleared queue while Stop waits for the turn to settle. | DMN-1068, DMN-1251, DMN-1723, DMN-1808. `hosts/thread.ts` say and stop, `pi/features/session-ops.ts` takeQueue |
 | A prompt waiting for startup cannot move to another workspace or revive a stopped thread. The next worker must wait for the old one to drain even after a move. | DMN-070, DMN-1069, DMN-1785, DMN-1809, PRT-085. `kernel/threads.ts` start, call, stop and rebind, `features/threads/manage.ts` reorder, `supervisor.ts` start |
 | A stop from a crash listener cancels the restart. A call joins the restart or starts a fresh worker after a stop. | DMN-1717, DMN-1785, DMN-1810. `supervisor.ts` fail, schedule and stop, `kernel/threads.ts` exited |
+| An old start can finish its preparation after a stop. Cleanup must leave the new worker in place for both callers. | DMN-1717. `supervisor.ts` schedule and launch |
 
 The safety checks assume an intact SQLite file, one kernel
 owner of each data directory, and normal protocol peers. They make no
@@ -692,6 +693,44 @@ the thread's failure listener and checks the published process events.
 
 ```text
 bun test --cwd ui packages/daemon/test/supervisor.test.ts packages/daemon/test/threads/manage.test.ts -t 'from the exit hook|from the failure listener'
+```
+
+## Can an old start split the callers of its replacement?
+
+[replacement.qnt](replacement.qnt) begins after the owner stopped a
+worker during its asynchronous init preparation. Two fresh calls
+arrive in that order. The new worker can finish starting before or
+after the second call. The cancelled preparation can finish at any
+point or remain blocked forever.
+
+```text
+quint verify replacement.qnt --backend tlc --step forgetNew --invariants safe # trace
+quint verify replacement.qnt --backend tlc --step skipAccept --invariants safe # trace
+quint verify replacement.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify replacement.qnt --backend tlc --step guarded --invariants noEarly # trace
+quint verify replacement.qnt --backend tlc --step guarded --invariants noJoin # trace
+quint verify replacement.qnt --backend tlc --step guarded --invariants noIndependent # trace
+quint verify replacement.qnt --backend tlc --step waitForOld --temporal dependent # trace
+quint verify replacement.qnt --backend tlc --step guarded --temporal progress # complete
+```
+
+TLC exhausted 18 states at depth 5. Clearing the replacement's
+reservation on the old return lets the second caller launch another
+worker. Skipping acceptance leaves a running worker whose init the
+supervisor never took. Both changes also fail the worker replay.
+The progress check assumes fair scheduling of the fresh work and
+a responsive new worker. Waiting for the old preparation can strand
+both calls even under those assumptions.
+
+The replay gates two real workers at init. It checks all eight orders
+by inserting the old return into each of the four positions in each
+order of the two calls and the new worker's reply. It checks the
+cancelled call, each echo, the number of launches and which init the
+supervisor accepted. The last position requires a reply from the new
+worker while the old preparation is still waiting.
+
+```text
+bun test --cwd ui packages/daemon/test/supervisor.test.ts -t 'cannot split callers'
 ```
 
 ## Can an inspection prevent a restart?

@@ -203,11 +203,22 @@ fn depth(log: &str) -> Option<u64> {
 
 // Quint 0.32.0 and 0.33.1 with TLC. Unknown output needs review, even on exit 0.
 fn observed(kind: Kind, code: Option<i32>, log: &str) -> Option<Outcome> {
-    let temporal = log.contains("Checking temporal properties for the complete state space");
-    if temporal != (kind == Kind::Temporal)
-        || (temporal && !log.contains("Finished checking temporal properties"))
+    let search = log
+        .lines()
+        .find(|line| line.contains("temporal properties for the complete state space"));
+    let temporal = kind == Kind::Temporal;
+    if temporal != search.is_some()
+        || temporal != log.contains("Finished checking temporal properties")
     {
         return None;
+    }
+    if let Some(line) = search {
+        let (prefix, _) = line
+            .strip_prefix("Checking ")?
+            .split_once("temporal properties for the complete state space with ")?;
+        if !prefix.is_empty() && prefix.strip_suffix(" branches of ")?.parse::<u64>().ok()? < 2 {
+            return None;
+        }
     }
     match code {
         Some(0)
@@ -531,6 +542,31 @@ mod tests {
         assert_eq!(
             observed(Kind::Temporal, Some(1), &current),
             Some(Outcome::Trace)
+        );
+        // TLC reports a branch count for a conjunction of independent progress properties.
+        let branches = |log: &str, count: &str| {
+            log.replace(
+                "Checking temporal",
+                &format!("Checking {count} branches of temporal"),
+            )
+        };
+        assert_eq!(
+            observed(Kind::Temporal, Some(1), &branches(&current, "2")),
+            Some(Outcome::Trace)
+        );
+        assert_eq!(
+            observed(Kind::Temporal, Some(0), &branches(&done, "3")),
+            Some(Outcome::Complete)
+        );
+        for count in ["0", "unknown", ""] {
+            assert_eq!(
+                observed(Kind::Temporal, Some(0), &branches(&done, count)),
+                None
+            );
+        }
+        assert_eq!(
+            observed(Kind::Invariant, Some(0), &branches(&done, "2")),
+            None
         );
         assert_eq!(
             observed(

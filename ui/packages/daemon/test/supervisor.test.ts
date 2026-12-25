@@ -333,6 +333,60 @@ test("generated histories of crashes, calls, stops and passing time keep the hos
   }
 }, 60_000);
 
+// spec: DMN-1717
+test("a cancelled start finishing late cannot split callers of its replacement", async () => {
+  // The first caller starts the replacement. Its init may finish before or after the second call.
+  // Insert the cancelled init's return at every boundary, including after the new worker has replied.
+  for (const order of [
+    ["one", "two", "ready"],
+    ["one", "ready", "two"],
+  ] as const) {
+    for (const at of [0, 1, 2, 3]) {
+      const steps = [...order.slice(0, at), "old" as const, ...order.slice(at)];
+      const history = steps.join(" ");
+      const entered = new Signals<number>();
+      const old = Promise.withResolvers<{ tag: string }>();
+      const fresh = Promise.withResolvers<{ tag: string }>();
+      const accepted: unknown[] = [];
+      let launches = 0;
+      const host = new Host(
+        spec({
+          deadlineMs: 5_000,
+          init: () => {
+            entered.push(++launches);
+            return launches === 1 ? old.promise : fresh.promise;
+          },
+        }),
+        { attach: () => {}, accept: (value) => accepted.push(value) },
+      );
+      hosts.push(host);
+      const stale = rejection(host.call("echo", "old"));
+      expect(await entered.next(), history).toBe(1);
+      await host.stop();
+      const replies: Promise<unknown>[] = [];
+      for (const step of steps) {
+        if (step === "old") {
+          old.resolve({ tag: "old" });
+          expect((await stale).code, history).toBe(HOST_RESTARTED);
+        } else if (step === "ready") {
+          fresh.resolve({ tag: "fresh" });
+          await Promise.allSettled(replies);
+        } else {
+          replies.push(host.call("echo", step));
+          if (step === "one") expect(await entered.next(), history).toBe(2);
+        }
+      }
+      expect(await Promise.allSettled(replies), history).toEqual([
+        { status: "fulfilled", value: "one" },
+        { status: "fulfilled", value: "two" },
+      ]);
+      expect(launches, history).toBe(2);
+      expect(accepted, history).toEqual([{ tag: "fresh", started: 1 }]);
+      await host.stop();
+    }
+  }
+}, 30_000);
+
 test("a start after a stop during the previous start spawns a new host", async () => {
   const { host, starts } = supervised();
   const first = host.start();
