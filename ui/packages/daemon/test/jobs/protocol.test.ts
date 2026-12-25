@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INDEX_TOPIC, type JobInfo, jobsTopic, jobTopic, threadTopic } from "@omfp/protocol";
 import type { Client } from "../../../client/src/index.ts";
+import { awaitsWork } from "../../src/features/subagents.ts";
 import { type TestDaemon, within, client as wsClient } from "../kernel/support.ts";
 import { jobsDaemon, ManualClock, ORIGIN, REAL_HOST_TIMING, stopDaemons, untilHosted } from "./support.ts";
 
@@ -29,6 +30,43 @@ function client(test: TestDaemon): Client {
   clients.push(created);
   return created;
 }
+
+// spec: DMN-992, DMN-1723, DMN-1812, AGT-345
+test("a prompt job handled by Pi without a turn ends before a later stop or reuse", async () => {
+  const {
+    test: daemon,
+    k,
+    workspaceIds,
+  } = await jobsDaemon({
+    threadHost: new URL("../../src/hosts/thread.ts", import.meta.url),
+    workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
+    model: { faux: new URL("../threads/faux-ops.ts", import.meta.url).pathname },
+    timing: REAL_HOST_TIMING,
+  });
+  const workspaceId = workspaceIds[0] ?? "";
+  const job = "inspect";
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("inspect", {prompt: {text: "/mcp", thread: "reuse"}})',
+  });
+  const user = client(daemon);
+  const other = client(daemon);
+  const run = () => user.call("jobs.run", { workspaceId, job });
+  const history = async () => (await user.call("jobs.runs", { workspaceId, job })).runs;
+  const first = await run();
+  if (!first.threadId) throw new Error("The handled job must identify its thread.");
+  const thread = k.threads.require(first.threadId);
+  const pending = awaitsWork(k, thread);
+  const before = await history();
+  await other.call("thread.stop", { threadId: first.threadId });
+  const done = { id: first.id, threadId: first.threadId, status: "succeeded", reason: null };
+  expect(await history()).toMatchObject([done]);
+  expect(before).toMatchObject([done]);
+  expect(pending).toBe(false);
+  const second = await run();
+  expect(second.threadId).toBe(first.threadId);
+  expect(await history()).toMatchObject([{ ...done, id: second.id }, done]);
+});
 
 // spec: DMN-992, DMN-993, DMN-324, PRT-204
 test("a window cannot lose an accepted message when a new job thread rolls back", async () => {

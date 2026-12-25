@@ -32,6 +32,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A stopped run can inspect an unconfirmed push. Doing so must leave a store the next daemon can reopen, including when all 32 open-run positions are taken. | DMN-1740, DMN-1748, PRT-645. `swarm/book.ts` active, start and save, `swarm/control.ts` inspect, `swarm/dispatch.ts` control, `../../protocol/src/swarm.ts` swarmStatus |
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
 | A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
+| A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1812, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
 | A job that reuses a thread must leave a user's turn alone once the agent has begun preparing it. If the run is due, record a busy skip. If started by hand, return a conflict without recording a failed run. | DMN-324, DMN-992. `features/jobs/declared.ts` startPrompt, follow and isBusy, `kernel/threads.ts` callHost, `hosts/thread.ts` say and `pi/features/conventions.ts` before_agent_start |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
@@ -341,6 +342,45 @@ and failures after admission are outside this model.
 
 ```text
 bun test --cwd ui packages/daemon/test/threads/manage.test.ts packages/daemon/test/jobs/declared.test.ts packages/daemon/test/jobs/protocol.test.ts -t 'creator owns the first|a reused job cannot|stopped job does not|cannot lose an accepted message'
+```
+
+## What ends a job when Pi handles the command itself?
+
+[settlement.qnt](settlement.qnt) checks one accepted command or turn
+and an optional later stop. An ordinary turn succeeds or fails. Its
+settlement may reach the listener before or after the job registers
+the receipt. A handled command has no turn and no settlement event.
+
+```text
+quint verify settlement.qnt --backend tlc --step alwaysWait --invariants safe # trace
+quint verify settlement.qnt --backend tlc --step listenLate --invariants safe # trace
+quint verify settlement.qnt --backend tlc --step assumeSuccess --invariants safe # trace
+quint verify settlement.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify settlement.qnt --backend tlc --step guarded --invariants noCommand # trace
+quint verify settlement.qnt --backend tlc --step guarded --invariants noEarly # trace
+quint verify settlement.qnt --backend tlc --step guarded --invariants noWait # trace
+quint verify settlement.qnt --backend tlc --step alwaysWait --temporal missingTurn # trace
+quint verify settlement.qnt --backend tlc --step listenLate --temporal missedEvent # trace
+quint verify settlement.qnt --backend tlc --step guarded --temporal progress # complete
+```
+
+TLC exhausted 29 states at depth 4. Waiting for every command to
+settle or listening only after admission can leave a job waiting
+forever. A later stop can then turn successful work into a failure.
+Treating every admission as success loses the result of a failed
+turn. The covers reach a command followed by a stop, a turn that
+fails early and a turn still running after admission.
+
+The progress check assumes weak fairness, a host that answers, and
+settlement of every ordinary turn. A command needs no later events.
+These assumptions exclude an indefinitely stalled provider.
+
+The replays run `/mcp` through Pi 1.11.0 and hold a scripted worker's
+receipt until the failure event reaches the kernel. Pi describes the
+handled input path in `docs/extensions.md` under `input`.
+
+```text
+bun test --cwd ui packages/daemon/test/jobs/declared.test.ts packages/daemon/test/jobs/protocol.test.ts -t 'before registration|handled by Pi without'
 ```
 
 ## What survives a native worker crash?

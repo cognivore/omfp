@@ -193,6 +193,39 @@ test("a prompt job makes a thread per run, or reuses its own thread", async () =
   await untilLog(s.log, "the fourth reuse run", (state) => view(state, "daily").lastRun?.id === fourth.id);
 });
 
+// spec: DMN-992, DMN-1812
+test("a prompt job keeps a failed turn that settles before registration", async () => {
+  const s = await setup();
+  const apply = (text: string) =>
+    s.declared.apply(s.workspaceId, registry({ daily: job({ prompt: { text, thread: "reuse" } }) }));
+  const run = () => s.declared.run(s.workspaceId, "daily", { kind: "user" });
+  apply("first");
+  const first = await run();
+  await untilLog(s.log, "the first run", (state) => view(state, "daily").lastRun?.id === first.id);
+  const thread = s.k.threads.require(first.threadId ?? "");
+  const host = await thread.start();
+  apply("fail silently");
+  const settled = Promise.withResolvers<void>();
+  const unsubscribe = s.k.threads.onThreadEvent(thread.id, (event) => {
+    if (event.kind === "pi" && event.event.type === "agent_settled") settled.resolve();
+  });
+  const send = host.call.bind(host);
+  host.call = async (method, params, deadline) => {
+    const reply = await send(method, params, deadline);
+    if (method === "thread.prompt") await within("the early turn result", settled.promise);
+    return reply;
+  };
+  try {
+    const second = await run();
+    expect(second.threadId).toBe(first.threadId);
+    await untilLog(s.log, "the failed run", (state) => view(state, "daily").lastRun?.id === second.id);
+    expect(view(s.log.state, "daily").lastRun).toMatchObject({ status: "failed", reason: "provider exploded" });
+  } finally {
+    unsubscribe();
+    host.call = send;
+  }
+});
+
 // spec: DMN-992, DMN-1811
 test("a stopped job does not restart its worker to deliver a stale first prompt", async () => {
   const s = await setup();

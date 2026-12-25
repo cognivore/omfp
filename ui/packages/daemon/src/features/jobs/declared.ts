@@ -3,7 +3,8 @@
  * each workspace's jobs come from its host's registry (`ctx.jobs.define` in `init.ts` or an eval) and are applied by
  * name; schedules (DMN-323, DMN-325) run on an injectable {@link Clock}, services are kept running with backoff
  * (DMN-326), command runs run on the {@link JobEngine} (DMN-327), prompt runs prompt a thread with the prompt's
- * settings (DMN-992, DMN-993) and tool list (DMN-1320), `run` jobs run their code in the workspace host (DMN-991), every run is stored
+ * settings (DMN-992, DMN-993) and tool list (DMN-1320). A handled command finishes on its receipt (DMN-1812).
+ * A `run` job runs its code in the workspace host (DMN-991). Every run is stored
  * (DMN-330), and each workspace has its `jobs/<id>` topic (DMN-336) and its counts (DMN-335). `jobs.enable` overrides
  * a job's `enabled` in memory (PRT-350). A prompt run is a `job` span of its own, the prompt's trace inside it, and
  * counts in `omfp.job.runs` (DMN-1268); command and code runs get theirs from the {@link JobEngine}.
@@ -31,6 +32,7 @@ import type {
   RunTrigger,
 } from "@omfp/protocol";
 import { context, type Span, trace } from "@opentelemetry/api";
+import type { Taken } from "../../agent/conversation.ts";
 import {
   type JobEnded,
   type JobOutput,
@@ -48,7 +50,7 @@ import { RpcFailure } from "../../rpc.ts";
 import { tracer } from "../../telemetry/signals.ts";
 import { isApprovalMode, rememberApprovalMode } from "../approvals.ts";
 import { agentsNow, rememberWorkspaceChoice } from "../auth/models.ts";
-import { admitMessage, threadTools } from "../threads.ts";
+import { admitMessage, promptAccepted, threadTools } from "../threads.ts";
 import type { Clock } from "./clock.ts";
 import { latestBetween, nextAfter, parseSchedule, type Schedule } from "./cron.ts";
 import { endJobSpan, type JobEngine, JobTopic, REPLAY_EVENTS, type RunExit, type VirtualJob } from "./engine.ts";
@@ -921,11 +923,12 @@ export class DeclaredJobs {
         "omfp.job.kind": "prompt",
       },
     });
+    let accepted: Taken;
     try {
-      await context.with(trace.setSpan(context.active(), span), async () => {
+      accepted = await context.with(trace.setSpan(context.active(), span), async () => {
         await thread.start();
         if (created) await this.#applySettings(space, name, thread, prompt);
-        await setup.say({ text: prompt.text, when: "alone" });
+        return setup.say({ text: prompt.text, when: "alone" });
       });
     } catch (error) {
       endJobSpan(span, "failed", toErrorBody(error).message);
@@ -957,7 +960,14 @@ export class DeclaredJobs {
     admitMessage(this.#k, thread, prompt.text);
     if (created && reuse) this.#store.setThread(space.id, name, thread.id);
     this.#register(space, name, started, "prompt", generation);
-    void outcome.ended.then((result) => this.#promptEnded(space, started.id, result, span));
+    if (accepted.handled) {
+      // No agent_settled will follow this command. A later stop or turn belongs to someone else.
+      outcome.stop();
+      promptAccepted(this.#k, thread, accepted);
+      this.#promptEnded(space, started.id, { ok: true }, span);
+    } else {
+      void outcome.ended.then((result) => this.#promptEnded(space, started.id, result, span));
+    }
     return started;
   }
 
