@@ -12,13 +12,14 @@ happened.
 
 The original review started at `fb293633`. Compare the following
 observations against the daemon and the replays in the same checkout.
-Paths below are relative to `ui/packages/daemon/src`. A restart preserves
+Daemon paths below are relative to `ui/packages/daemon/src`. A restart preserves
 committed rows and loses in-memory decisions. The network can delay, drop,
 repeat and reorder whole requests or replies. The peers keep their own
 clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
+| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1769. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx` and `sdk/actions.ts` |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
 | While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
@@ -1030,3 +1031,91 @@ restart before the late copies. The daemons use distinct temporary
 directories and a scripted native SDK. All run on one machine.
 The existing pool tests also restart both ends after a missed reply
 and while a cancellation is disconnected.
+
+## When is a message ready to send?
+
+[composer.qnt](composer.qnt) covers one edit and an optional model
+choice in either order. Choosing a model for a new thread is local.
+An existing thread waits for the daemon. During that wait Enter leaves
+the text in place. The person must still decide to send after the reply.
+Once a handler takes a message, the next handler can still see the
+previous render. The window must refuse it.
+
+```text
+quint verify composer.qnt --backend tlc --step alwaysReady --invariants safe # trace
+quint verify composer.qnt --backend tlc --step neverReady --invariants safe # trace
+quint verify composer.qnt --backend tlc --step keyBypass --invariants safe # trace
+quint verify composer.qnt --backend tlc --step replayKey --invariants safe # trace
+quint verify composer.qnt --backend tlc --step oldRender --invariants safe # trace
+quint verify composer.qnt --backend tlc --step noSwitch --invariants safe # trace
+quint verify composer.qnt --backend tlc --step silent --invariants safe # trace
+quint verify composer.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify composer.qnt --backend tlc --step guarded --invariants noDraftEnter # trace
+quint verify composer.qnt --backend tlc --step guarded --invariants noModelFirst # trace
+quint verify composer.qnt --backend tlc --step guarded --invariants noRetry # trace
+quint verify composer.qnt --backend tlc --step guarded --invariants noRefusal # trace
+```
+
+The controls fix the button on or off, skip the model check on Enter,
+replay an early key when the model answers, take a previous render
+twice or hide either explanation. The witnesses require both orders in
+a draft, an explicit click after a blocked Enter, and a rejected
+model change with the text ready to edit. The response to the message
+itself and further edits are outside this model.
+
+TLC exhausted 46 states at depth 6. The React replay dispatches
+Enter and form submit within a single render and counts calls. The
+headless browser types, chooses the worker's scripted model, presses
+Enter and holds the WebSocket request. It checks the button's rendered
+appearance, focus, progress text and the eventual transcript.
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx packages/app/test/widgets/header.test.tsx packages/app/test/widgets/chat/composer.test.tsx
+bun test --cwd ui packages/e2e/test/composer.test.ts
+```
+
+## Which send has an answer?
+
+[feedback.qnt](feedback.qnt) begins with two messages outstanding
+in the same chat. Each can be accepted, refused or left uncertain by
+a lost reply. Another chat opens at most once. Replies can arrive
+before, during or after the visit. The oracle counts individual
+outcomes and compares them with the displayed count, warnings,
+restored drafts and completed group. A lost reply permits no replay.
+
+```text
+quint verify feedback.qnt --backend tlc --step oneFlag --invariants safe # trace
+quint verify feedback.qnt --backend tlc --step forget --invariants safe # trace
+quint verify feedback.qnt --backend tlc --step global --invariants safe # trace
+quint verify feedback.qnt --backend tlc --step lastWins --invariants safe # trace
+quint verify feedback.qnt --backend tlc --step retryLost --invariants safe # trace
+quint verify feedback.qnt --backend tlc --step missWarning --invariants safe # trace
+quint verify feedback.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify feedback.qnt --backend tlc --step stuck --temporal stale # trace
+quint verify feedback.qnt --backend tlc --step guarded --temporal progress # complete
+quint verify feedback.qnt --backend tlc --step guarded --invariants noEarlySecond # trace
+quint verify feedback.qnt --backend tlc --step guarded --invariants noMixed # trace
+quint verify feedback.qnt --backend tlc --step guarded --invariants noLost # trace
+quint verify feedback.qnt --backend tlc --step guarded --invariants noConfirmation # trace
+```
+
+A single busy flag clears too soon. Tying the count to a mounted
+widget loses it on return, and using a global count shows it in
+the wrong chat. The last success cannot speak for an earlier
+refusal. Treating a loss as a retry or as a refusal also fails.
+If every call settles locally and the confirmation timer runs,
+the status eventually clears. The progress control leaves a
+success notice on screen forever. There is no deadline for a
+transport that never reports an outcome.
+
+TLC exhausted 51 states at depth 6. The React test runs all 18
+combinations of the three outcomes for two calls in both response
+orders. It counts prompts and checks the status after each reply,
+the draft contents, the warnings and the end of the confirmation.
+A separate replay switches chats while both calls are pending, types
+more text and receives a refusal. New typing can dismiss a confirmation
+early. The model omits edits, message bodies and shell commands.
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/chat/composer.test.tsx -t 'each pair of replies|two sends stay'
+```
