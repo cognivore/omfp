@@ -16,11 +16,12 @@ daemon share logins in `<data>/pi-agent/auth.json`. Standalone Pi uses its own `
 
 - `:login` opens the provider picker (`:login anthropic` skips it); finish in the browser, or paste the code the
   provider's page shows. `:logout <provider>` removes omfp's stored credentials of that provider.
-- Providers without a browser login ask for an API key instead: `:login google` takes a Gemini API key from
-  [Google AI Studio](https://aistudio.google.com/apikey). The provider bills its use, apart from any plan you have.
-- An API key in the daemon's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, …) works too.
+- Providers without a browser login ask for an API key instead: `:login zai` takes a Z.AI API key. The provider bills
+  its use, apart from any plan you have. Pi does not offer Google's models here; use the Antigravity harness for them.
+- An API key in the daemon's environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `ZAI_API_KEY`, …) works too.
 
-New Pi threads use Anthropic's Claude Opus 5.6 unless the daemon gets `--model <provider/id>`; each thread's header
+New Pi threads use the default model saved in `<data>/pi-agent/settings.json` (`defaultProvider` and `defaultModel`),
+else one of the providers you logged in to. `--model <provider/id>` on the daemon overrides both; each thread's header
 switches its model. Whether your provider's terms allow this use of a plan is between you and your provider.
 
 ## Local and compatible models

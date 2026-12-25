@@ -6,7 +6,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { envApiKeyAuth, fauxProvider, type OAuthAuth, type Provider } from "@earendil-works/pi-ai";
 import type { ServerFrame } from "@omfp/protocol";
-import { createModelRuntime, extraProviders } from "../../src/pi/models.ts";
+import { extraProviders } from "../../src/pi/models.ts";
 import { RawSocket, removeDir, resultOf, type TestDaemon, testDaemon } from "../kernel/support.ts";
 
 const PROVIDER = "fake-oauth";
@@ -129,16 +129,16 @@ test("a fresh data dir has no credentials: providers list logins, no model is us
   expect(existsSync(join(process.env.HOME ?? "", ".pi"))).toBe(false);
 });
 
-// spec: PRT-633
-test("Pi's Google AI Ultra subscription provider is offered before sign-in", async () => {
-  const runtime = await createModelRuntime(join(daemon.dataDir, "pi-agent"));
-  const provider = runtime.getProvider("google-ai-ultra");
-  expect(provider?.auth.oauth?.isSubscription).toBe(true);
-  expect(runtime.getModels().some((model) => model.provider === "google-ai-ultra")).toBe(true);
+// spec: DMN-2041
+test("no Google login is offered, and one asked for by name is refused", async () => {
   const { providers } = resultOf(await socket.request("auth.providers", {})) as {
     providers: { id: string; authenticated: boolean }[];
   };
-  expect(providers).toContainEqual(expect.objectContaining({ id: "google-ai-ultra", authenticated: false }));
+  expect(providers.filter(({ id }) => id.startsWith("google"))).toEqual([]);
+  expect(await socket.request("auth.login", { providerId: "google" })).toMatchObject({
+    ok: false,
+    error: { code: "bad_request" },
+  });
 });
 
 // spec: DMN-1714, DMN-221, DMN-223, DMN-290, DMN-236, PRT-130, PRT-131, PRT-133, DMN-940
@@ -214,7 +214,7 @@ test("the providers list OAuth logins first, then the ones that take an API key,
     authenticated: false,
   });
   expect(providers).toContainEqual(
-    expect.objectContaining({ id: "google", name: "Google", keyName: "Gemini API key", available: true }),
+    expect.objectContaining({ id: "zai", name: "Z.AI", keyName: "Z.AI API key", available: true }),
   );
   expect(providers.map(({ id }) => id)).not.toContain(UNASKED);
   const firstKeyed = providers.findIndex(({ keyName }) => keyName !== undefined);

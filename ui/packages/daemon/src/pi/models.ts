@@ -10,8 +10,9 @@ import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { AvailableModel } from "@omfp/protocol";
 import type { DeclaredModelProvider } from "../contracts.ts";
+import { isRefusedModel, refuseGemini } from "./model-policy.ts";
 
-/** The model of a new thread when the daemon is started without `--model` (D-35). */
+/** The model of a new thread when the daemon is started without `--model` and pi has none it can use (DMN-2040). */
 export const DEFAULT_MODEL = { provider: "anthropic", id: "claude-opus-5-6" } as const;
 
 // Pi's agent state requires a model. A blocked session must not leave a routable default there, even if a
@@ -47,6 +48,7 @@ export async function createModelRuntime(
   const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
   const runtime = await ModelRuntime.create({ authPath: authFile(agentDir), modelsPath: null, refreshOnCreate: false });
   for (const provider of extraProviders) runtime.registerNativeProvider(provider);
+  refuseGemini(runtime);
   const existing = new Set(runtime.getProviders().map(({ id }) => id));
   for (const declaration of declarations) {
     // Never redirect a bundled provider, even if an SDK update introduces a new provider ID.
@@ -55,21 +57,60 @@ export async function createModelRuntime(
       api: "openai-completions",
       baseUrl: declaration.baseUrl,
       apiKey: declaration.apiKeyEnv === undefined ? "omfp-local-placeholder" : `$${declaration.apiKeyEnv}`,
-      models: declaration.models.map(({ id, name, contextWindow, maxTokens, reasoning, ...thinking }) => ({
-        id,
-        name: name ?? id,
-        input: ["text"],
-        reasoning: reasoning ?? false,
-        contextWindow: contextWindow ?? 32_768,
-        maxTokens: maxTokens ?? 4_096,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        // thinkingLevelMap, compat and sampling parameters, already validated (DMN-1696).
-        ...thinking,
-      })),
+      models: declaration.models
+        .filter((model) => !isRefusedModel(model))
+        .map(({ id, name, contextWindow, maxTokens, reasoning, ...thinking }) => ({
+          id,
+          name: name ?? id,
+          input: ["text"],
+          reasoning: reasoning ?? false,
+          contextWindow: contextWindow ?? 32_768,
+          maxTokens: maxTokens ?? 4_096,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+          // thinkingLevelMap, compat and sampling parameters, already validated (DMN-1696).
+          ...thinking,
+        })),
     });
     existing.add(declaration.id);
   }
   return runtime;
+}
+
+/** How long a new session waits to learn which providers have a credential. */
+const CONFIGURED_LOOKUP_MS = 3_000;
+
+/**
+ * What a thread without a choice starts with (DMN-2040): the default model saved in pi's own settings
+ * (`<agentDir>/settings.json`: `defaultProvider`, `defaultModel`) when it is usable, `"automatic"` when pi can pick one
+ * of its configured providers, `undefined` when pi has no usable model or its providers do not answer in time.
+ */
+export async function configuredDefault(
+  runtime: ModelRuntime,
+  agentDir: string,
+): Promise<Model<Api> | "automatic" | undefined> {
+  const { SettingsManager } = await import("@earendil-works/pi-coding-agent");
+  const saved = SettingsManager.create(agentDir, agentDir);
+  const provider = saved.getDefaultProvider();
+  const id = saved.getDefaultModel();
+  const expired = Promise.withResolvers<undefined>();
+  const timer = setTimeout(() => expired.resolve(undefined), CONFIGURED_LOOKUP_MS);
+  const inTime = <T>(work: Promise<T>) => Promise.race([work.catch(() => undefined), expired.promise]);
+  try {
+    if (provider !== undefined && id !== undefined) {
+      // Only its own provider is asked: another one failing must not hide the user's default.
+      const model = (await inTime(runtime.getAvailable(provider)))?.find((candidate) => candidate.id === id);
+      if (model !== undefined) return model;
+    }
+    if (!(await inTime(usableModels(runtime)))?.length) return undefined;
+    // pi picks from a snapshot that is empty until a check of every provider has run. Registering a provider starts
+    // one of its own, which can overtake and void this one: check again until pi sees what is usable.
+    while (runtime.getAvailableSnapshot().length === 0) {
+      if ((await inTime(runtime.refresh({ allowNetwork: false }))) === undefined) return undefined;
+    }
+    return "automatic";
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The stable identity and name of a model. */

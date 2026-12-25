@@ -48,8 +48,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 - Optionally require review and a combined test before a swarm pushes to a configured branch. See the
   tested commit, any blockers and whether the push was confirmed. You can allow one repair attempt.
 
-- `:login` and the provider picker also take API keys, for providers without a browser login: `:login google` asks for a
-  Gemini API key.
+- `:login` and the provider picker also take API keys, for providers without a browser login: `:login zai` asks for a
+  Z.AI API key.
 - Desktop web pages ask before using the microphone or camera, with an option to remember the choice for that site.
 - Desktop `WebView` widgets can reserve shortcuts with `shortcuts` and `onShortcut`, even when a cross-origin child
   frame has keyboard focus. Other keys stay with the page; widget scripts and messaging remain top-frame only.
@@ -65,6 +65,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Changed
 
+- Pi no longer runs Google's models. Its Google providers have no login or models, even with a key stored or in the
+  environment, and Gemini models resold by other providers are left out. Antigravity is not affected.
+- A new Pi chat starts with the default model saved in Pi's `settings.json`, else one of the providers you logged in to,
+  instead of always Claude Opus 5.6.
 - The most recently created or active chat now pops to the top of its workspace's thread list and brings its workspace
   to the top of the sidebar (with manual drag/keyboard reordering preserved); new drafts open at the top of their
   workspace, and the `Space /` thread picker lists most recently updated chats first.

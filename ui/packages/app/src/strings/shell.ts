@@ -1056,7 +1056,7 @@ export const shell = {
     logIn: "Log in to a Pi provider",
     keysBefore: "Or add an API key, like ",
     /** An entry of the file, which is JSON. */
-    keysExample: '{ "google": { "type": "api_key", "key": "…" } }',
+    keysExample: '{ "zai": { "type": "api_key", "key": "…" } }',
     keysIn: ", to ",
     keysAfter: ", then:",
     checkAgain: "Check again",

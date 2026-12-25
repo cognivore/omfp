@@ -100,7 +100,7 @@ describe("the first run", () => {
     const keys = screen.getByTestId("welcome-keys");
     // The file is JSON: the example is an entry pi reads.
     const example = /\{.*\}/.exec(within(keys).getByTestId("welcome-keys-example").textContent ?? "")?.[0] ?? "";
-    expect(JSON.parse(example)).toEqual({ google: { type: "api_key", key: "…" } });
+    expect(JSON.parse(example)).toEqual({ zai: { type: "api_key", key: "…" } });
     expect(screen.getByTestId("welcome-keys-file").textContent).toBe("/home/me/.local/share/omfp/pi-agent/auth.json");
     expect(screen.queryAllByTestId("welcome-keys-none").length).toBe(0);
     const check = screen.getByTestId("welcome-keys-check");
