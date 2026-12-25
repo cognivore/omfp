@@ -577,6 +577,36 @@ test("a first message names the thread, then a generated title replaces the plac
   expect(user.model.index.threads.get(set.id)).toMatchObject({ title: "Mine", titleSource: "set" });
 });
 
+// spec: DMN-1069, DMN-1710, DMN-1785, DMN-1809
+test("moving an idle thread keeps the previous worker's outstanding drain", async () => {
+  const { test: daemon, kernel } = await started({
+    ...REAL,
+    threadHost: new URL("./disposing-host.ts", import.meta.url),
+  });
+  const user = client(daemon);
+  const [alpha, beta] = await workspaceIds(user);
+  if (!alpha || !beta) throw new Error("A worker handover needs two separate workspaces.");
+  const { id: threadId } = await user.call("threads.create", { workspace: { id: alpha } });
+  const thread = kernel.threads.require(threadId);
+  await thread.start();
+  const agentDir = join(daemon.dataDir, "pi-agent");
+  using old = disposal(agentDir, "disposing");
+  await user.call("threads.reorder", { threadId, workspaceId: beta });
+  await within("the original Pi worker to enter disposal", old.received);
+  let drained = false;
+  const again = thread.stop().then(() => {
+    drained = true;
+  });
+  try {
+    await user.call("threads.list", {});
+    expect(drained).toBe(false);
+  } finally {
+    old.notify();
+    await again;
+  }
+  expect(existsSync(join(agentDir, "disposed"))).toBe(true);
+});
+
 // spec: DMN-1710
 test("stopping the daemon waits for the model runtime's credential writes before the host goes", async () => {
   const { daemon, user, workspaceId } = await setup(undefined, {

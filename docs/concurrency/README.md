@@ -36,6 +36,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
 | Stop returns every waiting Pi draft once. Another window cannot add to the cleared queue while Stop waits for the turn to settle. | DMN-1068, DMN-1251, DMN-1723, DMN-1808. `hosts/thread.ts` say and stop, `pi/features/session-ops.ts` takeQueue |
+| A prompt waiting for startup cannot move to another workspace or revive a stopped thread. The next worker must wait for the old one to drain even after a move. | DMN-070, DMN-1069, DMN-1785, DMN-1809, PRT-085. `kernel/threads.ts` start, call, stop and rebind, `features/threads/manage.ts` reorder, `supervisor.ts` start |
 
 These are safety checks. They assume an intact SQLite file, one kernel
 owner of each data directory, and normal protocol peers. They make no
@@ -422,6 +423,41 @@ image, each refusal and the transcript after a new turn.
 
 ```text
 bun test --cwd ui packages/daemon/test/threads/host.test.ts -t 'cannot strand'
+```
+
+## Which worker owns a thread during startup?
+
+[lifetime.qnt](lifetime.qnt) has two workspaces and one thread,
+initially cold or running. A cold prompt waits for configuration
+before the supervisor starts a worker. There is one Stop and one move.
+The old worker can still be draining after a stop or a move. A later
+command can start a new one in the current folder.
+
+```text
+quint verify lifetime.qnt --backend tlc --step countLate --invariants safe # trace
+quint verify lifetime.qnt --backend tlc --step ignoreStop --invariants safe # trace
+quint verify lifetime.qnt --backend tlc --step dropDrain --invariants safe # trace
+quint verify lifetime.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify lifetime.qnt --backend tlc --step guarded --invariants noCancel # trace
+quint verify lifetime.qnt --backend tlc --step guarded --invariants noWait # trace
+quint verify lifetime.qnt --backend tlc --step guarded --invariants noRestart # trace
+```
+
+TLC exhausted 38 states at depth 7. Counting only calls already on
+the port permits a move while the prompt is waiting. Ignoring Stop
+until there is a worker lets the old request start one. Forgetting the
+drain on a move permits two writers. The covers reach cancellation, a
+start waiting on a drain and reuse in the new workspace after Stop.
+
+The first two replays hold the user configuration lookup and issue
+the competing request from another window. The third pauses a Pi worker
+inside disposal and checks that another stop still waits for the write.
+This models the supervisor's drain acknowledgement or deadline as the
+end of the old worker. It does not check filesystem durability or a
+helper process that outlives that worker.
+
+```text
+bun test --cwd ui packages/daemon/test/threads/manage.test.ts packages/daemon/test/threads/host.test.ts -t 'cold prompt waiting|keeps the previous worker'
 ```
 
 ## Can an inspection prevent a restart?

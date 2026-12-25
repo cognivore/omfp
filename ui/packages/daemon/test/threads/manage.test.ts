@@ -165,6 +165,56 @@ test("deleting a thread removes it, its session files and its place", async () =
   expect(await failure(user.call("threads.delete", { threadId: first.id }))).toBe("not_found");
 });
 
+// spec: DMN-1069, DMN-070, DMN-1809, PRT-085
+test.each(["move", "stop"] as const)("a cold prompt waiting for configuration races a %s", async (action) => {
+  const { test: daemon, kernel } = await started();
+  const writer = client(daemon, "writer");
+  const owner = client(daemon, "owner");
+  const [alpha, beta] = await workspaceIds(writer);
+  if (!alpha || !beta) throw new Error("The startup race needs two separate workspaces.");
+  const { id: threadId } = await writer.call("threads.create", { workspace: { id: alpha } });
+  const thread = kernel.threads.require(threadId);
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ready = kernel.user.ready.bind(kernel.user);
+  kernel.user.ready = async () => {
+    kernel.user.ready = ready;
+    waiting.resolve();
+    await release.promise;
+    await ready();
+  };
+  const sent = Promise.allSettled([writer.call("thread.prompt", { threadId, text: "for alpha" })]);
+  try {
+    await within("the cold start to ask for the user configuration", waiting.promise);
+    expect(thread.hostState).toBe("stopped");
+    if (action === "move") {
+      const result = await Promise.allSettled([owner.call("threads.reorder", { threadId, workspaceId: beta })]);
+      release.resolve();
+      expect((await sent)[0]?.status).toBe("fulfilled");
+      expect(thread.row.workspaceId).toBe(alpha);
+      expect(result[0]).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+    } else {
+      expect(await owner.call("thread.stop", { threadId })).toEqual({ threadIds: [threadId] });
+      release.resolve();
+      expect((await sent)[0]).toMatchObject({
+        status: "rejected",
+        reason: { failure: { error: { code: "conflict" } } },
+      });
+      expect(thread.hostState).toBe("stopped");
+      expect(thread.state.transcript).toHaveLength(0);
+      await owner.call("threads.reorder", { threadId, workspaceId: beta });
+      await writer.call("thread.prompt", { threadId, text: "for beta" });
+      expect(thread.row.workspaceId).toBe(beta);
+    }
+    expect(thread.calls).toBe(0);
+    expect(thread.sending()).toBe(false);
+  } finally {
+    kernel.user.ready = ready;
+    release.resolve();
+    await sent;
+  }
+});
+
 // spec: DMN-282
 // spec: DMN-1069
 test("threads.reorder moves a thread within its workspace and into another one", async () => {

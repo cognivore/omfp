@@ -11,8 +11,9 @@
  *
  * For the idle reaper (`features/lifecycle.ts`, DMN-034) a thread knows its subscriptions (PRT-025): watching it, or
  * only keeping it (`watch: false`, PRT-222), when it was last used (an event, a call of its host, a subscription that
- * ended or stopped watching) and how many calls of its host are in flight. Once the daemon shuts down (`close`), its
- * host does not start again. A thread whose host is stopped and that nothing follows can `release` its conversation
+ * ended or stopped watching) and how many calls of its host are in flight, including startup (DMN-1069). A stop
+ * cancels starts still waiting for the user host, before the supervisor takes over (DMN-1809). Once the daemon shuts
+ * down (`close`), its host does not start again. A stopped thread that nothing follows can `release` its conversation
  * (DMN-365): its topic starts over empty in a new epoch and is hydrated from the session file again when next shown.
  */
 
@@ -99,6 +100,7 @@ export class ThreadRuntime {
   /** The images of the topic, which its events carry by reference (DMN-1697). */
   readonly #images: ThreadImages;
   #host: Host | undefined;
+  #stops = 0;
   #offer: Harness["initial"];
   offers(key: keyof typeof Operations): boolean {
     return this.#offer.has(key);
@@ -261,11 +263,11 @@ export class ThreadRuntime {
 
   /**
    * Moves the thread to `workspace` (the kernel's `threads.move`): its host stops, and its next start runs in the new
-   * workspace's folder; its topic log and session stay.
+   * workspace's folder; its topic log and session stay. Keep the supervisor so a new worker waits for the old
+   * one's drain (DMN-1785). The init function and port handlers read the workspace at each launch.
    */
   rebind(workspace: WorkspaceRuntime): void {
     this.stop();
-    this.#host = undefined;
     this.#workspace = workspace;
     this.row.workspaceId = workspace.id;
   }
@@ -355,9 +357,12 @@ export class ThreadRuntime {
     if (this.#closed !== undefined) throw this.#closed;
     if (!this.authorized) throw this.#reserved();
     if (this.#host?.state === "running") return this.#host;
+    const stops = this.#stops;
     await this.context.readyForHost();
     if (!this.authorized) throw this.#reserved();
     if (this.#closed !== undefined) throw this.#closed;
+    if (stops !== this.#stops)
+      throw new RpcFailure("conflict", "This thread stopped during startup. Nothing was sent. Try again to start it.");
     const host = this.#host ?? this.#createHost();
     this.#host = host;
     if (host.state === "running") return host;
@@ -415,23 +420,25 @@ export class ThreadRuntime {
   async call(method: string, params: unknown, deadlineMs?: number): Promise<unknown> {
     if (method === Conversation.say.name || method === Conversation.stop.name) this.requireIndependent();
     this.context.harness.initial.require(method);
-    const host = this.row.swarmId || liveOnly.has(method) ? this.#host : await this.start();
-    if (host?.state !== "running") throw new RpcFailure("conflict", `thread ${this.id} is not running`);
-    return this.#callHost(host, method, params, deadlineMs);
+    if (!this.row.swarmId && !liveOnly.has(method)) return this.#callHost("start", method, params, deadlineMs);
+    if (this.#host?.state !== "running") throw new RpcFailure("conflict", `thread ${this.id} is not running`);
+    return this.#callHost(this.#host, method, params, deadlineMs);
   }
 
-  async #callHost(host: Host, method: string, params: unknown, deadlineMs?: number): Promise<unknown> {
-    if (host !== this.#host || host.state !== "running")
-      throw new RpcFailure(
-        "conflict",
-        "The thread stopped before dispatch. Nothing changed. Start the thread and try again.",
-      );
-    this.#offer.require(method);
+  async #callHost(target: Host | "start", method: string, params: unknown, deadlineMs?: number): Promise<unknown> {
+    // Reserve the call before the first wait. A move must not redirect a cold prompt to another workspace.
     const prompt = method === Conversation.say.name;
     if (prompt) this.#prompts++;
     this.#calls++;
     this.#used();
     try {
+      const host = target === "start" ? await this.start() : target;
+      if (host !== this.#host || host.state !== "running")
+        throw new RpcFailure(
+          "conflict",
+          "The thread stopped before dispatch. Nothing changed. Start the thread and try again.",
+        );
+      this.#offer.require(method);
       return await host.call(method, params, deadlineMs);
     } catch (error) {
       throw hostFailure(error, "thread_failed");
@@ -466,6 +473,7 @@ export class ThreadRuntime {
 
   /** Terminates the thread's host, if any runs, once it ended its shell commands; resolves when it is gone. */
   stop(): Promise<void> {
+    this.#stops++;
     const host = this.#host;
     if (!host) return Promise.resolve();
     const changed = host.state !== "stopped";
