@@ -249,24 +249,29 @@ test.each(["failure", "abort", "worker stop", "command then stop"] as const)(
   },
 );
 
-// spec: DMN-992, DMN-1811
-test("a stopped job does not restart its worker to deliver a stale first prompt", async () => {
-  const s = await setup();
-  s.declared.apply(s.workspaceId, registry({ one: job({ prompt: { text: "original", thread: "new" } }) }));
-  let starts = 0;
-  const unsubscribe = s.k.threads.onEvent((thread, event) => {
-    if (event.kind === "process" && event.state.state === "running" && ++starts === 1) void thread.stop();
-  });
-  try {
-    const [result] = await Promise.allSettled([s.declared.run(s.workspaceId, "one", { kind: "user" })]);
-    expect(starts).toBe(1);
-    expect(result).toMatchObject({ status: "rejected", reason: { code: "conflict" } });
-    expect(view(s.log.state, "one").lastRun).toMatchObject({ status: "failed", threadId: null });
-    expect(s.k.threads.list()).toHaveLength(0);
-  } finally {
-    unsubscribe();
-  }
-});
+// spec: DMN-992, DMN-993, DMN-1811, DMN-1817
+test.each(["none", "model", "thinking"] as const)(
+  "a stopped job does not restart its worker for the first prompt or settings (%s)",
+  async (setting) => {
+    const s = await setup();
+    const settings = { none: {}, model: { model: "fake/unavailable" }, thinking: { thinkingLevel: "low" } } as const;
+    const prompt = { text: "original", thread: "new", ...settings[setting] } as const;
+    s.declared.apply(s.workspaceId, registry({ one: job({ prompt }) }));
+    let starts = 0;
+    const unsubscribe = s.k.threads.onEvent((thread, event) => {
+      if (event.kind === "process" && event.state.state === "running" && ++starts === 1) void thread.stop();
+    });
+    try {
+      const [result] = await Promise.allSettled([s.declared.run(s.workspaceId, "one", { kind: "user" })]);
+      expect(starts).toBe(1);
+      expect(result).toMatchObject({ status: "rejected", reason: { code: "conflict" } });
+      expect(view(s.log.state, "one").lastRun).toMatchObject({ status: "failed", threadId: null });
+      expect(s.k.threads.list()).toHaveLength(0);
+    } finally {
+      unsubscribe();
+    }
+  },
+);
 
 // spec: DMN-992, DMN-1811
 test("a reused job cannot take a competing window's failure as its own result", async () => {

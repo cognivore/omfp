@@ -3,7 +3,8 @@
  * each workspace's jobs come from its host's registry (`ctx.jobs.define` in `init.ts` or an eval) and are applied by
  * name; schedules (DMN-323, DMN-325) run on an injectable {@link Clock}, services are kept running with backoff
  * (DMN-326), command runs run on the {@link JobEngine} (DMN-327), prompt runs prompt a thread with the prompt's
- * settings (DMN-992, DMN-993) and tool list (DMN-1320). A handled command finishes on its receipt (DMN-1812).
+ * settings (DMN-992, DMN-993, DMN-1817) and tool list (DMN-1320). A handled command finishes on its receipt
+ * (DMN-1812).
  * A `run` job runs its code in the workspace host (DMN-991). Every run is stored
  * (DMN-330), and each workspace has its `jobs/<id>` topic (DMN-336) and its counts (DMN-335). `jobs.enable` overrides
  * a job's `enabled` in memory (PRT-350). A prompt run is a `job` span of its own, the prompt's trace inside it, and
@@ -927,7 +928,7 @@ export class DeclaredJobs {
     try {
       accepted = await context.with(trace.setSpan(context.active(), span), async () => {
         await thread.start();
-        if (created) await this.#applySettings(space, name, thread, prompt);
+        if (created) await this.#applySettings(space, name, setup.readyThreadId, prompt);
         return setup.say({ text: prompt.text, when: "alone" });
       });
     } catch (error) {
@@ -973,9 +974,10 @@ export class DeclaredJobs {
 
   /**
    * The prompt's settings on a thread the run created (DMN-993): its approval mode stored for the thread, its model
-   * (`provider/id`) and thinking level set as `thread.set_model` / `thread.set_thinking` set them.
+   * (`provider/id`) and thinking level set as `thread.set_model` / `thread.set_thinking` set them. Resolve the
+   * reserved ID at each synchronous dispatch. Both methods would start another worker after a stop (DMN-1817).
    */
-  async #applySettings(space: Space, name: string, thread: ThreadRuntime, prompt: JobPrompt): Promise<void> {
+  async #applySettings(space: Space, name: string, readyThreadId: () => string, prompt: JobPrompt): Promise<void> {
     const as: CallContext = {
       client: `job/${name}`,
       connection: null,
@@ -986,18 +988,18 @@ export class DeclaredJobs {
       if (!isApprovalMode(approvalMode)) {
         throw new RpcFailure("bad_request", `job ${name}: unknown approval mode \`${approvalMode}\``);
       }
-      rememberApprovalMode(this.#k, thread.id, approvalMode);
+      rememberApprovalMode(this.#k, readyThreadId(), approvalMode);
     }
     if (model !== null && model !== undefined) {
       const slash = model.indexOf("/");
       if (slash <= 0 || slash === model.length - 1) {
         throw new RpcFailure("bad_request", `job ${name}: the model \`${model}\` is not \`provider/id\``);
       }
-      const params = { threadId: thread.id, provider: model.slice(0, slash), modelId: model.slice(slash + 1) };
+      const params = { threadId: readyThreadId(), provider: model.slice(0, slash), modelId: model.slice(slash + 1) };
       await this.#k.methods.call("thread.set_model", params, as);
     }
     if (thinkingLevel !== null && thinkingLevel !== undefined) {
-      await this.#k.methods.call("thread.set_thinking", { threadId: thread.id, level: thinkingLevel }, as);
+      await this.#k.methods.call("thread.set_thinking", { threadId: readyThreadId(), level: thinkingLevel }, as);
     }
   }
 

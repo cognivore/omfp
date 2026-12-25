@@ -13,9 +13,9 @@
  * only keeping it (`watch: false`, PRT-222), when it was last used (an event, a call of its host, a subscription that
  * ended or stopped watching) and how many calls of its host are in flight, including startup (DMN-1069). A stop
  * cancels starts still waiting for the user host, before the supervisor takes over (DMN-1809). A creator or job
- * reserves its prompt across setup and can only send it to the worker it prepared (DMN-1811). Once the daemon shuts
- * down (`close`), its host does not start again. A stopped thread that nothing follows can `release` its conversation
- * (DMN-365): its topic starts over empty in a new epoch and is hydrated from the session file again when next shown.
+ * reserves its prompt across setup. Only its original worker may take the settings and prompt (DMN-1811, DMN-1817).
+ * After daemon shutdown (`close`) its host cannot start again. A stopped thread that nothing follows can `release`
+ * its conversation (DMN-365). Its topic starts over empty in a new epoch, hydrated on demand from the session file.
  */
 
 import { mkdirSync } from "node:fs";
@@ -416,18 +416,27 @@ export class ThreadRuntime {
     const owner: PromptSetup = { state: "preparing" };
     this.#setup = owner;
     this.#beginCall(true);
-    const { say } = asking(Conversation, (name, value, deadline) => {
+    const prepared = () => {
       const host = this.#host;
-      if (this.#setup !== owner || owner.state !== "preparing" || !host)
+      if (this.#setup !== owner || owner.state !== "preparing" || host?.state !== "running")
         throw new RpcFailure(
           "conflict",
           "The thread is no longer ready for this prompt. Nothing was sent. Start a new request to try again.",
         );
+      return host;
+    };
+    const { say } = asking(Conversation, (name, value, deadline) => {
+      const host = prepared();
       owner.state = "sent";
       return this.#callHost(host, name, value, deadline);
     });
     return {
       say,
+      // Take the ID at each settings dispatch. A stop or crash can invalidate setup between methods.
+      readyThreadId: () => {
+        prepared();
+        return this.id;
+      },
       [Symbol.dispose]: () => {
         if (this.#setup !== owner) return;
         this.#setup = undefined;

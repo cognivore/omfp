@@ -219,7 +219,7 @@ test.each(["admit", "stop"] as const)("the creator owns the first prompt until s
   }
 });
 
-// spec: DMN-1811, DMN-1717
+// spec: DMN-1811, DMN-1717, DMN-1817
 test("a prepared send cannot outlive its worker, be replayed or release a later owner's turn", async () => {
   const { test: daemon, kernel } = await started();
   const user = client(daemon);
@@ -235,16 +235,22 @@ test("a prepared send cannot outlive its worker, be replayed or release a later 
   const said = { text: "once", when: "alone" } as const;
   try {
     using old = thread.reservePrompt();
+    const check = old.readyThreadId;
+    expect(check()).toBe(threadId);
     // Kill the worker directly, bypassing admission to simulate an unexpected crash during setup.
     await host.call("thread.prompt", { text: "crash", when: "alone" });
     await within("the replacement worker to start", replacement.promise);
+    expect(check).toThrow("no longer ready");
     await expect(old.say(said)).rejects.toMatchObject({ code: "conflict" });
     old[Symbol.dispose]();
     using current = thread.reservePrompt();
     old[Symbol.dispose]();
+    expect(check).toThrow("no longer ready");
+    expect(current.readyThreadId()).toBe(threadId);
     await expect(old.say(said)).rejects.toMatchObject({ code: "conflict" });
     await expect(thread.conversation.say(said)).rejects.toMatchObject({ code: "conflict" });
     expect(await current.say(said)).toMatchObject({ promptId: "prompt-1" });
+    expect(current.readyThreadId).toThrow("no longer ready");
     await expect(current.say(said)).rejects.toMatchObject({ code: "conflict" });
   } finally {
     unsubscribe();

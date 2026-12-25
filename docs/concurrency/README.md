@@ -32,7 +32,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
 | A stopped run can inspect an unconfirmed push. Doing so must leave a store the next daemon can reopen, including when all 32 open-run positions are taken. | DMN-1740, DMN-1748, PRT-645. `swarm/book.ts` active, start and save, `swarm/control.ts` inspect, `swarm/dispatch.ts` control, `../../protocol/src/swarm.ts` swarmStatus |
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
-| A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
+| A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. Settings cannot revive a stopped worker. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811, DMN-1817. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
 | A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1812, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
 | A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1813. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
 | A turn can finish, fail or stop before the caller gets its prompt ID. Waiting on that ID must still give the original result, even if another turn has started. | AGT-345, DMN-1814. `hosts/thread.ts` say, `native/conversation.ts` say and start, `features/agents/wait.ts` SettledTimes |
@@ -416,6 +416,8 @@ one of three owners. A creator can roll back a failed start. A job
 deletes a thread it created if settings or the first prompt fail.
 A job reusing a thread must leave it in place. The other window can
 try to send a message, move the thread or stop the worker during setup.
+The new job applies its model and thinking level in separate calls.
+Both can start a worker when the original has gone.
 
 ```text
 quint verify first.qnt --backend tlc --step published --invariants kept # trace
@@ -423,24 +425,34 @@ quint verify first.qnt --backend tlc --step hostReady --invariants kept # trace
 quint verify first.qnt --backend tlc --step newOnly --invariants ownResult # trace
 quint verify first.qnt --backend tlc --step countLate --invariants safe # trace
 quint verify first.qnt --backend tlc --step revive --invariants safe # trace
+quint verify first.qnt --backend tlc --step wakeOnSettings --invariants safe # trace
+quint verify first.qnt --backend tlc --step wakeOnLevel --invariants safe # trace
 quint verify first.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify first.qnt --backend tlc --step guarded --invariants noStoppedSettings # trace
+quint verify first.qnt --backend tlc --step guarded --invariants noStoppedLevel # trace
+quint verify first.qnt --backend tlc --step guarded --invariants noConfigured # trace
 quint verify first.qnt --backend tlc --step guarded --invariants neverRemoved # trace
 quint verify first.qnt --backend tlc --step guarded --invariants neverAccepted # trace
 quint verify first.qnt --backend tlc --step guarded --invariants noReuse # trace
 quint verify first.qnt --backend tlc --step guarded --invariants noRetry # trace
 ```
 
-TLC exhausted 46 states at depth 6. Releasing the thread at publication
+TLC exhausted 58 states at depth 7. Releasing the thread at publication
 or host startup can lose an accepted message. Reserving only new threads
 can credit a reused job with another window's reply. Counting only the
 send allows a move during setup. Starting another worker for that send
-can undo a stop. The covers reach rollback, a move and message after
-admission, reuse and a retry after refusal.
+can undo a stop. Checking only at send time can still start a second
+worker for settings. The covers reach both stops, successful setup,
+rollback, a move and message after admission, reuse and a retry after
+refusal.
 
 The replays hold configuration or settings at the actual await, send
 from another window and examine the saved thread and job result. One
-listener stops a worker on its first running event. Deliberate deletion
-and failures after admission are outside this model.
+listener stops a worker on its first running event. Another stops Pi
+after the model switch and checks that the thinking setting never
+starts a replacement. A fresh request then applies both settings and
+succeeds. The model excludes deliberate deletion and failures after
+admission.
 
 ```text
 bun test --cwd ui packages/daemon/test/threads/manage.test.ts packages/daemon/test/jobs/declared.test.ts packages/daemon/test/jobs/protocol.test.ts -t 'creator owns the first|a reused job cannot|stopped job does not|cannot lose an accepted message'

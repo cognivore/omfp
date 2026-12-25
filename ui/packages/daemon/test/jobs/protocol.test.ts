@@ -31,18 +31,18 @@ function client(test: TestDaemon): Client {
   return created;
 }
 
-// spec: DMN-992, DMN-1723, DMN-1812, AGT-345
-test("a prompt job handled by Pi without a turn ends before a later stop or reuse", async () => {
-  const {
-    test: daemon,
-    k,
-    workspaceIds,
-  } = await jobsDaemon({
+function jobsWithPi() {
+  return jobsDaemon({
     threadHost: new URL("../../src/hosts/thread.ts", import.meta.url),
     workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
     model: { faux: new URL("../threads/faux-ops.ts", import.meta.url).pathname },
     timing: REAL_HOST_TIMING,
   });
+}
+
+// spec: DMN-992, DMN-1723, DMN-1812, AGT-345
+test("a prompt job handled by Pi without a turn ends before a later stop or reuse", async () => {
+  const { test: daemon, k, workspaceIds } = await jobsWithPi();
   const workspaceId = workspaceIds[0] ?? "";
   const job = "inspect";
   await k.workspaces.require(workspaceId).eval({
@@ -66,6 +66,59 @@ test("a prompt job handled by Pi without a turn ends before a later stop or reus
   const second = await run();
   expect(second.threadId).toBe(first.threadId);
   expect(await history()).toMatchObject([{ ...done, id: second.id }, done]);
+});
+
+// spec: DMN-992, DMN-993, DMN-1811, DMN-1817
+test("a stopped job does not apply the next setting on a replacement after a model switch", async () => {
+  const { test: daemon, k, workspaceIds } = await jobsWithPi();
+  const workspaceId = workspaceIds[0] ?? "";
+  const job = "settings";
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("settings", {prompt: {text: "report", thread: "new", model: "faux/faux-1", thinkingLevel: "off"}})',
+  });
+  const user = client(daemon);
+  let starts = 0;
+  let stops = 0;
+  const settings: string[] = [];
+  const unwatch = k.threads.onEvent((_, event) => {
+    if (event.kind === "process" && event.state.state === "running") starts++;
+  });
+  const unsubscribe = k.methods.onCalled((method, _params, _caller, error) => {
+    if (method !== "thread.set_model" && method !== "thread.set_thinking") return;
+    settings.push(method);
+    if (method === "thread.set_model" && error === undefined && stops === 0) {
+      const current = k.threads
+        .list()
+        .find((thread) => thread.row.createdBy.kind === "job" && thread.row.createdBy.job === job);
+      if (current) {
+        stops++;
+        void current.stop();
+      }
+    }
+  });
+  try {
+    const [result] = await Promise.allSettled([user.call("jobs.run", { workspaceId, job })]);
+    expect(stops).toBe(1);
+    expect(starts).toBe(1);
+    expect(settings).toEqual(["thread.set_model"]);
+    expect(result).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+    expect((await user.call("threads.list", {})).threads).toEqual([]);
+    expect((await user.call("jobs.runs", { workspaceId, job })).runs).toMatchObject([
+      { status: "failed", threadId: null },
+    ]);
+
+    user.subscribe(jobsTopic(workspaceId));
+    const retry = await user.call("jobs.run", { workspaceId, job });
+    const last = () => user.model.workspaceJobs.get(workspaceId)?.state.jobs.find((j) => j.name === job)?.lastRun;
+    await untilHosted(user, "the fresh job to finish", () => last()?.id === retry.id);
+    expect(last()).toMatchObject({ status: "succeeded", threadId: retry.threadId });
+    expect(settings).toEqual(["thread.set_model", "thread.set_model", "thread.set_thinking"]);
+    expect(starts).toBe(2);
+  } finally {
+    unsubscribe();
+    unwatch();
+  }
 });
 
 // spec: DMN-992, DMN-993, DMN-324, PRT-204
