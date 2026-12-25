@@ -37,6 +37,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1813. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
 | A turn can finish, fail or stop before the caller gets its prompt ID. Waiting on that ID must still give the original result, even if another turn has started. | AGT-345, DMN-1814. `hosts/thread.ts` say, `native/conversation.ts` say and start, `features/agents/wait.ts` SettledTimes |
 | A removed or returned native draft cannot inherit another turn's reply. Queued work stranded by lost contact must fail its waits without an automatic resend. | AGT-345, DMN-1729, DMN-1772, DMN-1815. `native/conversation.ts` queue, run and stop, `features/agents/wait.ts` SettledTimes |
+| One child result goes to one waiting call. A cancelled call cannot read a result. A second wait can receive another matching child or learn that none remain. | AGT-345, AGT-382, AGT-383, DMN-1816. `features/subagents.ts` wait and end, `features/agents/wait.ts` WaitCancels and threadWait |
 | A job that reuses a thread must leave a user's turn alone once the agent has begun preparing it. If the run is due, record a busy skip. If started by hand, return a conflict without recording a failed run. | DMN-324, DMN-992. `features/jobs/declared.ts` startPrompt, follow and isBusy, `kernel/threads.ts` callHost, `hosts/thread.ts` say and `pi/features/conventions.ts` before_agent_start |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
@@ -764,6 +765,45 @@ request IDs and clocks jumping apart after a restart remain outside it.
 ```text
 bun test --cwd ui packages/daemon/test/peer/inbox.test.ts
 ```
+
+## Which wait gets the child result?
+
+[waits.qnt](waits.qnt) has two calls to one busy parent. They can
+arrive before or after a child is stopped. A cancellation can
+come first, the second call can reuse a live wait ID, and a sibling
+may still be running. Saving the child's result, notifying the
+parent's card and unwinding the failed startup are separate events.
+
+```text
+quint verify waits.qnt --backend tlc --step beforeCancel --invariants safe # trace
+quint verify waits.qnt --backend tlc --step deferred --invariants single # trace
+quint verify waits.qnt --backend tlc --step dropBoth --invariants safe # trace
+quint verify waits.qnt --backend tlc --step replaceActive --invariants safe # trace
+quint verify waits.qnt --backend tlc --step rewrite --invariants safe # trace
+quint verify waits.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify waits.qnt --backend tlc --step guarded --invariants noEarly # trace
+quint verify waits.qnt --backend tlc --step guarded --invariants noSibling # trace
+quint verify waits.qnt --backend tlc --step guarded --invariants noLate # trace
+quint verify waits.qnt --backend tlc --step guarded --invariants noDuplicate # trace
+quint verify waits.qnt --backend tlc --step neverWake --temporal stranded # trace
+quint verify waits.qnt --backend tlc --step guarded --temporal progress # complete
+```
+
+TLC exhausted 174 states at depth 8.
+Deferring ownership to the card update can give both calls the
+same result. The other controls consume a result after cancellation,
+drop a live sibling, replace an active wait, overwrite a stopped
+child's result or strand a waiter. Progress assumes weak fairness,
+both calls arriving and any matching sibling finishing. This model
+covers one parent lifetime, one cancellation within its retention
+window and no failed database writes.
+
+`test/subagents/waits.test.ts` issues calls through the kernel
+registry, checks the returned results and reads the stored delivery
+flag. It holds a history read open during cancellation and releases
+a child's startup after Stop. `test/agents/dialogs.test.ts` also
+checks caller isolation, repeated cancellation, expiry and cleanup
+after a wait ID has been reused.
 
 ## Which reports has a parent received?
 

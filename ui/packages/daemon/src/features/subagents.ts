@@ -16,7 +16,8 @@
  *
  * - the parent's `task` card hears it (a `tool_execution_update` of the call, PRT-391), as it hears each tool call of
  *   the child (`progress`);
- * - its result reaches the parent once (AGT-382, AGT-383): a `task_wait` waiting for it (`subagents.wait`); else, unless
+ * - its result reaches the parent once (AGT-382, AGT-383, DMN-1816): the oldest matching `task_wait` claims it
+ *   before the card update. Otherwise, unless
  *   the parent is archived, a `subagent_result` message (`subagents.deliver`) that starts a turn of its agent (its
  *   host started when needed) once the parent's run settled and the turn of an earlier delivery ended, the results
  *   ending meanwhile together in one message, unless a `task_wait` took them first;
@@ -138,7 +139,8 @@ interface Child {
 /** A `subagents.wait` call waiting for the next result of some children. */
 interface Waiter {
   readonly matches: (child: Child) => boolean;
-  resolve(children: Child[] | undefined): void;
+  readonly remaining: Set<string>;
+  resolve(result: Child | "exhausted" | undefined): void;
 }
 
 const registries = new WeakMap<KernelContext, Subagents>();
@@ -395,6 +397,9 @@ class Subagents {
           child.rootId,
         );
       this.children.set(thread.id, child);
+      for (const waiter of this.#waiters.get(parent.id) ?? []) {
+        if (waiter.matches(child)) waiter.remaining.add(thread.id);
+      }
       return { thread, child };
     });
     this.#updateCard(parent.id, toolCallId);
@@ -424,41 +429,51 @@ class Subagents {
         "No results were consumed. Check the wait ID and child names or omit the list to wait for all children.",
       );
     const { ids, waitId } = input;
-    const matches = (child: Child) => ids === undefined || ids.includes(child.threadId) || ids.includes(child.key);
-    const mine = [...this.children.values()].filter((child) => child.parentId === caller && matches(child));
-    const pending = mine.filter((child) => child.status !== null && !child.delivered);
-    if (pending.length > 0) {
-      this.#delivered(pending);
-      return answer(pending, "");
-    }
-    if (mine.some((child) => child.status === null)) {
-      const { promise, resolve } = Promise.withResolvers<Child[] | undefined>();
-      const waiters = this.#waiters.get(caller) ?? new Set();
-      this.#waiters.set(caller, waiters);
-      // Leaves the set as it is answered: a result ending in the same tick finds no wait already answered.
-      const waiter: Waiter = {
-        matches,
-        resolve: (ended) => {
-          if (!waiters.delete(waiter)) return;
-          if (waiters.size === 0 && this.#waiters.get(caller) === waiters) this.#waiters.delete(caller);
-          resolve(ended);
-        },
-      };
-      waiters.add(waiter);
-      const registered =
-        waitId === undefined ? undefined : this.cancels.register(caller, waitId, () => waiter.resolve(undefined));
-      if (registered?.cancelled === true || this.#closing) waiter.resolve(undefined);
-      try {
-        const ended = await promise;
-        if (ended === undefined) return { text: "Wait interrupted.", results: [], interrupted: true };
-        return answer(ended, "");
-      } finally {
-        registered?.forget();
+    const selected = ids === undefined ? undefined : new Set(ids);
+    const matches = (child: Child) =>
+      child.parentId === caller && (!selected || selected.has(child.threadId) || selected.has(child.key));
+    const interrupted: WaitAnswer = { text: "Wait interrupted.", results: [], interrupted: true };
+    const exhausted = (): WaitAnswer => {
+      const ended = selected
+        ? [...this.children.values()].filter((child) => matches(child) && child.status !== null)
+        : [];
+      if (ended.length > 0) return answer(ended, "\n\n(This result was already delivered.)");
+      return { text: "Nothing to wait for: none of your subagents runs.", results: [] };
+    };
+    const { promise, resolve } = Promise.withResolvers<WaitAnswer>();
+    const waiters = this.#waiters.get(caller) ?? new Set<Waiter>();
+    const waiter: Waiter = {
+      matches,
+      remaining: new Set(),
+      resolve: (result) => {
+        if (!waiters.delete(waiter)) return;
+        if (waiters.size === 0 && this.#waiters.get(caller) === waiters) this.#waiters.delete(caller);
+        // Fix the answer at handoff. New children can start before this promise's continuation runs.
+        resolve(result === undefined ? interrupted : result === "exhausted" ? exhausted() : answer([result], ""));
+      },
+    };
+    // Reserve cancellation before claiming ready results or installing a waiter (DMN-1816).
+    const registered =
+      waitId === undefined ? undefined : this.cancels.register(caller, waitId, () => waiter.resolve(undefined));
+    try {
+      if (registered?.cancelled || this.#closing) return interrupted;
+      const pending: Child[] = [];
+      for (const child of this.children.values()) {
+        if (!matches(child)) continue;
+        if (child.status === null) waiter.remaining.add(child.threadId);
+        else if (!child.delivered) pending.push(child);
       }
+      if (pending.length > 0) {
+        this.#delivered(pending);
+        return answer(pending, "");
+      }
+      if (!waiter.remaining.size) return exhausted();
+      this.#waiters.set(caller, waiters);
+      waiters.add(waiter);
+      return await promise;
+    } finally {
+      registered?.forget();
     }
-    const ended = ids === undefined ? [] : mine.filter((child) => child.status !== null);
-    if (ended.length > 0) return answer(ended, "\n\n(This result was already delivered.)");
-    return { text: "Nothing to wait for: none of your subagents runs.", results: [] };
   }
 
   #load(): void {
@@ -598,6 +613,8 @@ class Subagents {
 
   /** `child` ended: its result is recorded now, then its card, its parent and its archive hear it. */
   #end(child: Child, thread: ThreadRuntime, status: EndStatus, error: string | undefined): void {
+    // A stop can end a child while its first prompt is starting. The late rejection cannot replace that result.
+    if (child.status !== null) return;
     const endedAt = Date.now();
     const { record, serialized } = resultRecord(child, thread.state, endedAt, status, error);
     this.k.store.db
@@ -606,29 +623,25 @@ class Subagents {
     child.status = status;
     child.currentToolIntent = undefined;
     child.result = record;
+    // Claim now, before another wait or a parent settlement can take this result. A losing wait
+    // remains live only while it can still receive a different matching child.
+    for (const waiter of this.#waiters.get(child.parentId) ?? []) {
+      if (!waiter.remaining.delete(child.threadId)) continue;
+      if (!child.delivered) {
+        this.#delivered([child]);
+        waiter.resolve(child);
+      } else if (waiter.remaining.size === 0) waiter.resolve("exhausted");
+    }
     // After the event that ended it, not inside it: archiving stops its host.
     queueMicrotask(() => {
       this.#updateCard(child.parentId, child.toolCallId);
-      this.#deliver(child);
-      this.#archive(child);
       const parent = this.k.threads.get(child.parentId);
+      if (parent && !child.delivered) this.#flush(parent);
+      this.#archive(child);
       const own = parent === undefined ? undefined : this.children.get(parent.id);
       // A parent that is itself a child may be done now that this one ended.
       if (parent !== undefined && own !== undefined) this.#check(own, parent);
     });
-  }
-
-  /** Gives `child`'s result to a `task_wait` waiting for it, else on its way as a message. */
-  #deliver(child: Child): void {
-    const parent = this.k.threads.get(child.parentId);
-    if (parent === undefined) return;
-    for (const waiter of this.#waiters.get(parent.id) ?? []) {
-      if (!waiter.matches(child)) continue;
-      this.#delivered([child]);
-      waiter.resolve([child]);
-      return;
-    }
-    this.#flush(parent);
   }
 
   /**

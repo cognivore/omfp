@@ -120,3 +120,21 @@ test("a cancel for a wait that already answered expires instead of staying", () 
   expect(cancels.register("thread-a", "w2", () => {}).cancelled).toBe(false);
   expect(cancels.pending).toBe(0);
 });
+
+// spec: AGT-345, AGT-383, DMN-1816
+test("cancel is idempotent and old cleanup cannot forget a later registration", () => {
+  const cancels = new WaitCancels();
+  let count = 0;
+  const end = () => count++;
+  const first = cancels.register("caller", "token", end);
+  cancels.cancel("caller", "token");
+  cancels.cancel("caller", "token");
+  expect(count).toBe(1);
+  first.forget();
+  const next = cancels.register("caller", "token", end);
+  first.forget();
+  cancels.cancel("caller", "token");
+  expect(count).toBe(2);
+  next.forget();
+  expect(cancels.pending).toBe(0);
+});

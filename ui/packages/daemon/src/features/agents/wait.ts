@@ -119,10 +119,10 @@ export const EARLY_CANCEL_MS = 60_000;
 /**
  * The running waits by caller and `waitId`, so an aborted `omfp_thread_wait` ends its kernel wait at once
  * (`agents.thread_wait_cancel`). A cancel that finds no running wait is kept for {@link EARLY_CANCEL_MS}, for a wait
- * still on its way to the kernel; one for a wait that already answered expires with it, so none is kept for good.
+ * still on its way to the kernel. A live registration belongs to one call, through cleanup (DMN-1816).
  */
 export class WaitCancels {
-  readonly #running = new Map<string, () => void>();
+  readonly #running = new Map<string, { readonly end: () => void; cancelled: boolean }>();
   /** Cancels that found no running wait, with when they arrived, oldest first. */
   readonly #early = new Map<string, number>();
 
@@ -130,10 +130,12 @@ export class WaitCancels {
 
   /** Ends wait `waitId` of thread `caller`, now or as soon as it starts (within {@link EARLY_CANCEL_MS}). */
   cancel(caller: string, waitId: string): void {
-    const key = `${caller} ${waitId}`;
-    const end = this.#running.get(key);
-    if (end !== undefined) {
-      end();
+    const key = JSON.stringify([caller, waitId]);
+    const active = this.#running.get(key);
+    if (active) {
+      if (active.cancelled) return;
+      active.cancelled = true;
+      active.end();
       return;
     }
     this.#expire();
@@ -142,12 +144,23 @@ export class WaitCancels {
   }
 
   /** Registers `end` for wait `waitId`; `cancelled` when a cancel came first. `forget` removes it. */
-  register(caller: string, waitId: string, end: () => void): { cancelled: boolean; forget(): void } {
+  register(caller: string, waitId: string, end: () => void): { readonly cancelled: boolean; forget(): void } {
     this.#expire();
-    const key = `${caller} ${waitId}`;
+    const key = JSON.stringify([caller, waitId]);
+    if (this.#running.has(key))
+      throw new RpcFailure(
+        "conflict",
+        "This caller already has an active wait with that ID. The original wait is unchanged. Choose another wait ID.",
+      );
     if (this.#early.delete(key)) return { cancelled: true, forget: () => {} };
-    this.#running.set(key, end);
-    return { cancelled: false, forget: () => this.#running.delete(key) };
+    const active = { end, cancelled: false };
+    this.#running.set(key, active);
+    return {
+      cancelled: false,
+      forget: () => {
+        if (this.#running.get(key) === active) this.#running.delete(key);
+      },
+    };
   }
 
   /** How many cancels are kept for waits not started (for tests). */
@@ -197,27 +210,31 @@ export async function threadWait(
     );
   }
   const thread = k.threads.require(threadId);
-  await thread.hydrate();
   const answer = (status: ThreadWaitAnswer["status"]): ThreadWaitAnswer => ({
     threadId,
     status,
     lastAssistantText: lastAssistantText(thread.state),
   });
-  const now = status(thread, settled, promptId);
-  if (now !== undefined) return answer(now);
   const { promise, resolve } = Promise.withResolvers<ThreadWaitAnswer>();
   const registered =
     waitId === undefined ? undefined : cancels.register(caller, waitId, () => resolve(answer("timeout")));
   if (registered?.cancelled) return answer("timeout");
-  const stop = k.threads.onThreadEvent(threadId, () => {
-    const reached = status(thread, settled, promptId);
-    if (reached !== undefined) resolve(answer(reached));
-  });
+  let stop: (() => void) | undefined;
   const timer = setTimeout(() => resolve(answer("timeout")), (seconds as number) * 1000);
   try {
+    // History loading can outlive the caller. A cancel or deadline must still release its wait.
+    const early = await Promise.race([thread.hydrate(), promise]);
+    if (early !== undefined) return early;
+    const now = status(thread, settled, promptId);
+    if (now !== undefined) resolve(answer(now));
+    else
+      stop = k.threads.onThreadEvent(threadId, () => {
+        const reached = status(thread, settled, promptId);
+        if (reached !== undefined) resolve(answer(reached));
+      });
     return await promise;
   } finally {
-    stop();
+    stop?.();
     clearTimeout(timer);
     registered?.forget();
   }
