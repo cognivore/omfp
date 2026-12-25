@@ -128,7 +128,7 @@ export class NativeConversation implements Does<typeof Conversation> {
       const draft = this.#take(edit);
       this.notices?.unsent(draft.promptId, "withdrawn");
       this.#queue();
-      return { removed: true };
+      return draft.message.images?.length ? { removed: true, images: [...draft.message.images] } : { removed: true };
     },
     queuePromote: (edit) => {
       this.#waiting.soon.push(this.#take(edit));
