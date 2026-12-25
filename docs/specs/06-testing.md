@@ -5,9 +5,11 @@ AI-assisted updates to swarm testing and concurrency checks by OpenAI Codex (GPT
 Test-driven development stays the default way of working (D-38): every requirement has an ID, and code exists because
 a test citing that ID asked for it. The implementation tests run with `bun test`.
 
-The [concurrency checks](../concurrency/README.md) pair finite Quint models with daemon replays.
-Use `nix develop .#models -c just check-models` for the separate TLC searches.
-The model runner uses Rust. The daemon replays run in `just test-ts` with the regular dev shell.
+The [concurrency checks](../concurrency/README.md) pair finite Quint models with daemon and UI tests.
+Use `nix develop .#models -c just check-models` for the separate TLC searches. The model runner uses Rust.
+Run the daemon and React tests with `just test-ts` and the headless browser journeys with `just test-e2e`
+in the regular dev shell. The [results](../concurrency/RESULTS.md) record the tested revisions, bounds,
+counterexamples and checks on the running application.
 
 ## Process
 
