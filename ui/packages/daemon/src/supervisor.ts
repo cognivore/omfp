@@ -7,7 +7,8 @@
  * session file, a workspace host runs `init.ts` again). Calls in flight fail with `host_restarted`. A host that keeps
  * failing (`maxRestarts` within `restartWindowMs`) stays `failed`: its calls and starts are refused with why until the
  * window has room again, so that using it never spends more starts than its budget (DMN-1717). The owner can join
- * or cancel a restart from the exit hook, before it spends a restart (DMN-1810).
+ * or cancel a restart from the exit hook, before it spends a restart (DMN-1810). A retry after refused setup
+ * spends a restart at launch too (DMN-1819), without an automatic restart's trace link.
  *
  * A Bun worker's `process.env` is the process's environment as the OS started it, without what the kernel set since
  * (DMN-1274): each worker gets a copy of the kernel's `process.env` as it is at the worker's start, so pi in every host
@@ -130,18 +131,18 @@ export class Host {
       const why = `${this.spec.name} keeps failing and is not started again yet: ${this.exit?.message}`;
       return Promise.reject(new RpcFailure(HOST_RESTARTED, why));
     }
-    if (this.current === "failed" && this.exit?.reason === "refused") this.restarts.push(this.now());
-    return this.schedule();
+    const retry = this.current === "failed" && this.exit?.reason === "refused";
+    return this.schedule(retry ? "retry" : undefined);
   }
 
   /** Reserve one start synchronously. A stop before launch cancels the reservation for every waiter. */
-  private schedule(cause?: Link): Promise<void> {
+  private schedule(restart?: Link | "retry"): Promise<void> {
     this.current = "starting";
     const generation = this.generation;
     const start = this.drained.then(() => {
       if (generation !== this.generation) throw this.cancelled();
-      if (cause !== undefined) this.restarts.push(this.now());
-      return this.spawn(cause);
+      if (restart !== undefined) this.restarts.push(this.now());
+      return this.spawn(restart === "retry" ? undefined : restart);
     });
     const tracked = start.finally(() => {
       if (this.starting === tracked) this.starting = undefined;

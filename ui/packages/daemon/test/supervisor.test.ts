@@ -1,4 +1,4 @@
-// Worker deadlines, drains and restarts (D-24, DMN-1717, DMN-1785, DMN-1810).
+// Worker deadlines, drains and restarts (D-24, DMN-1717, DMN-1785, DMN-1810, DMN-1819).
 // Real workers use real clocks. The tests wait on supervisor hooks and control when probe failures reach the owner.
 
 import { afterEach, expect, test } from "bun:test";
@@ -116,6 +116,91 @@ test.each([60_000, 100])(
     expect((await exits.next()).willRestart).toBe(false);
   },
 );
+
+// spec: DMN-1717, DMN-1810, DMN-1819
+test("only launching a retry after a refused init spends a restart", async () => {
+  for (const cancel of [true, false]) {
+    const starts = new Signals<number>();
+    const exits = new Signals<Exit>();
+    let inits = 0;
+    const host = new Host(
+      spec({
+        now: () => 0,
+        maxRestarts: 1,
+        deadlineMs: 5000,
+        heartbeatMs: 60_000,
+        init: () => {
+          if (++inits === 1) throw new RpcFailure("bad_request", "The setup was refused.");
+          return { tag: "t" };
+        },
+      }),
+      {
+        attach: () => {},
+        started: (_, spent) => starts.push(spent),
+        exited: (exit, willRestart) => exits.push({ exit, willRestart }),
+      },
+    );
+    hosts.push(host);
+    expect((await rejection(host.start())).code).toBe("bad_request");
+    expect(await exits.next()).toMatchObject({ exit: { reason: "refused" }, willRestart: false });
+    const retry = host.start();
+    expect(host.start() === retry).toBe(true);
+    if (cancel) {
+      await host.stop();
+      expect((await rejection(retry)).code).toBe(HOST_RESTARTED);
+      expect(inits).toBe(1);
+      await host.start();
+    } else await retry;
+    const spent = await starts.next();
+    expect(inits).toBe(2);
+    expect((await rejection(host.call("die", null))).code).toBe(HOST_RESTARTED);
+    expect({ spent, willRestart: (await exits.next()).willRestart }).toEqual({
+      spent: cancel ? 0 : 1,
+      willRestart: cancel,
+    });
+    if (cancel) {
+      expect(await starts.next()).toBe(1);
+      expect(await host.call("echo", "recovered")).toBe("recovered");
+    } else {
+      expect((await rejection(host.start())).code).toBe(HOST_RESTARTED);
+      expect(inits).toBe(2);
+    }
+    await host.stop();
+  }
+});
+
+// spec: DMN-1717
+test("a refusal and a late deadline from a replaced worker skip the call probe", async () => {
+  const calls: string[] = [];
+  const delayed = Promise.withResolvers<never>();
+  const started = new Signals<number>();
+  let generation = 0;
+  const host = new Host(spec({ heartbeatMs: 60_000, deadlineMs: 5000, maxRestarts: 1 }), {
+    attach(endpoint) {
+      const current = ++generation;
+      const call = endpoint.call.bind(endpoint);
+      endpoint.call = (method, params, deadline) => {
+        calls.push(`${current}/${method}`);
+        if (method === "delayed") return delayed.promise;
+        return call(method, params, deadline);
+      };
+    },
+    started: (_, spent) => started.push(spent),
+    exited: () => {},
+  });
+  hosts.push(host);
+  await host.start();
+  expect(await started.next()).toBe(0);
+  expect((await rejection(host.call("missing", null))).code).toBe("not_found");
+  expect(calls).toEqual(["1/init", "1/missing"]);
+  const old = rejection(host.call("delayed", null));
+  expect((await rejection(host.call("die", null))).code).toBe(HOST_RESTARTED);
+  expect(await started.next()).toBe(1);
+  delayed.reject(new RpcFailure(DEADLINE, "The first worker's deadline arrived after its replacement was ready."));
+  expect((await old).code).toBe(DEADLINE);
+  expect(await host.call("echo", "still here")).toBe("still here");
+  expect(calls).toEqual(["1/init", "1/missing", "1/delayed", "1/die", "2/init", "2/echo"]);
+});
 
 // spec: DMN-1717
 test.each(["heartbeat", "call"] as const)(
@@ -311,6 +396,10 @@ test("a host left failed is refused to calls, with why, until its restarts' wind
   }
   now = 1_000;
   expect(await host.call("echo", "after the window")).toBe("after the window");
+  expect(await starts.next()).toEqual({ tag: "t", started: 1 });
+  // Once the window has room, a fresh start after exhaustion leaves room for the first automatic restart.
+  await rejection(host.call("die", null));
+  expect((await exits.next()).willRestart).toBe(true);
   expect(await starts.next()).toEqual({ tag: "t", started: 1 });
 });
 

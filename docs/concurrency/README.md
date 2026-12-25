@@ -46,7 +46,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | Stop returns every waiting Pi draft once. Another window cannot add to the cleared queue while Stop waits for the turn to settle. | DMN-1068, DMN-1251, DMN-1723, DMN-1808. `hosts/thread.ts` say and stop, `pi/features/session-ops.ts` takeQueue |
 | A prompt waiting for startup cannot move to another workspace or revive a stopped thread. The next worker must wait for the old one to drain even after a move. | DMN-070, DMN-1069, DMN-1785, DMN-1809, PRT-085. `kernel/threads.ts` start, call, stop and rebind, `features/threads/manage.ts` reorder, `supervisor.ts` start |
 | A missed call deadline must leave a responsive worker alone. If both a call probe and a heartbeat report the same stalled worker, the replacement must survive the later report. | D-24, DMN-1717. `supervisor.ts` call, ping and fail |
-| A stop from a crash listener cancels the restart. A call joins the restart or starts a fresh worker after a stop. | DMN-1717, DMN-1785, DMN-1810. `supervisor.ts` fail, schedule and stop, `kernel/threads.ts` exited |
+| A stop from a crash listener cancels the restart. A call joins the restart or starts a fresh worker after a stop. A cancelled retry after refused setup costs no restart. | DMN-1717, DMN-1785, DMN-1810, DMN-1819. `supervisor.ts` fail, start, schedule and stop, `kernel/threads.ts` exited |
 | An old start can finish its preparation after a stop. Cleanup must leave the new worker in place for both callers. | DMN-1717. `supervisor.ts` schedule and launch |
 
 The safety checks assume an intact SQLite file, one kernel
@@ -677,19 +677,22 @@ bun test --cwd ui packages/daemon/test/threads/manage.test.ts packages/daemon/te
 
 ## Can a late ping kill the replacement?
 
-[probes.qnt](probes.qnt) starts when a call has missed its deadline.
-The supervisor checks whether the worker can still answer a ping. A
-regular heartbeat may also be waiting. Both probes refer to the same
-worker. There is room for one restart. The caller tries one echo after
-it gets the deadline error.
+[probes.qnt](probes.qnt) starts with a refusal or a missed deadline.
+Only a deadline from the current worker warrants a ping. A regular
+heartbeat may also be waiting. Both probes refer to the same worker.
+There is room for one restart. The caller tries one echo after the error.
 
 ```text
 quint verify probes.qnt --backend tlc --step ignoreMiss --invariants safe # trace
 quint verify probes.qnt --backend tlc --step alwaysFail --invariants safe # trace
 quint verify probes.qnt --backend tlc --step oldCall --invariants safe # trace
 quint verify probes.qnt --backend tlc --step oldBeat --invariants safe # trace
+quint verify probes.qnt --backend tlc --step probeRefusal --invariants safe # trace
+quint verify probes.qnt --backend tlc --step probeRetired --invariants safe # trace
 quint verify probes.qnt --backend tlc --step guarded --invariants safe # complete
 quint verify probes.qnt --backend tlc --step guarded --invariants noSlow # trace
+quint verify probes.qnt --backend tlc --step guarded --invariants noRefusal # trace
+quint verify probes.qnt --backend tlc --step guarded --invariants noRetired # trace
 quint verify probes.qnt --backend tlc --step guarded --invariants noSolo # trace
 quint verify probes.qnt --backend tlc --step guarded --invariants noLateBeat # trace
 quint verify probes.qnt --backend tlc --step guarded --invariants noLateCall # trace
@@ -702,21 +705,24 @@ The restart and replacement models check the steps inside that change.
 The original worker stays responsive or stuck throughout this check.
 There is no owner stop or second independent crash.
 
-TLC exhausted 22 states at depth 4. Ignoring a missed ping can lose
+TLC exhausted 39 states at depth 5. Ignoring a missed ping can lose
 the echo when no heartbeat intervenes. Treating every late call as a
 crash replaces a responsive worker. Dropping the endpoint check or the
 generation check lets a second old failure kill the replacement.
-The witnesses require a slow but responsive worker, recovery without a
-heartbeat and both orders of the old failures.
+Two further controls probe a refusal or a retired worker. The witnesses
+require both skipped probes, a slow but responsive worker, recovery
+without a heartbeat and both orders of the old failures.
 
 The replay uses a real worker stuck in a synchronous loop. It tries
 the echo immediately, once with the heartbeat outside the test deadline.
 Another replay holds both failures at the RPC boundary, then releases
 the second after the new worker has answered init. It checks which probe
 triggered the restart, the launch count and the new worker's reply.
+A third replay counts calls for an ordinary error and for a deadline
+that only arrives after the original worker has gone.
 
 ```text
-bun test --cwd ui packages/daemon/test/supervisor.test.ts -t 'after a synchronous loop|a slow call that yields|a late ping'
+bun test --cwd ui packages/daemon/test/supervisor.test.ts -t 'after a synchronous loop|a slow call that yields|a late ping|a refusal and a late'
 ```
 
 ## What if the crash listener calls back into the supervisor?
@@ -1212,4 +1218,41 @@ before and after release.
 ```text
 bun test --cwd ui packages/daemon/test/views/views.test.ts packages/daemon/test/workspace/declarations.test.ts
 bun test --cwd ui packages/e2e/test/workspace.test.ts
+```
+
+## When does a requested retry count?
+
+[budget.qnt](budget.qnt) starts with one host that refused setup or
+exhausted its single restart. The refusal permits a retry on demand.
+Exhaustion blocks starts until the earlier restart leaves the window.
+A second caller can join. A stop before launch can cancel both calls.
+The next launched worker crashes, so the owner can observe whether a
+restart remains.
+
+```text
+quint verify budget.qnt --backend tlc --step early --invariants safe # trace
+quint verify budget.qnt --backend tlc --step freeRetry --invariants safe # trace
+quint verify budget.qnt --backend tlc --step chargeFresh --invariants safe # trace
+quint verify budget.qnt --backend tlc --step chargeJoin --invariants safe # trace
+quint verify budget.qnt --backend tlc --step bypass --invariants safe # trace
+quint verify budget.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify budget.qnt --backend tlc --step guarded --invariants noCancelled # trace
+quint verify budget.qnt --backend tlc --step guarded --invariants noPaidRetry # trace
+quint verify budget.qnt --backend tlc --step guarded --invariants noWindow # trace
+```
+
+The controls spend a restart before launch, make a retry free, charge
+a fresh start, charge the joining caller or admit a start before the
+window has room. The witnesses require cancellation followed by
+recovery, a paid shared retry and a fresh start after a refusal for
+lack of room. Time advances only to that window boundary. The restart
+and replacement models cover the hook, drain and waiter outcomes.
+
+TLC exhausted 47 states at depth 9. Two callers join one retry on
+the real supervisor. Cancelling it before launch previously spent the
+only restart. After the fix the next worker can recover once. Letting
+the retry launch instead spends the restart exactly once.
+
+```text
+bun test --cwd ui packages/daemon/test/supervisor.test.ts -t 'launching a retry|a host left failed'
 ```
