@@ -32,6 +32,8 @@ function finish(text: string, status = "completed") {
   event("turn/completed", { turn: { id: turnId, status } });
 }
 let initialized = false;
+let currentEffort = "medium";
+const supportedEfforts = ["low", "medium", "high", "xhigh", "max"];
 for await (const line of console) {
   const frame: unknown = JSON.parse(line);
   if (!isObject(frame)) throw new Error("Missing frame");
@@ -70,7 +72,11 @@ for await (const line of console) {
       if (frame.method === "thread/resume" && (bridge ? "excludeTurns" in params : params.excludeTurns !== true))
         throw new Error("Resume options did not match the advertised app-server.");
       const full = params.sandbox === "danger-full-access";
-      if (isObject(params.config)) tools = await connectTools(params.config.mcp_servers);
+      if (isObject(params.config)) {
+        if (isObject(params.config.mcp_servers)) tools = await connectTools(params.config.mcp_servers);
+        if (typeof params.config.model_reasoning_effort === "string")
+          currentEffort = params.config.model_reasoning_effort;
+      }
       if (bridge && bridge !== "startup-absent")
         event("mcpServer/startupStatus/updated", {
           name: "omfp",
@@ -79,15 +85,35 @@ for await (const line of console) {
         });
       const wrong = process.argv.includes("wrong");
       result({
-        thread: { id: wrong ? "other" : id, cwd: params.cwd },
+        thread: { id: wrong ? "other" : id, cwd: params.cwd, reasoningEffort: currentEffort },
         cwd: params.cwd,
         model: "fixture",
         modelProvider: "fixture",
+        reasoningEffort: currentEffort,
         approvalPolicy: params.approvalPolicy,
         sandbox: { type: full && !process.argv.includes("downgrade") ? "dangerFullAccess" : "workspaceWrite" },
       });
       break;
     }
+    case "model/list":
+      result({
+        data: process.argv.includes("no-effort")
+          ? []
+          : [
+              {
+                id: "fixture",
+                model: "fixture",
+                displayName: "Fixture",
+                isDefault: true,
+                defaultReasoningEffort: "medium",
+                supportedReasoningEfforts: supportedEfforts.map((reasoningEffort) => ({
+                  reasoningEffort,
+                  description: reasoningEffort,
+                })),
+              },
+            ],
+      });
+      break;
     case "mcpServerStatus/list": {
       if (!tools || params.threadId !== id || (bridge ? "serverName" in params : params.serverName !== "omfp"))
         throw new Error("Unexpected bridge");
@@ -124,6 +150,7 @@ for await (const line of console) {
     case "turn/start": {
       const text = Array.isArray(params.input) && isObject(params.input[0]) ? params.input[0].text : undefined;
       if (params.threadId !== id || typeof text !== "string") throw new Error("Wrong thread or inputs");
+      if (typeof params.effort === "string") currentEffort = params.effort;
       if (gate && text === "lose before receipt") {
         await waitForGate("receipt");
         process.exit(17);
@@ -145,6 +172,10 @@ for await (const line of console) {
         process.exit(17);
       }
       if (gate && text === "before follow-up") await waitForGate("end");
+      if (text === "effort?") {
+        finish(`effort=${currentEffort}`);
+        break;
+      }
       if (text.startsWith("tool:") && tools) {
         finish(await tools.invoke(text.slice(5)));
         break;
