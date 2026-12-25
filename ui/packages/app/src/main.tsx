@@ -21,6 +21,7 @@ import { INDEX_TOPIC } from "@omfp/protocol";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { TokenScreen } from "./frame/dialogs.tsx";
+import { browserDoor } from "./frame/door.ts";
 import { Frame } from "./frame/frame.tsx";
 import { browserNotifications } from "./frame/notifications.ts";
 import { browserPush } from "./frame/push.ts";
@@ -104,7 +105,11 @@ function Connection({ token, onToken }: { token: string; onToken: (token: string
   }
   return (
     <OmfpProvider host={host}>
-      <Frame {...(notifications === undefined ? {} : { notifications })} {...(push === undefined ? {} : { push })} />
+      <Frame
+        door={door}
+        {...(notifications === undefined ? {} : { notifications })}
+        {...(push === undefined ? {} : { push })}
+      />
     </OmfpProvider>
   );
 }
@@ -186,5 +191,6 @@ const worker = gallery
       desktop: hasNativeWebViews(),
     });
 const notifications = gallery ? undefined : browserNotifications(worker);
+const door = browserDoor({ location: window.location, fetch: (url, init) => window.fetch(url, init) });
 const push = browserPush(worker, pageStorage());
 createRoot(container).render(gallery ? <Gallery search={window.location.search} /> : <Root />);

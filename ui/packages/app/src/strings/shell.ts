@@ -114,6 +114,8 @@ export const shell = {
     unauthenticated: "The daemon rejected the access token. Open the link printed by `omfp daemon`.",
     versionMismatch: (message: string) => `The daemon speaks another protocol version: ${message}`,
     closed: "Disconnected from the daemon.",
+    signInExpired: "Your sign-in has expired.",
+    signIn: "Sign in",
     awaitingOne: "1 thread awaits input",
     awaitingMany: (count: number) => `${count} threads await input`,
     threadState: (title: string, state: string) => `${title}: ${state}`,
