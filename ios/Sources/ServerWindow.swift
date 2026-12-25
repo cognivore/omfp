@@ -24,6 +24,7 @@ final class ServerWindow: NSObject {
         let action: String
     }
 
+    let containerView: UIView
     let view: WKWebView
     private(set) var problem: Problem?
     private(set) var background = UIColor.systemBackground
@@ -35,6 +36,7 @@ final class ServerWindow: NSObject {
     @ObservationIgnored private let openWindow: ((Place) -> Void)?
     @ObservationIgnored private let moved: (Place) -> Void
     private var place: Place?
+    @ObservationIgnored private var guestManager: GuestWebViewManager?
     @ObservationIgnored private var loading = false
     @ObservationIgnored
     private var hiddenBars: [(UIView, (leading: [UIBarButtonItemGroup], trailing: [UIBarButtonItemGroup]))] = []
@@ -53,8 +55,29 @@ final class ServerWindow: NSObject {
         let configuration = WKWebViewConfiguration()
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
+        configuration.userContentController.addUserScript(HostBridgeScript.userScript(for: server))
         view = WKWebView(frame: .zero, configuration: configuration)
+        containerView = UIView(frame: .zero)
         super.init()
+        let manager = GuestWebViewManager(server: server, hostWebView: view)
+        guestManager = manager
+        configuration.userContentController.add(WeakScriptMessageHandler(self), name: HostBridgeScript.handlerName)
+
+        view.translatesAutoresizingMaskIntoConstraints = false
+        manager.overlayView.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(view)
+        containerView.addSubview(manager.overlayView)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            view.topAnchor.constraint(equalTo: containerView.topAnchor),
+            view.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            manager.overlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            manager.overlayView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            manager.overlayView.topAnchor.constraint(equalTo: view.topAnchor),
+            manager.overlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
         view.navigationDelegate = self
         view.uiDelegate = self
         view.scrollView.contentInsetAdjustmentBehavior = .never
@@ -144,6 +167,7 @@ final class ServerWindow: NSObject {
 
     func recover() {
         problem = nil
+        guestManager?.resetForHostReload()
         open(server.origin)
     }
 
@@ -227,6 +251,7 @@ extension ServerWindow: WKNavigationDelegate {
         loading = false
         problem = nil
         tellPage()
+        guestManager?.resetForHostReload()
     }
 
     func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error) { failed(error) }
@@ -279,6 +304,19 @@ private final class PlaceListener: NSObject, WKScriptMessageHandler {
     init(_ window: ServerWindow) { self.window = window }
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
         window?.heard(message)
+    }
+}
+
+extension ServerWindow: WKScriptMessageHandler {
+    func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Only OMFP's own top-level document may drive the native web view bridge (UI-682, DMN-182).
+        guard message.name == HostBridgeScript.handlerName,
+              message.frameInfo.isMainFrame,
+              let frameURL = message.frameInfo.request.url,
+              server.holds(frameURL),
+              let payload = message.body as? String
+        else { return }
+        guestManager?.handleBridgePayload(payload)
     }
 }
 
