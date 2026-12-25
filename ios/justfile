@@ -1,6 +1,6 @@
 # The iPhone app. Apple's tools must not see the Nix toolchain.
 xcrun := "env -u SDKROOT -u DEVELOPER_DIR -u CC -u LD /usr/bin/xcrun"
-team := "MF78YVT3K4"
+team := "22GNLKBRMV"
 
 test:
     {{xcrun}} swift test --package-path Core
