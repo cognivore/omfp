@@ -1,4 +1,4 @@
-// DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811, DMN-1817. A window knows
+// DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1911, DMN-1917. A window knows
 // the thread ID while a creator or a job is still preparing its send.
 module first {
   type Owner = Creator | NewJob | ReusedJob

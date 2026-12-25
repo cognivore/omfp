@@ -1,4 +1,4 @@
-// UI-064, UI-1080, UI-1727, UI-1774. Three submitted messages, a
+// UI-064, UI-1080, UI-1727, UI-1974. Three submitted messages, a
 // newer draft and one possible intervention between failed replies.
 module recovery {
   type Rule = Prepend | ArrivalOrder | DropNew | Reappear | LoseHistory | Guarded

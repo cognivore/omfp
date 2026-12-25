@@ -1,4 +1,4 @@
-// DMN-070, DMN-1069, DMN-1785, DMN-1809, PRT-085. One cold prompt, one
+// DMN-070, DMN-1069, DMN-1785, DMN-1909, PRT-085. One cold prompt, one
 // external Stop and a move between two workspaces. A stopped worker
 // may still be writing the session both workspaces would use.
 module lifetime {

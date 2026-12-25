@@ -121,7 +121,7 @@ test("a cancel for a wait that already answered expires instead of staying", () 
   expect(cancels.pending).toBe(0);
 });
 
-// spec: AGT-345, AGT-383, DMN-1816
+// spec: AGT-345, AGT-383, DMN-1916
 test("cancel is idempotent and old cleanup cannot forget a later registration", () => {
   const cancels = new WaitCancels();
   let count = 0;

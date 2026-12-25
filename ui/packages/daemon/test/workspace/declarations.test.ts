@@ -120,7 +120,7 @@ test("every declaration reaches the registry with its origin and absolute paths"
   });
 });
 
-// spec: DMN-1452, DMN-1820
+// spec: DMN-1452, DMN-1920
 test("reloading twice keeps declarations and evals without duplicates and renews code identities", async () => {
   const ws = workspace();
   const first = await declared(ws);
@@ -140,7 +140,7 @@ test("reloading twice keeps declarations and evals without duplicates and renews
   expect(await ws.call("live")).toBe("still");
 });
 
-// spec: DMN-974, DMN-1280, DMN-1818
+// spec: DMN-974, DMN-1280, DMN-1918
 test("only complete sets of window declarations cross a workspace reload, even when apply fails", async () => {
   const ws = workspace();
   const declare = (name: string) => `
@@ -290,7 +290,7 @@ test("views keep declaration order: the user's file, then the workspace's, then 
   expect(order(await ws.registry.when((registry) => order(registry).join() === reordered.join()))).toEqual(reordered);
 });
 
-// spec: DMN-991, DMN-1452, DMN-1820
+// spec: DMN-991, DMN-1452, DMN-1920
 test("a delayed start cannot use an identical function from a later declaration", async () => {
   const ws = workspace();
   const write = (value: string) =>
@@ -321,7 +321,7 @@ test("a delayed start cannot use an identical function from a later declaration"
   expect(await ws.call("seen")).toEqual(["replacement"]);
 });
 
-// spec: DMN-1715, DMN-1820
+// spec: DMN-1715, DMN-1920
 test("the kernel needs a host's exact code binding before accepting its registry", async () => {
   const ws = workspace();
   const registry = await declared(ws);

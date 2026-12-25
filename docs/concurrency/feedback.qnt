@@ -1,4 +1,4 @@
-// UI-064, UI-1080, UI-1727, UI-1768. Two different messages are
+// UI-064, UI-1080, UI-1727, UI-1968. Two different messages are
 // already in flight in one thread. The user can visit a second thread
 // and come back. Agent activity may already have started.
 module feedback {

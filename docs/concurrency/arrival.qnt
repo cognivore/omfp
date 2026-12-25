@@ -1,4 +1,4 @@
-// UI-1768, UI-1771, UI-1773. The first message was accepted. A
+// UI-1968, UI-1971, UI-1973. The first message was accepted. A
 // verified creation reply and the transcript need not reach the
 // desktop window together. The confirmation timer may expire first.
 module arrival {

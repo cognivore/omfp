@@ -1,4 +1,4 @@
-// UI-023, UI-030, UI-060, UI-1767, UI-1768, UI-1772. One desktop edit, an
+// UI-023, UI-030, UI-060, UI-1967, UI-1968, UI-1972. One desktop edit, an
 // optional model choice and the first send. A second handler can run
 // before the browser paints the cleared or read-only field.
 module composer {

@@ -1,4 +1,4 @@
-// AGT-382, AGT-383, DMN-1816. Two calls in registration order,
+// AGT-382, AGT-383, DMN-1916. Two calls in registration order,
 // a possible early cancellation, and a child stopped during setup.
 // The parent stays busy. A later card update cannot claim a result.
 module waits {

@@ -59,7 +59,7 @@ export function response(raw: unknown): InteractionResponse {
 const InteractionAnswer = struct({ interactionId: str, response, resolution });
 export type InteractionAnswer = decode.Of<typeof InteractionAnswer>;
 
-/** Worker-generated IDs also identify pending prompts on the ordered notice stream (DMN-1813, DMN-1814). */
+/** Worker-generated IDs also identify pending prompts on the ordered notice stream (DMN-1913, DMN-1914). */
 export function isPromptId(id: unknown): id is string {
   return typeof id === "string" && id.length > 0 && id.length <= 128 && id.trim() === id;
 }

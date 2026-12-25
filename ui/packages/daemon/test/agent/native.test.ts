@@ -49,7 +49,7 @@ function open() {
   return { agent, events, settled, turns, ...observed };
 }
 
-// spec: DMN-1729, DMN-1772, DMN-1815
+// spec: DMN-1729, DMN-1772, DMN-1915
 test("two windows cannot both take a draft in any order of edits, completion and Stop", async () => {
   const image = { type: "image", mimeType: "image/png", data: "AAAA" } as const;
   const draft = { text: "later", images: [image] };
@@ -117,7 +117,7 @@ test("two windows cannot both take a draft in any order of edits, completion and
   expect(seed).toBe(120);
 });
 
-// spec: DMN-1729, DMN-1813, DMN-1814
+// spec: DMN-1729, DMN-1913, DMN-1914
 test("failed admission is invisible, queued work is ordered and late output never reaches the next turn", async () => {
   const { agent, events, turns, settled, taken, continued, unsent } = open();
   await expect(agent.say({ text: "refused", when: "alone" })).rejects.toMatchObject({ code: "omp_error" });

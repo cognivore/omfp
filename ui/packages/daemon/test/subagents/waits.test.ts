@@ -1,4 +1,4 @@
-/** Overlapping task waits and cancellations at the kernel and SQLite boundary (AGT-382, AGT-383, DMN-1816). */
+/** Overlapping task waits and cancellations at the kernel and SQLite boundary (AGT-382, AGT-383, DMN-1916). */
 import { afterEach, expect, test } from "bun:test";
 import { SubagentKernelMethods, type WaitAnswer } from "../../src/agent/subagents.ts";
 import { AgentMethods } from "../../src/features/agents/contract.ts";
@@ -9,7 +9,7 @@ import { cleanup } from "../threads/support.ts";
 
 afterEach(cleanup);
 
-// spec: AGT-382, AGT-383, DMN-1816
+// spec: AGT-382, AGT-383, DMN-1916
 test("a stopped child's first result survives a late startup failure", async () => {
   const life = await lifecycle({});
   const { k } = life;
@@ -102,7 +102,7 @@ async function waiting(keys: readonly string[] = ["first"]) {
   };
 }
 
-// spec: AGT-382, AGT-383, DMN-1816
+// spec: AGT-382, AGT-383, DMN-1916
 test("a cancel preceding registration never consumes a child result, even if it is ready", async () => {
   const s = await waiting();
   await s.cancel("early");
@@ -115,7 +115,7 @@ test("a cancel preceding registration never consumes a child result, even if it 
   expect(s.delivered()).toBe(1);
 });
 
-// spec: AGT-382, AGT-383, DMN-1816
+// spec: AGT-382, AGT-383, DMN-1916
 test("only the oldest matching wait gets the child even if a new wait arrives before card delivery", async () => {
   const s = await waiting();
   const first = s.wait("oldest", ["first"]);
@@ -138,7 +138,7 @@ test("only the oldest matching wait gets the child even if a new wait arrives be
   expect(s.delivered()).toBe(1);
 });
 
-// spec: AGT-382, AGT-383, DMN-1816
+// spec: AGT-382, AGT-383, DMN-1916
 test.each(["before", "during"] as const)(
   "a matching sibling started %s the overlapping wait keeps it live",
   async (start) => {
@@ -153,7 +153,7 @@ test.each(["before", "during"] as const)(
   },
 );
 
-// spec: AGT-382, AGT-383, DMN-1816
+// spec: AGT-382, AGT-383, DMN-1916
 test("a duplicate wait ID cannot steal cancellation or leave a waiter to take the result", async () => {
   const s = await waiting();
   const pair = Promise.allSettled([s.wait("same"), s.wait("same")]);
@@ -166,7 +166,7 @@ test("a duplicate wait ID cannot steal cancellation or leave a waiter to take th
   expect((await s.wait("next")).results).toHaveLength(1);
 });
 
-// spec: AGT-345, DMN-1816
+// spec: AGT-345, DMN-1916
 test("a thread wait can be cancelled while it is still reading history", async () => {
   const s = await waiting();
   const reading = Promise.withResolvers<void>();
@@ -188,7 +188,7 @@ test("a thread wait can be cancelled while it is still reading history", async (
   }
 });
 
-// spec: AGT-345, DMN-1816
+// spec: AGT-345, DMN-1916
 test("a duplicate thread wait cannot displace the caller's original cancellation", async () => {
   const s = await waiting();
   const pair = Promise.allSettled([s.waitThread("same"), s.waitThread("same")]);

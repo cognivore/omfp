@@ -1,4 +1,4 @@
-// UI-095, UI-431, UI-1110, UI-1777. A person highlights a command
+// UI-095, UI-431, UI-1110, UI-1977. A person highlights a command
 // and its argument, then uses Tab or Enter. A live list update can
 // precede repaint. Restoring focus before running can call widget code.
 module choices {

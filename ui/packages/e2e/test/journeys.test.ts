@@ -1,5 +1,5 @@
 // The end-to-end journeys (06-testing.md): the web bundle served by an in-process daemon with the real hosts and a
-// scripted model, driven in headless Chromium through chromedriver. Includes live view changes (UI-431, UI-1110, UI-1777).
+// scripted model, driven in headless Chromium through chromedriver. Includes live view changes (UI-431, UI-1110, UI-1977).
 // Not part of `test:plain`: run them with `bun test packages/e2e` inside `nix develop` (chromedriver, Chromium).
 
 import { afterEach, expect, test } from "bun:test";
@@ -196,7 +196,7 @@ const WIDGET = `export default function Hello() {
 }
 `;
 
-// spec: UI-105, UI-431, UI-1110, UI-1777
+// spec: UI-105, UI-431, UI-1110, UI-1977
 test(
   "a workspace's init.ts adds a view with a widget; after an edit and a reload, the new view appears",
   async () => {

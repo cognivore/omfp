@@ -165,7 +165,7 @@ test("deleting a thread removes it, its session files and its place", async () =
   expect(await failure(user.call("threads.delete", { threadId: first.id }))).toBe("not_found");
 });
 
-// spec: DMN-211, DMN-1069, DMN-1811, PRT-085
+// spec: DMN-211, DMN-1069, DMN-1911, PRT-085
 test.each(["admit", "stop"] as const)("the creator owns the first prompt until setup ends (%s)", async (finish) => {
   const { test: daemon, kernel } = await started();
   const creator = client(daemon, "creator");
@@ -219,7 +219,7 @@ test.each(["admit", "stop"] as const)("the creator owns the first prompt until s
   }
 });
 
-// spec: DMN-1811, DMN-1717, DMN-1817
+// spec: DMN-1911, DMN-1717, DMN-1917
 test("a prepared send cannot outlive its worker, be replayed or release a later owner's turn", async () => {
   const { test: daemon, kernel } = await started();
   const user = client(daemon);
@@ -259,7 +259,7 @@ test("a prepared send cannot outlive its worker, be replayed or release a later 
   expect(thread.sending()).toBe(false);
 });
 
-// spec: DMN-070, DMN-1785, DMN-1810
+// spec: DMN-070, DMN-1785, DMN-1910
 test("a stop from the failure listener remains visible until fresh demand", async () => {
   const { test: daemon, kernel } = await started();
   const user = client(daemon);
@@ -287,7 +287,7 @@ test("a stop from the failure listener remains visible until fresh demand", asyn
   }
 });
 
-// spec: DMN-1069, DMN-070, DMN-1809, PRT-085
+// spec: DMN-1069, DMN-070, DMN-1909, PRT-085
 test.each(["move", "stop"] as const)("a cold prompt waiting for configuration races a %s", async (action) => {
   const { test: daemon, kernel } = await started();
   const writer = client(daemon, "writer");

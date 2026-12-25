@@ -1,9 +1,9 @@
 /**
  * `omfp_thread_wait` (AGT-345): waits until another thread is done instead of polling it. A thread
  * is done once it settled with no prompt in flight. Track worker acceptance on the ordered stream of turn events
- * so a delayed receipt cannot resurrect an ended turn (DMN-1814). With a `promptId` that `thread.prompt` (or
+ * so a delayed receipt cannot resurrect an ended turn (DMN-1914). With a `promptId` that `thread.prompt` (or
  * `threads.create`'s first message) answered, the wait ends once the
- * settlement closed its own run, excluding earlier native turns while the prompt is queued (DMN-1813). A `promptId` this daemon
+ * settlement closed its own run, excluding earlier native turns while the prompt is queued (DMN-1913). A `promptId` this daemon
  * does not know waits as without one. It ends early when the thread needs the user (a pending dialog or a waiting
  * card, DMN-911), failed or stopped, and after its timeout.
  */
@@ -45,7 +45,7 @@ export class SettledTimes {
     k.threads.onPrompt((thread, id, change) => {
       const prompts = this.#of(thread);
       if (change === "taken") prompts.running.add(id);
-      // These drafts have no turn of their own. The following queue update or settlement wakes the wait (DMN-1815).
+      // These drafts have no turn of their own. The following queue update or settlement wakes the wait (DMN-1915).
       else if (prompts.running.delete(id)) this.#remember(prompts, id, change === "withdrawn" ? "stopped" : "failed");
     });
     onPromptAccepted(k, (thread, { promptId, handled }) => {
@@ -119,7 +119,7 @@ export const EARLY_CANCEL_MS = 60_000;
 /**
  * The running waits by caller and `waitId`, so an aborted `omfp_thread_wait` ends its kernel wait at once
  * (`agents.thread_wait_cancel`). A cancel that finds no running wait is kept for {@link EARLY_CANCEL_MS}, for a wait
- * still on its way to the kernel. A live registration belongs to one call, through cleanup (DMN-1816).
+ * still on its way to the kernel. A live registration belongs to one call, through cleanup (DMN-1916).
  */
 export class WaitCancels {
   readonly #running = new Map<string, { readonly end: () => void; cancelled: boolean }>();

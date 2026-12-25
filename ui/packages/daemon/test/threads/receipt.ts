@@ -1,4 +1,4 @@
-/** Hold a real host's reply between the worker port and the kernel's prompt admission (DMN-1814). */
+/** Hold a real host's reply between the worker port and the kernel's prompt admission (DMN-1914). */
 import { activity } from "@omfp/core";
 import type { Client } from "../../../client/src/index.ts";
 import { SettledTimes, threadWait, WaitCancels } from "../../src/features/agents/wait.ts";

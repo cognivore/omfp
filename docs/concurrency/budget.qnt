@@ -1,4 +1,4 @@
-// DMN-1717, DMN-1810, DMN-1819. One restart per window. A setup
+// DMN-1717, DMN-1910, DMN-1919. One restart per window. A setup
 // refusal needs a requested retry. A crash that exhausted the previous
 // budget allows a fresh start once the window has room again.
 module budget {

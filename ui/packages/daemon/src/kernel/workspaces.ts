@@ -84,7 +84,7 @@ export const EMPTY_REGISTRY: Registry = {
 
 /**
  * The kernel needs named methods, lists of records and the code registrations it will send back to this
- * worker (DMN-1715, DMN-1820). Other fields stay as the host wrote them for the feature that consumes them.
+ * worker (DMN-1715, DMN-1920). Other fields stay as the host wrote them for the feature that consumes them.
  */
 export function parseRegistry(payload: unknown): Registry {
   const registry = isObject(payload) ? payload : {};

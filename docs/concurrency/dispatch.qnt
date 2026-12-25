@@ -1,4 +1,4 @@
-// DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1820. One start, one live
+// DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1920. One start, one live
 // reload or one worker recovery. Source equality does not imply the
 // closures captured the same values. Absent represents no invocation.
 module dispatch {

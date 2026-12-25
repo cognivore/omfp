@@ -165,7 +165,7 @@ function say(
         ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
         preflightResult: (disposition) => {
           started = true;
-          // A fast settlement can overtake the RPC reply. Tell the kernel which turn took this ID first (DMN-1814).
+          // A fast settlement can overtake the RPC reply. Tell the kernel which turn took this ID first (DMN-1914).
           if (disposition !== "handled") taken(accepted.promptId);
           // DMN-1750. Pi accepts before emitting agent_start. Post that event before
           // answering so a waiting swarm never sees an idle slot between the two.

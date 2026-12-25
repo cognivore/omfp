@@ -1,4 +1,4 @@
-// AGT-345, DMN-1729, DMN-1772, DMN-1815. Two identical drafts
+// AGT-345, DMN-1729, DMN-1772, DMN-1915. Two identical drafts
 // behind a provider request, including the gap before acceptance.
 module withdrawal {
   type Rule = IgnoreEdit | IgnoreAbort | IgnoreLoss | ByText | Guarded

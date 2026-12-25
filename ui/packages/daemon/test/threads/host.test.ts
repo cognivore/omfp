@@ -32,7 +32,7 @@ const REAL: Partial<DaemonOptions> = {
   timing: { deadlineMs: 10_000, heartbeatMs: 1_000, maxRestarts: 3, restartWindowMs: 60_000 },
 };
 
-// spec: AGT-345, DMN-1814
+// spec: AGT-345, DMN-1914
 test.each(["done", "stopped", "failed"] as const)(
   "a Pi prompt ending as %s before its receipt stays ended",
   async (end) => {
@@ -45,7 +45,7 @@ test.each(["done", "stopped", "failed"] as const)(
   },
 );
 
-// spec: AGT-345, DMN-1814
+// spec: AGT-345, DMN-1914
 test("a previous settlement during dispatch does not close the new Pi prompt", async () => {
   const { test: daemon, kernel } = await started(REAL);
   const user = client(daemon);
@@ -71,7 +71,7 @@ test("a previous settlement during dispatch does not close the new Pi prompt", a
   }
 });
 
-// spec: AGT-345, DMN-1814
+// spec: AGT-345, DMN-1914
 test("the receipt of a finished shell command stays done during the next turn", async () => {
   const { test: daemon, kernel } = await started(REAL);
   const user = client(daemon);
@@ -89,7 +89,7 @@ test("the receipt of a finished shell command stays done during the next turn", 
   expect(times.inFlight(thread)).toBe(true);
 });
 
-// spec: AGT-345, DMN-1814
+// spec: AGT-345, DMN-1914
 test("the last 256 ended receipts include commands and never evict a running prompt", async () => {
   const { test: daemon, kernel } = await started();
   const user = client(daemon);
@@ -654,7 +654,7 @@ test("a first message names the thread, then a generated title replaces the plac
   expect(user.model.index.threads.get(set.id)).toMatchObject({ title: "Mine", titleSource: "set" });
 });
 
-// spec: DMN-1069, DMN-1710, DMN-1785, DMN-1809
+// spec: DMN-1069, DMN-1710, DMN-1785, DMN-1909
 test("moving an idle thread keeps the previous worker's outstanding drain", async () => {
   const { test: daemon, kernel } = await started({
     ...REAL,

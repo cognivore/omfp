@@ -2,8 +2,8 @@
  * `omfp:header`, the selected thread's header (UI-030, UI-202): one row with the title (rename in place), the process
  * state, `N in background` while background work runs (UI-274), a tools mark for a thread with a tool list (UI-1241), the model as a brain button (its list ends with a login) and a `⋯` popover holding the rest: rename,
  * stop/restart, archive/unarchive/immediate delete (UI-026), the thinking level, context usage and session cost. For
- * the draft thread (UI-023, UI-1763, UI-1766, UI-1776): its Pi model and account, including discovery in progress.
- * Return to a message in progress as soon as the user chooses the model (UI-1772).
+ * the draft thread (UI-023, UI-1763, UI-1766, UI-1976): its Pi model and account, including discovery in progress.
+ * Return to a message in progress as soon as the user chooses the model (UI-1972).
  * When omp has no model it can use — its start failed saying so, or it lists no
  * model — it offers Log in (UI-388). A forked thread says where it comes from (UI-664). When a failed start's saved
  * model is not among the usable ones, it says so and offers them and Log in; only a pick changes it (UI-751).

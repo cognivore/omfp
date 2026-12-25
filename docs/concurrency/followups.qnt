@@ -1,4 +1,4 @@
-// AGT-345, DMN-1750, DMN-1813. Three accepted prompt IDs. Native
+// AGT-345, DMN-1750, DMN-1913. Three accepted prompt IDs. Native
 // workers run queued messages as separate turns, in either order
 // after promotion. A worker can stop before the next receipt.
 module followups {

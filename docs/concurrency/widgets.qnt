@@ -1,4 +1,4 @@
-// DMN-972, DMN-974, DMN-1290, DMN-1818. One host reload, one
+// DMN-972, DMN-974, DMN-1290, DMN-1918. One host reload, one
 // in-flight widget import. The old and replacement roots are disjoint.
 // The first fetch of this URL fixes its result for the browser.
 module widgets {

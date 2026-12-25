@@ -1,4 +1,4 @@
-/** L4: the draft thread (UI-023) in `omfp:chat` and `omfp:header` and account discovery (UI-1776) over a fake client. */
+/** L4: the draft thread (UI-023) in `omfp:chat` and `omfp:header` and account discovery (UI-1976) over a fake client. */
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { CallError } from "@omfp/client";
@@ -104,7 +104,7 @@ describe("draft thread", () => {
     }
   });
 
-  // spec: UI-1737, UI-1763, UI-1776
+  // spec: UI-1737, UI-1763, UI-1976
   test("the account picker opens during discovery and follows the original request through success, close or retry", async () => {
     for (const outcome of ["choose", "closed", "empty", "retry"] as const) {
       const { client, user, host } = setup(["harnesses.create", "harnesses.list"]);
@@ -372,7 +372,7 @@ describe("draft thread", () => {
     await waitFor(() => expect(document.activeElement === screen.getByTestId("composer-input")).toBe(true));
   });
 
-  // spec: UI-1767, UI-1768, UI-023, UI-030, UI-1773
+  // spec: UI-1967, UI-1968, UI-023, UI-030, UI-1973
   test("typing before choosing a model arms Start thread, then Enter explains the wait without sending twice", async () => {
     const { client, user, host, flush } = setup();
     await act(async () =>
@@ -414,7 +414,7 @@ describe("draft thread", () => {
     expect(client.callsTo("thread.prompt")).toHaveLength(0);
   });
 
-  // spec: UI-1768, UI-1771, UI-1773
+  // spec: UI-1968, UI-1971, UI-1973
   test.each(["stay", "leave", "leave on expiry"])(
     "a slow transcript respects the user's choice to %s when Sent expires",
     async (choice) => {
@@ -440,7 +440,7 @@ describe("draft thread", () => {
     },
   );
 
-  // spec: UI-1768, UI-1771, UI-1773
+  // spec: UI-1968, UI-1971, UI-1973
   test.each(["creation", "transcript"])(
     "a user moving focus during %s keeps it when the first reply arrives",
     async (phase) => {
@@ -468,7 +468,7 @@ describe("draft thread", () => {
     },
   );
 
-  // spec: UI-1768, UI-1771, UI-1773
+  // spec: UI-1968, UI-1971, UI-1973
   test("a late first receipt cannot confirm an outstanding follow-up in the newly listed chat", async () => {
     const { client, host, user, flush } = setup();
     await user.keyboard("start{Enter}");
@@ -487,7 +487,7 @@ describe("draft thread", () => {
     expect(screen.getByTestId("send-status").textContent).toBe("");
   });
 
-  // spec: UI-1771, UI-1773
+  // spec: UI-1971, UI-1973
   test("a switch before the loading view mounts also cancels the request for typing focus", async () => {
     const { client, host, user, flush } = setup();
     await user.keyboard("start{Enter}");
@@ -505,7 +505,7 @@ describe("draft thread", () => {
     expect(document.activeElement === screen.getByTestId("composer-input")).toBe(false);
   });
 
-  // spec: UI-1768, UI-1771, UI-1773
+  // spec: UI-1968, UI-1971, UI-1973
   test("leaving the loading thread cancels its request for typing focus", async () => {
     const { client, host, user, flush } = setup();
     await user.keyboard("start{Enter}");
@@ -521,7 +521,7 @@ describe("draft thread", () => {
     expect(document.activeElement === screen.getByTestId("composer-input")).toBe(false);
   });
 
-  // spec: UI-023, UI-1771, UI-1773
+  // spec: UI-023, UI-1971, UI-1973
   test.each(["send", "create"])(
     "a broken %s handler cannot leave an accepted first message available for a duplicate send",
     async (action) => {
@@ -547,7 +547,7 @@ describe("draft thread", () => {
     },
   );
 
-  // spec: UI-1769, UI-023, UI-1775
+  // spec: UI-1969, UI-023, UI-1975
   test("a lost first receipt warns that creation might have succeeded and never repeats it", async () => {
     const { client, host, user, clock } = setup();
     await user.type(screen.getByTestId("composer-input"), "is it there?");
@@ -571,7 +571,7 @@ describe("draft thread", () => {
     expect(client.callsTo("threads.create")).toHaveLength(1);
   });
 
-  // spec: UI-1769, UI-1775, UI-1770
+  // spec: UI-1969, UI-1975, UI-1970
   test("a late first failure cannot leave its reminder on a replacement draft", async () => {
     const { client, host, user } = setup();
     await user.keyboard("original{Enter}");
@@ -743,7 +743,7 @@ describe("draft thread", () => {
     });
   });
 
-  // spec: UI-023, UI-060, UI-1767, UI-1770
+  // spec: UI-023, UI-060, UI-1967, UI-1970
   test("an image alone lights up Start thread while it is being read and Enter reserves the destination", async () => {
     const { client, user } = setup();
     await act(async () =>
@@ -774,7 +774,7 @@ describe("draft thread", () => {
     ]);
   });
 
-  // spec: UI-023, UI-064, UI-1770
+  // spec: UI-023, UI-064, UI-1970
   test("reopening a submitted draft still waits for the image and keeps the message read-only", async () => {
     const { host, user, client } = setup();
     const slow = slowPngFile();
@@ -796,7 +796,7 @@ describe("draft thread", () => {
     ]);
   });
 
-  // spec: UI-023, UI-1770
+  // spec: UI-023, UI-1970
   test("an image read cannot redirect a submitted first message to another workspace", async () => {
     const { host, user, client } = setup();
     const slow = slowPngFile();
@@ -816,7 +816,7 @@ describe("draft thread", () => {
     expect(host.window.get(ERRORS).map(({ text }) => text)).toEqual([expect.stringMatching(/wait.*thread/i)]);
   });
 
-  // spec: UI-023, UI-1270, UI-1770
+  // spec: UI-023, UI-1270, UI-1970
   test("a failed attachment after Enter keeps the other images and text for review without sending a partial message", async () => {
     const { user, client, host } = setup();
     const bad = pngFile();
@@ -841,7 +841,7 @@ describe("draft thread", () => {
     });
   });
 
-  // spec: UI-023, UI-064, UI-1771, UI-1749
+  // spec: UI-023, UI-064, UI-1971, UI-1749
   test("a failed first prompt cannot overwrite a draft typed in the new thread before the reply", async () => {
     const { host, user, client, flush } = setup();
     await user.type(screen.getByTestId("composer-input"), "original{Enter}");
@@ -866,7 +866,7 @@ describe("draft thread", () => {
     expect(host.window.get(DRAFT_THREAD)).toBeUndefined();
   });
 
-  // spec: UI-023, UI-064, UI-1771
+  // spec: UI-023, UI-064, UI-1971
   test("a late first receipt leaves the chat the user has switched to selected", async () => {
     const { host, user, client } = setup();
     await user.type(screen.getByTestId("composer-input"), "start in the background{Enter}");
@@ -958,7 +958,7 @@ describe("draft thread", () => {
       images: [PNG],
     });
   });
-  // spec: UI-023, UI-1769, UI-1771, UI-1775
+  // spec: UI-023, UI-1969, UI-1971, UI-1975
   test("the reminder follows a verified surviving thread when its first prompt has an unknown outcome", async () => {
     const { client, host, user, flush } = setup();
     await user.keyboard("review{Enter}");
@@ -987,7 +987,7 @@ describe("draft thread", () => {
     expect(client.callsTo("thread.prompt")).toHaveLength(0);
   });
 
-  // spec: UI-023, UI-1769, UI-1771, UI-1775
+  // spec: UI-023, UI-1969, UI-1971, UI-1975
   test("a reply naming an old thread keeps the reminder with the original first draft", async () => {
     const { client, host, user } = setup();
     await user.keyboard("review{Enter}");
@@ -1003,7 +1003,7 @@ describe("draft thread", () => {
     expect(screen.getByTestId("send-status").textContent).toBe("");
   });
 
-  // spec: UI-023, UI-030, UI-064, UI-1771, UI-1775
+  // spec: UI-023, UI-030, UI-064, UI-1971, UI-1975
   test("a failed first prompt selects the surviving thread and retries its full draft without creating another", async () => {
     const { client, host, user, flush } = setup();
     const message = {

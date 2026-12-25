@@ -111,19 +111,19 @@ export interface VoiceLogTurn {
 export const ThreadNotices = {
   /** `ThreadEvent`: one input of the thread reducer, in order. */
   event: "thread.event",
-  /** One prompt ID accepted for a turn, before its settlement (DMN-1814). */
+  /** One prompt ID accepted for a turn, before its settlement (DMN-1914). */
   taken: "thread.taken",
-  /** One native draft removed or returned before dispatch (DMN-1815). */
+  /** One native draft removed or returned before dispatch (DMN-1915). */
   withdrawn: "thread.withdrawn",
-  /** One native draft left unsent by a lost provider session (DMN-1815). */
+  /** One native draft left unsent by a lost provider session (DMN-1915). */
   stranded: "thread.stranded",
-  /** The prompt IDs that remain after this turn, including the next one (DMN-1750, DMN-1813). */
+  /** The prompt IDs that remain after this turn, including the next one (DMN-1750, DMN-1913). */
   continuing: "thread.continuing",
 } as const;
 
 export const MAX_WAITING = 64;
 
-/** Only IDs from this worker's ordered port may start a wait (DMN-1814). */
+/** Only IDs from this worker's ordered port may start a wait (DMN-1914). */
 export function readPromptId(raw: unknown): string {
   if (isPromptId(raw)) return raw;
   throw new RpcFailure(
@@ -132,7 +132,7 @@ export function readPromptId(raw: unknown): string {
   );
 }
 
-/** Snapshot on a private worker port. Only this worker generation can supply a continuation (DMN-1813). */
+/** Snapshot on a private worker port. Only this worker generation can supply a continuation (DMN-1913). */
 export class Continuation {
   readonly #pending = new Set<string>();
 
@@ -282,7 +282,7 @@ export const WorkspaceMethods = {
   toolBefore: "workspace.tool_before",
   /**
    * `JobRun` → `null` when the named function accepts the start. A missing function gives `not_found`, a
-   * replacement gives `conflict` (DMN-1820). A started run reports its end through `workspace.job_ended`.
+   * replacement gives `conflict` (DMN-1920). A started run reports its end through `workspace.job_ended`.
    */
   jobRun: "workspace.job_run",
   /** `JobStop` → `null`: aborts the run's signal (no error when it already ended). */
@@ -375,7 +375,7 @@ export interface JobCode {
   readonly runHash: string;
 }
 
-/** Params of `workspace.job_run` (DMN-1820). The kernel chooses the run ID and echoes the published declaration. */
+/** Params of `workspace.job_run` (DMN-1920). The kernel chooses the run ID and echoes the published declaration. */
 export interface JobRun {
   readonly name: string;
   readonly runId: string;

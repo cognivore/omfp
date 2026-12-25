@@ -7,8 +7,8 @@
  * session file, a workspace host runs `init.ts` again). Calls in flight fail with `host_restarted`. A host that keeps
  * failing (`maxRestarts` within `restartWindowMs`) stays `failed`: its calls and starts are refused with why until the
  * window has room again, so that using it never spends more starts than its budget (DMN-1717). The owner can join
- * or cancel a restart from the exit hook, before it spends a restart (DMN-1810). A retry after refused setup
- * spends a restart at launch too (DMN-1819), without an automatic restart's trace link.
+ * or cancel a restart from the exit hook, before it spends a restart (DMN-1910). A retry after refused setup
+ * spends a restart at launch too (DMN-1919), without an automatic restart's trace link.
  *
  * A Bun worker's `process.env` is the process's environment as the OS started it, without what the kernel set since
  * (DMN-1274): each worker gets a copy of the kernel's `process.env` as it is at the worker's start, so pi in every host

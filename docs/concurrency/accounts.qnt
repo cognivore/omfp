@@ -1,4 +1,4 @@
-// UI-1737, UI-1767, UI-1776. A new draft needs an account. Enter
+// UI-1737, UI-1967, UI-1976. A new draft needs an account. Enter
 // has already been pressed on a nonempty message. The first lookup
 // can race one click, dismissal and at most one retry after failure.
 module accounts {

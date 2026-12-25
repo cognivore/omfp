@@ -1,4 +1,4 @@
-// Worker deadlines, drains and restarts (D-24, DMN-1717, DMN-1785, DMN-1810, DMN-1819).
+// Worker deadlines, drains and restarts (D-24, DMN-1717, DMN-1785, DMN-1910, DMN-1919).
 // Real workers use real clocks. The tests wait on supervisor hooks and control when probe failures reach the owner.
 
 import { afterEach, expect, test } from "bun:test";
@@ -117,7 +117,7 @@ test.each([60_000, 100])(
   },
 );
 
-// spec: DMN-1717, DMN-1810, DMN-1819
+// spec: DMN-1717, DMN-1910, DMN-1919
 test("only launching a retry after a refused init spends a restart", async () => {
   for (const cancel of [true, false]) {
     const starts = new Signals<number>();
@@ -289,7 +289,7 @@ test("an error thrown at the host's top level restarts it", async () => {
   expect(await host.call("echo", 3)).toBe(3);
 });
 
-// spec: DMN-1717, DMN-1785, DMN-1810
+// spec: DMN-1717, DMN-1785, DMN-1910
 test.each(["stop", "call", "stop then call", "call then stop"] as const)(
   "the owner can %s from the exit hook",
   async (action) => {

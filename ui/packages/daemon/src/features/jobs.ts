@@ -114,7 +114,7 @@ export function install(k: KernelContext): void {
     if (k.workspaces.get(workspaceId) !== undefined) k.workspaces.publish(workspaceId);
   });
   // A recovering host can announce its methods while its initial job list is still empty. Keep the last
-  // complete declarations until startup finishes, as on a live reload (DMN-990, DMN-1452, DMN-1820).
+  // complete declarations until startup finishes, as on a live reload (DMN-990, DMN-1452, DMN-1920).
   for (const workspace of k.workspaces.list()) {
     if (workspace.host.state === "running" && workspace.registry.jobs.length > 0)
       declared.apply(workspace.id, workspace.registry);

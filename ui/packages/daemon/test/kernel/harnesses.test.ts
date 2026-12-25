@@ -163,7 +163,7 @@ test.each([
   20000,
 );
 
-// spec: AGT-345, DMN-1814
+// spec: AGT-345, DMN-1914
 test("a native prompt ending before its receipt stays ended", async () => {
   const f = configured();
   f.write([f.codex]);
@@ -240,7 +240,7 @@ async function gatedNative(
   }
 }
 
-// spec: AGT-345, DMN-1729, DMN-1772, DMN-1815
+// spec: AGT-345, DMN-1729, DMN-1772, DMN-1915
 test.each(["remove", "abort", "promote and remove", "lose before receipt", "lose after receipt"] as const)(
   "a native draft that will never start releases its own wait (%s)",
   (mode) =>
@@ -306,7 +306,7 @@ test.each(["remove", "abort", "promote and remove", "lose before receipt", "lose
   20_000,
 );
 
-// spec: AGT-345, DMN-1750, DMN-1813
+// spec: AGT-345, DMN-1750, DMN-1913
 test.each(["ids", "anonymous", "stop", "stop anonymous"] as const)(
   "native follow-up waits end on their own turns even after a promotion (%s)",
   (mode) =>

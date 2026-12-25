@@ -12,8 +12,8 @@
  * For the idle reaper (`features/lifecycle.ts`, DMN-034) a thread knows its subscriptions (PRT-025): watching it, or
  * only keeping it (`watch: false`, PRT-222), when it was last used (an event, a call of its host, a subscription that
  * ended or stopped watching) and how many calls of its host are in flight, including startup (DMN-1069). A stop
- * cancels starts still waiting for the user host, before the supervisor takes over (DMN-1809). A creator or job
- * reserves its prompt across setup. Only its original worker may take the settings and prompt (DMN-1811, DMN-1817).
+ * cancels starts still waiting for the user host, before the supervisor takes over (DMN-1909). A creator or job
+ * reserves its prompt across setup. Only its original worker may take the settings and prompt (DMN-1911, DMN-1917).
  * After daemon shutdown (`close`) its host cannot start again. A stopped thread that nothing follows can `release`
  * its conversation (DMN-365). Its topic starts over empty in a new epoch, hydrated on demand from the session file.
  */
@@ -59,7 +59,7 @@ export interface ThreadWatch {
 /** Events of a thread kept for replay. */
 const THREAD_CAPACITY = 4096;
 
-/** Only the owner of the current setup may submit its prepared prompt (DMN-1811). */
+/** Only the owner of the current setup may submit its prepared prompt (DMN-1911). */
 interface PromptSetup {
   state: "preparing" | "sent" | "cancelled";
 }
@@ -77,7 +77,7 @@ const liveOnly = new Set([
 
 export { LONG_CALL_DEADLINE_MS } from "../agent/conversation.ts";
 
-/** A worker accepts an ID for a turn or reports why its draft cannot start (DMN-1814, DMN-1815). */
+/** A worker accepts an ID for a turn or reports why its draft cannot start (DMN-1914, DMN-1915). */
 export type PromptListener = (
   thread: ThreadRuntime,
   promptId: string,
@@ -212,7 +212,7 @@ export class ThreadRuntime {
     return this.#prompts > 0 || this.#continuing !== undefined;
   }
 
-  /** A settlement does not end prompts the native host will still run (DMN-1813). */
+  /** A settlement does not end prompts the native host will still run (DMN-1913). */
   continues(promptId?: string): boolean {
     return this.#continuing !== undefined && (promptId === undefined || this.#continuing.has(promptId));
   }
@@ -624,7 +624,7 @@ export class ThreadRuntime {
         exited: (exit, willRestart) => {
           if (this.#setup) this.#setup.state = "cancelled";
           this.#process({ state: "failed", message: exit.message });
-          // A listener of the failure may have cancelled this restart synchronously (DMN-1810).
+          // A listener of the failure may have cancelled this restart synchronously (DMN-1910).
           if (willRestart && this.hostState === "starting") this.#process({ state: "starting" });
         },
       },

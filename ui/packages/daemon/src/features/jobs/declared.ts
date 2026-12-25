@@ -3,9 +3,9 @@
  * each workspace's jobs come from its host's registry (`ctx.jobs.define` in `init.ts` or an eval) and are applied by
  * name; schedules (DMN-323, DMN-325) run on an injectable {@link Clock}, services are kept running with backoff
  * (DMN-326), command runs run on the {@link JobEngine} (DMN-327), prompt runs prompt a thread with the prompt's
- * settings (DMN-992, DMN-993, DMN-1817) and tool list (DMN-1320). A handled command finishes on its receipt
- * (DMN-1812).
- * A `run` job runs the selected declaration in the workspace host (DMN-991, DMN-1820). Every run is stored
+ * settings (DMN-992, DMN-993, DMN-1917) and tool list (DMN-1320). A handled command finishes on its receipt
+ * (DMN-1912).
+ * A `run` job runs the selected declaration in the workspace host (DMN-991, DMN-1920). Every run is stored
  * (DMN-330), and each workspace has its `jobs/<id>` topic (DMN-336) and its counts (DMN-335). `jobs.enable` overrides
  * a job's `enabled` in memory (PRT-350). A prompt run is a `job` span of its own, the prompt's trace inside it, and
  * counts in `omfp.job.runs` (DMN-1268); command and code runs get theirs from the {@link JobEngine}.
@@ -994,7 +994,7 @@ export class DeclaredJobs {
   /**
    * The prompt's settings on a thread the run created (DMN-993): its approval mode stored for the thread, its model
    * (`provider/id`) and thinking level set as `thread.set_model` / `thread.set_thinking` set them. Resolve the
-   * reserved ID at each synchronous dispatch. Both methods would start another worker after a stop (DMN-1817).
+   * reserved ID at each synchronous dispatch. Both methods would start another worker after a stop (DMN-1917).
    */
   async #applySettings(space: Space, name: string, readyThreadId: () => string, prompt: JobPrompt): Promise<void> {
     const as: CallContext = {

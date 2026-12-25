@@ -16,7 +16,7 @@
  *
  * - the parent's `task` card hears it (a `tool_execution_update` of the call, PRT-391), as it hears each tool call of
  *   the child (`progress`);
- * - its result reaches the parent once (AGT-382, AGT-383, DMN-1816): the oldest matching `task_wait` claims it
+ * - its result reaches the parent once (AGT-382, AGT-383, DMN-1916): the oldest matching `task_wait` claims it
  *   before the card update. Otherwise, unless
  *   the parent is archived, a `subagent_result` message (`subagents.deliver`) that starts a turn of its agent (its
  *   host started when needed) once the parent's run settled and the turn of an earlier delivery ended, the results
@@ -452,7 +452,7 @@ class Subagents {
         resolve(result === undefined ? interrupted : result === "exhausted" ? exhausted() : answer([result], ""));
       },
     };
-    // Reserve cancellation before claiming ready results or installing a waiter (DMN-1816).
+    // Reserve cancellation before claiming ready results or installing a waiter (DMN-1916).
     const registered =
       waitId === undefined ? undefined : this.cancels.register(caller, waitId, () => waiter.resolve(undefined));
     try {

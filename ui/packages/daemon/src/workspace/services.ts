@@ -307,7 +307,7 @@ export class JobsService extends DeclaringService {
     );
     const job: Job = {
       definition,
-      // Reloads recreate closures. Their source can stay the same while their captured values change (DMN-1820).
+      // Reloads recreate closures. Their source can stay the same while their captured values change (DMN-1920).
       run:
         run === undefined
           ? undefined

@@ -52,7 +52,7 @@ export class JobRuns {
     private readonly ended: (ended: JobEnded) => void,
   ) {}
 
-  /** Take exactly the closure the kernel saw, even when a reload has not published its replacement (DMN-1820). */
+  /** Take exactly the closure the kernel saw, even when a reload has not published its replacement (DMN-1920). */
   start({ name, runId, declarationId }: JobRun): null {
     const job = this.declarations.jobs.get(name)?.value;
     if (job?.run === undefined) throw new RpcFailure("not_found", `no job ${name} with a run function`);

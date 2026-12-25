@@ -193,7 +193,7 @@ test("a prompt job makes a thread per run, or reuses its own thread", async () =
   await untilLog(s.log, "the fourth reuse run", (state) => view(state, "daily").lastRun?.id === fourth.id);
 });
 
-// spec: DMN-992, DMN-1812
+// spec: DMN-992, DMN-1912
 test.each(["failure", "abort", "worker stop", "command then stop"] as const)(
   "a prompt job keeps its result before registration (%s)",
   async (ending) => {
@@ -249,7 +249,7 @@ test.each(["failure", "abort", "worker stop", "command then stop"] as const)(
   },
 );
 
-// spec: DMN-992, DMN-993, DMN-1811, DMN-1817
+// spec: DMN-992, DMN-993, DMN-1911, DMN-1917
 test.each(["none", "model", "thinking"] as const)(
   "a stopped job does not restart its worker for the first prompt or settings (%s)",
   async (setting) => {
@@ -273,7 +273,7 @@ test.each(["none", "model", "thinking"] as const)(
   },
 );
 
-// spec: DMN-992, DMN-1811
+// spec: DMN-992, DMN-1911
 test("a reused job cannot take a competing window's failure as its own result", async () => {
   const s = await setup();
   const other = client(s.test.daemon);

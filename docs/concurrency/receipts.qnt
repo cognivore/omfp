@@ -1,4 +1,4 @@
-// AGT-345, DMN-1814. One Turn or local Command with a delayed RPC
+// AGT-345, DMN-1914. One Turn or local Command with a delayed RPC
 // reply, between two unrelated turns. Track its end by prompt ID.
 module receipts {
   type Policy = RegisterLate | GuessEarly | ForgetCommand | Guarded

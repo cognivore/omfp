@@ -40,7 +40,7 @@ function jobsWithPi() {
   });
 }
 
-// spec: DMN-992, DMN-1723, DMN-1812, AGT-345
+// spec: DMN-992, DMN-1723, DMN-1912, AGT-345
 test("a prompt job handled by Pi without a turn ends before a later stop or reuse", async () => {
   const { test: daemon, k, workspaceIds } = await jobsWithPi();
   const workspaceId = workspaceIds[0] ?? "";
@@ -68,7 +68,7 @@ test("a prompt job handled by Pi without a turn ends before a later stop or reus
   expect(await history()).toMatchObject([{ ...done, id: second.id }, done]);
 });
 
-// spec: DMN-992, DMN-993, DMN-1811, DMN-1817
+// spec: DMN-992, DMN-993, DMN-1911, DMN-1917
 test("a stopped job does not apply the next setting on a replacement after a model switch", async () => {
   const { test: daemon, k, workspaceIds } = await jobsWithPi();
   const workspaceId = workspaceIds[0] ?? "";
@@ -749,7 +749,7 @@ async function codeJob() {
   };
 }
 
-// spec: DMN-991, DMN-1452, DMN-1820
+// spec: DMN-991, DMN-1452, DMN-1920
 test("a run cannot switch to a disabled replacement while its init file is still loading", async () => {
   const { c, args, write, seen, reload, job, ready, resume } = await codeJob();
   write("replacement", "disabled", true);
@@ -779,7 +779,7 @@ test("a run cannot switch to a disabled replacement while its init file is still
   await run("same source");
 });
 
-// spec: DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1454, DMN-1820
+// spec: DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1454, DMN-1920
 test.each([
   ["same", "succeeded", null],
   ["changed", "failed", expect.stringContaining("declaration changed")],

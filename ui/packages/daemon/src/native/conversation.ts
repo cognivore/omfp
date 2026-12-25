@@ -1,7 +1,7 @@
 /**
  * One native conversation per supervised worker (DMN-1723, DMN-1729). Only the harness knows its receipt
  * and terminal condition. No waiting draft is replayed after an uncertain dispatch. Pending IDs follow the
- * drafts through queue edits and stay on the private port (DMN-1813, DMN-1814).
+ * drafts through queue edits and stay on the private port (DMN-1913, DMN-1914).
  */
 import { type AgentEvent, type ThreadEvent, wireEvent } from "@omfp/core";
 import { EFFECT_UNKNOWN } from "@omfp/protocol";

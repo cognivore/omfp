@@ -1,4 +1,4 @@
-// DMN-992, DMN-1723, DMN-1812. The prompt receipt and turn settlement
+// DMN-992, DMN-1723, DMN-1912. The prompt receipt and turn settlement
 // are separate observations. A handled command produces only a receipt.
 module settlement {
   type Rule = AlwaysWait | ListenLate | AssumeSuccess | PreferStop | Guarded

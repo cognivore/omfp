@@ -19,9 +19,9 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
-| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1776. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
-| Updating a list of commands cannot make Enter run another option in the highlighted row. | UI-095, UI-431, UI-1110, UI-1777. `ui/packages/app/src/frame/command-line.tsx` and `sdk/commands.ts` |
-| A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1818. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
+| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1967 through UI-1976. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
+| Updating a list of commands cannot make Enter run another option in the highlighted row. | UI-095, UI-431, UI-1110, UI-1977. `ui/packages/app/src/frame/command-line.tsx` and `sdk/commands.ts` |
+| A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1918. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
 | While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
@@ -35,20 +35,20 @@ clocks. Tests advance them explicitly where a deadline matters.
 | Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
 | A stopped run can inspect an unconfirmed push. Doing so must leave a store the next daemon can reopen, including when all 32 open-run positions are taken. | DMN-1740, DMN-1748, PRT-645. `swarm/book.ts` active, start and save, `swarm/control.ts` inspect, `swarm/dispatch.ts` control, `../../protocol/src/swarm.ts` swarmStatus |
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
-| A request for a code job cannot run another declaration under the same name. A new request during recovery waits for the full registry. | DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1820. `features/jobs.ts`, `features/jobs/declared.ts`, `workspace/registry.ts` and `workspace/runs.ts` |
-| A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. Settings cannot revive a stopped worker. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811, DMN-1817. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
-| A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1812, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
-| A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1813. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
-| A turn can finish, fail or stop before the caller gets its prompt ID. Waiting on that ID must still give the original result, even if another turn has started. | AGT-345, DMN-1814. `hosts/thread.ts` say, `native/conversation.ts` say and start, `features/agents/wait.ts` SettledTimes |
-| A removed or returned native draft cannot inherit another turn's reply. Queued work stranded by lost contact must fail its waits without an automatic resend. | AGT-345, DMN-1729, DMN-1772, DMN-1815. `native/conversation.ts` queue, run and stop, `features/agents/wait.ts` SettledTimes |
-| One child result goes to one waiting call. A cancelled call cannot read a result. A second wait can receive another matching child or learn that none remain. | AGT-345, AGT-382, AGT-383, DMN-1816. `features/subagents.ts` wait and end, `features/agents/wait.ts` WaitCancels and threadWait |
+| A request for a code job cannot run another declaration under the same name. A new request during recovery waits for the full registry. | DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1920. `features/jobs.ts`, `features/jobs/declared.ts`, `workspace/registry.ts` and `workspace/runs.ts` |
+| A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. Settings cannot revive a stopped worker. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1911, DMN-1917. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
+| A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1912, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
+| A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1913. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
+| A turn can finish, fail or stop before the caller gets its prompt ID. Waiting on that ID must still give the original result, even if another turn has started. | AGT-345, DMN-1914. `hosts/thread.ts` say, `native/conversation.ts` say and start, `features/agents/wait.ts` SettledTimes |
+| A removed or returned native draft cannot inherit another turn's reply. Queued work stranded by lost contact must fail its waits without an automatic resend. | AGT-345, DMN-1729, DMN-1772, DMN-1915. `native/conversation.ts` queue, run and stop, `features/agents/wait.ts` SettledTimes |
+| One child result goes to one waiting call. A cancelled call cannot read a result. A second wait can receive another matching child or learn that none remain. | AGT-345, AGT-382, AGT-383, DMN-1916. `features/subagents.ts` wait and end, `features/agents/wait.ts` WaitCancels and threadWait |
 | A job that reuses a thread must leave a user's turn alone once the agent has begun preparing it. If the run is due, record a busy skip. If started by hand, return a conflict without recording a failed run. | DMN-324, DMN-992. `features/jobs/declared.ts` startPrompt, follow and isBusy, `kernel/threads.ts` callHost, `hosts/thread.ts` say and `pi/features/conventions.ts` before_agent_start |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
 | Stop returns every waiting Pi draft once. Another window cannot add to the cleared queue while Stop waits for the turn to settle. | DMN-1068, DMN-1251, DMN-1723, DMN-1808. `hosts/thread.ts` say and stop, `pi/features/session-ops.ts` takeQueue |
-| A prompt waiting for startup cannot move to another workspace or revive a stopped thread. The next worker must wait for the old one to drain even after a move. | DMN-070, DMN-1069, DMN-1785, DMN-1809, PRT-085. `kernel/threads.ts` start, call, stop and rebind, `features/threads/manage.ts` reorder, `supervisor.ts` start |
+| A prompt waiting for startup cannot move to another workspace or revive a stopped thread. The next worker must wait for the old one to drain even after a move. | DMN-070, DMN-1069, DMN-1785, DMN-1909, PRT-085. `kernel/threads.ts` start, call, stop and rebind, `features/threads/manage.ts` reorder, `supervisor.ts` start |
 | A missed call deadline must leave a responsive worker alone. If both a call probe and a heartbeat report the same stalled worker, the replacement must survive the later report. | D-24, DMN-1717. `supervisor.ts` call, ping and fail |
-| A stop from a crash listener cancels the restart. A call joins the restart or starts a fresh worker after a stop. A cancelled retry after refused setup costs no restart. | DMN-1717, DMN-1785, DMN-1810, DMN-1819. `supervisor.ts` fail, start, schedule and stop, `kernel/threads.ts` exited |
+| A stop from a crash listener cancels the restart. A call joins the restart or starts a fresh worker after a stop. A cancelled retry after refused setup costs no restart. | DMN-1717, DMN-1785, DMN-1910, DMN-1919. `supervisor.ts` fail, start, schedule and stop, `kernel/threads.ts` exited |
 | An old start can finish its preparation after a stop. Cleanup must leave the new worker in place for both callers. | DMN-1717. `supervisor.ts` schedule and launch |
 
 The safety checks assume an intact SQLite file, one kernel
@@ -1433,7 +1433,7 @@ The React test holds discovery open and exercises a choice, an empty
 result, dismissal and a failed lookup followed by a retry. The browser
 test holds the real `harnesses.list` request, clicks once, releases it
 and chooses an account. It checks the number of threads before and
-after a fresh Enter (UI-1737, UI-1776).
+after a fresh Enter (UI-1737, UI-1976).
 
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx -t 'opens during discovery'
@@ -1479,7 +1479,7 @@ The React tests change views, replace an alias, withdraw arguments
 and run code when focus returns. The browser test highlights a view,
 reloads the workspace from a second connection and waits for the new
 list in the window. It presses Enter after the highlighted view has
-gone, checks the text and warning, then types the new name (UI-1777).
+gone, checks the text and warning, then types the new name (UI-1977).
 
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/frame/frame.test.tsx -t 'a highlighted view|a highlighted command|a removed argument|returning focus cannot'

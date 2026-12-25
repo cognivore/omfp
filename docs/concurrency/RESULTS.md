@@ -67,7 +67,7 @@ person sees alongside the actual calls and payloads.
 | Restore overlapping failures | In all six reply orders for three messages, untouched failures come back in submission order before newer work. The tests inspect images, paste markers, literal lookalikes, indentation, edits, clearing, resubmission and a switch to another chat. |
 
 These cases cover UI-023, UI-060, UI-064, UI-357, UI-1080, UI-1727,
-UI-1737, UI-1763 and UI-1767 through UI-1776. React tests control
+UI-1737, UI-1763 and UI-1967 through UI-1976. React tests control
 promises and clocks. The headless browser also holds the real window's
 create, change-model and prompt calls in turn. It types a second message
 without clicking the composer again and checks the requests received
@@ -96,7 +96,7 @@ journey then passed three times each.
 The workspace reload journey uses two connections. A reply to the
 caller can precede the updated list in the browser. The journey waits
 for the initial view in the window, opens the command line, highlights
-the view and keeps the line open through a reload (UI-431, UI-1110, UI-1777).
+the view and keeps the line open through a reload (UI-431, UI-1110, UI-1977).
 The old code let Enter accept a different row. With the fix, the
 highlight follows the command ID and completed text through reordering.
 If the choice disappears, the text stays and the person can choose
@@ -146,18 +146,18 @@ following failures.
 | Requirement | What could go wrong | What the replay checks now |
 | --- | --- | --- |
 | DMN-1808 | A send during abort left an image draft behind. | Two stops return each queued draft once. The next turn contains only the fresh message. |
-| DMN-1809 | A cold prompt could move with its thread or revive it after Stop. A move could lose the previous drain. | Hold startup or disposal open, move or stop from another window and check the worker and workspace. |
-| DMN-1810 | An exit listener could lose its call or have its stop undone. | Force a worker crash and call or stop from its exit hook in both orders. Count starts, restart charges and process notices. |
-| DMN-1811 | Rollback could discard a competing send. A reused job could inherit another window’s failure. | Hold setup open and check both callers’ receipts, thread history and the job result. |
-| DMN-1812 | A handled command could wait forever or take a later stop as its result. | Run Pi’s `/mcp` and delay a scripted receipt through failure, abort or host stop. Inspect the saved job result. |
-| DMN-1813 | A queued native prompt could appear done at the preceding reply. | Promote drafts, hold provider acceptance open and check each ID and the whole-thread wait. |
-| DMN-1814 | A late receipt could leave an ended turn waiting again. | End, stop or crash before the reply. Check the original status during a later turn and at the 256-ID retention limit. |
-| DMN-1815 | A removed or stranded draft could inherit another reply or leave a waiter blocked. | Follow two equal drafts by ID through removal, promotion, abort and loss of contact before or after acceptance. |
-| DMN-1816 | Two waits could consume one child. A late failure could replace an abort. | Check both answers and the SQLite row, including early cancellation, a live duplicate ID and a sibling starting during the wait. |
-| DMN-1817 | An on-demand settings call could restart a stopped job worker. | Stop after startup or the model switch. Count launches and settings, then run a fresh job to completion. |
-| DMN-1818 | A window opening during a workspace reload could get a missing widget or see an incomplete replacement. | Hold reload open. Fetch unchanged modules and open a fresh document. Check publication after success and failure. |
-| DMN-1819 | A cancelled setup retry could spend the only restart before launch. | Cancel before the retry starts, then crash the next worker. Check remaining capacity and the actual replacement. |
-| DMN-1820 | A run could invoke a different function under the same name, even before a disabled replacement was published. | Hold init open, delay dispatch past a reload, restart the worker and stop or change a pending job. Check effects in the worker and the saved result in the kernel. |
+| DMN-1909 | A cold prompt could move with its thread or revive it after Stop. A move could lose the previous drain. | Hold startup or disposal open, move or stop from another window and check the worker and workspace. |
+| DMN-1910 | An exit listener could lose its call or have its stop undone. | Force a worker crash and call or stop from its exit hook in both orders. Count starts, restart charges and process notices. |
+| DMN-1911 | Rollback could discard a competing send. A reused job could inherit another window’s failure. | Hold setup open and check both callers’ receipts, thread history and the job result. |
+| DMN-1912 | A handled command could wait forever or take a later stop as its result. | Run Pi’s `/mcp` and delay a scripted receipt through failure, abort or host stop. Inspect the saved job result. |
+| DMN-1913 | A queued native prompt could appear done at the preceding reply. | Promote drafts, hold provider acceptance open and check each ID and the whole-thread wait. |
+| DMN-1914 | A late receipt could leave an ended turn waiting again. | End, stop or crash before the reply. Check the original status during a later turn and at the 256-ID retention limit. |
+| DMN-1915 | A removed or stranded draft could inherit another reply or leave a waiter blocked. | Follow two equal drafts by ID through removal, promotion, abort and loss of contact before or after acceptance. |
+| DMN-1916 | Two waits could consume one child. A late failure could replace an abort. | Check both answers and the SQLite row, including early cancellation, a live duplicate ID and a sibling starting during the wait. |
+| DMN-1917 | An on-demand settings call could restart a stopped job worker. | Stop after startup or the model switch. Count launches and settings, then run a fresh job to completion. |
+| DMN-1918 | A window opening during a workspace reload could get a missing widget or see an incomplete replacement. | Hold reload open. Fetch unchanged modules and open a fresh document. Check publication after success and failure. |
+| DMN-1919 | A cancelled setup retry could spend the only restart before launch. | Cancel before the retry starts, then crash the next worker. Check remaining capacity and the actual replacement. |
+| DMN-1920 | A run could invoke a different function under the same name, even before a disabled replacement was published. | Hold init open, delay dispatch past a reload, restart the worker and stop or change a pending job. Check effects in the worker and the saved result in the kernel. |
 
 The settings case illustrates why a passing model needs a replay. The first
 version combined both settings into one step. Stopping Pi after the model

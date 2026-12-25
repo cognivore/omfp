@@ -6,7 +6,7 @@ import { asking, type Capability, readNotice, readReply, serve } from "../../src
 import { Continuation, readPromptId } from "../../src/contracts.ts";
 import { Endpoint } from "../../src/rpc.ts";
 
-// spec: DMN-1814, DMN-1724
+// spec: DMN-1914, DMN-1724
 test("the private acceptance notice and reply must identify a prompt within the same bound", () => {
   const promptId = "x".repeat(128);
   expect(readReply(Conversation.say, { promptId })).toEqual({ promptId });
@@ -18,7 +18,7 @@ test("the private acceptance notice and reply must identify a prompt within the 
   }
 });
 
-// spec: DMN-1813, DMN-1724
+// spec: DMN-1913, DMN-1724
 test("native continuations own a bounded set of unique pending IDs", () => {
   const source = Array.from({ length: 64 }, (_, i) => `prompt-${i}`);
   const pending = new Continuation(source);

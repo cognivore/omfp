@@ -1,4 +1,4 @@
-// UI-1727, UI-1769, UI-1775. An unknown send can still be in the
+// UI-1727, UI-1969, UI-1975. An unknown send can still be in the
 // restored draft when the toast expires. Another call in the same
 // chat can be refused, and a first draft can be replaced while away.
 module reminder {

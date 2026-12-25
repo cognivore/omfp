@@ -6,7 +6,7 @@
  *
  * - `crash`: the host throws at its top level right after accepting, as a crashing worker does;
  * - `refuse`: the host refuses the prompt with `omp_error`;
- * - `/handled`: a local command answers without an agent turn (DMN-1812);
+ * - `/handled`: a local command answers without an agent turn (DMN-1912);
  * - `hang`: the run starts (`agent_start`, the user message) and never settles, as a turn under way: until a `stop`,
  *   what is said `alone` is refused and what is said for the turn waits, as the conversation's rules have it;
  * - `fail silently`: the reply is an empty assistant message that failed (`stopReason: "error"`), as a provider error

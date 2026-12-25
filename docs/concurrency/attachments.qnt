@@ -1,4 +1,4 @@
-// UI-023, UI-064, UI-1270, UI-1749, UI-1770, UI-1771. One ongoing
+// UI-023, UI-064, UI-1270, UI-1749, UI-1970, UI-1971. One ongoing
 // image read, an optional visit to a different chat and one submission.
 // A new thread has already taken Enter. An existing chat needs a fresh
 // submit once the image is ready. A replacement draft is never submitted.
