@@ -22,6 +22,7 @@ import { RpcFailure } from "../rpc.ts";
 import { begin } from "./schedule.ts";
 
 const { bounded, exact, fail, optional, struct, where } = decode;
+const Refusal = decode.oneOf(["busy", "declined"]);
 const Peer = exact(struct({ key: Offer, slots: SwarmSlots, nodeSlots: SwarmSlots, staging: optional(decode.bool) }));
 const pin = exact(struct({ name: ProfileName, revision: optional(Offer), peer: optional(Peer) }));
 const Delivery = exact(struct({ revision: Offer, lock: Offer }));
@@ -144,6 +145,8 @@ export class RunBook {
       "CREATE INDEX swarms_active ON swarms(active,id)",
       "CREATE INDEX swarms_recent ON swarms(workspace,id)",
       "CREATE TABLE swarm_withdrawals(id TEXT PRIMARY KEY, expires INTEGER NOT NULL) STRICT",
+      `CREATE TABLE swarm_refusals(id TEXT PRIMARY KEY, expires INTEGER NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('busy','declined'))) STRICT`,
     ]);
   }
   find(workspace: string, request: string) {
@@ -162,6 +165,23 @@ export class RunBook {
     }
     const row = db.query<{ expires: number }, [string]>("SELECT expires FROM swarm_withdrawals WHERE id=?").get(key);
     return !!row && row.expires >= (until ?? now);
+  }
+  /** A definitive refusal lets the sender release its slot. Retain the decision for this
+   * attempt only, separately from stops so a burst of refusals cannot crowd those out. */
+  refusal(key: string, now: number) {
+    const row = this.store.db
+      .query<{ kind: unknown }, [string, number]>("SELECT kind FROM swarm_refusals WHERE id=? AND expires>?")
+      .get(key, now);
+    return row && Refusal(row.kind);
+  }
+  refuse(key: string, now: number, until: number, kind: decode.Of<typeof Refusal>) {
+    const db = this.store.db;
+    db.query("DELETE FROM swarm_refusals WHERE expires<=?").run(now);
+    const written = db
+      .query(`INSERT INTO swarm_refusals(id,expires,kind)
+        SELECT ?,?,? WHERE (SELECT COUNT(*) FROM swarm_refusals)<4096`)
+      .run(key, until, kind);
+    return written.changes === 1 ? kind : "uncertain";
   }
   get(id: string) {
     return readRun(this.store, id);
@@ -186,6 +206,16 @@ export class RunBook {
         .all(workspace, before ?? "~")
         .map(SwarmSummary),
     );
+  }
+  /** Count inside the same write transaction that opens or reopens the run. */
+  #requireRoom() {
+    const count =
+      this.store.db.query<{ n: number }, []>("SELECT count(*) AS n FROM swarms WHERE active=1").get()?.n ?? limit;
+    if (count >= limit)
+      throw new RpcFailure(
+        "limit_reached",
+        "There are 32 open swarms. Nothing started. Finish or stop an existing run first.",
+      );
   }
   start(plan: SwarmPlan, enroll: () => readonly Enrollment[], grant?: () => Delivery, incoming?: Incoming): Receipt {
     const db = this.store.db;
@@ -225,12 +255,7 @@ export class RunBook {
       .transaction(() => {
         const retry = existing();
         if (retry) return retry;
-        const count = db.query<{ n: number }, []>("SELECT count(*) AS n FROM swarms WHERE active=1").get()?.n ?? limit;
-        if (count >= limit)
-          throw new RpcFailure(
-            "limit_reached",
-            "There are 32 open swarms. Nothing started. Finish or stop an existing run first.",
-          );
+        this.#requireRoom();
         db.query(`INSERT INTO swarms(id,workspace,request,digest,revision,coordinator,status,active,snapshot)
         VALUES ($id,$workspace,$request,$digest,0,$coordinator,$status,$active,$snapshot)`).run(values);
         return receipt;
@@ -258,10 +283,22 @@ export class RunBook {
           hasCommit: !!view.jobs[0]?.commit,
         }),
       );
-    const written = this.store.db
-      .query(`UPDATE swarms SET snapshot=$snapshot, revision=revision+1, status=$status, active=$active
+    const db = this.store.db;
+    const values = { id, workspace, before, ...columns(next) };
+    const update = () =>
+      db
+        .query(`UPDATE swarms SET snapshot=$snapshot, revision=revision+1, status=$status, active=$active
       WHERE id=$id AND workspace=$workspace AND revision=$before`)
-      .run({ id, workspace, before, ...columns(next) });
+        .run(values);
+    const written =
+      values.active && !open(previous.view)
+        ? db
+            .transaction(() => {
+              this.#requireRoom();
+              return update();
+            })
+            .immediate()
+        : update();
     if (written.changes !== 1)
       throw new RpcFailure("conflict", "This swarm changed. No update was recorded. Refresh its state before acting.");
     return next;

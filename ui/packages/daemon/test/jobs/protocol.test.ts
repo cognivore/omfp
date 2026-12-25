@@ -9,7 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { INDEX_TOPIC, type JobInfo, jobsTopic, jobTopic, threadTopic } from "@omfp/protocol";
 import type { Client } from "../../../client/src/index.ts";
-import { type TestDaemon, client as wsClient } from "../kernel/support.ts";
+import { awaitsWork } from "../../src/features/subagents.ts";
+import { type TestDaemon, within, client as wsClient } from "../kernel/support.ts";
 import { jobsDaemon, ManualClock, ORIGIN, REAL_HOST_TIMING, stopDaemons, untilHosted } from "./support.ts";
 
 const clients: Client[] = [];
@@ -29,6 +30,176 @@ function client(test: TestDaemon): Client {
   clients.push(created);
   return created;
 }
+
+function jobsWithPi() {
+  return jobsDaemon({
+    threadHost: new URL("../../src/hosts/thread.ts", import.meta.url),
+    workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
+    model: { faux: new URL("../threads/faux-ops.ts", import.meta.url).pathname },
+    timing: REAL_HOST_TIMING,
+  });
+}
+
+// spec: DMN-992, DMN-1723, DMN-1912, AGT-345
+test("a prompt job handled by Pi without a turn ends before a later stop or reuse", async () => {
+  const { test: daemon, k, workspaceIds } = await jobsWithPi();
+  const workspaceId = workspaceIds[0] ?? "";
+  const job = "inspect";
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("inspect", {prompt: {text: "/mcp", thread: "reuse"}})',
+  });
+  const user = client(daemon);
+  const other = client(daemon);
+  const run = () => user.call("jobs.run", { workspaceId, job });
+  const history = async () => (await user.call("jobs.runs", { workspaceId, job })).runs;
+  const first = await run();
+  if (!first.threadId) throw new Error("The handled job must identify its thread.");
+  const thread = k.threads.require(first.threadId);
+  const pending = awaitsWork(k, thread);
+  const before = await history();
+  await other.call("thread.stop", { threadId: first.threadId });
+  const done = { id: first.id, threadId: first.threadId, status: "succeeded", reason: null };
+  expect(await history()).toMatchObject([done]);
+  expect(before).toMatchObject([done]);
+  expect(pending).toBe(false);
+  const second = await run();
+  expect(second.threadId).toBe(first.threadId);
+  expect(await history()).toMatchObject([{ ...done, id: second.id }, done]);
+});
+
+// spec: DMN-992, DMN-993, DMN-1911, DMN-1917
+test("a stopped job does not apply the next setting on a replacement after a model switch", async () => {
+  const { test: daemon, k, workspaceIds } = await jobsWithPi();
+  const workspaceId = workspaceIds[0] ?? "";
+  const job = "settings";
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("settings", {prompt: {text: "report", thread: "new", model: "faux/faux-1", thinkingLevel: "off"}})',
+  });
+  const user = client(daemon);
+  let starts = 0;
+  let stops = 0;
+  const settings: string[] = [];
+  const unwatch = k.threads.onEvent((_, event) => {
+    if (event.kind === "process" && event.state.state === "running") starts++;
+  });
+  const unsubscribe = k.methods.onCalled((method, _params, _caller, error) => {
+    if (method !== "thread.set_model" && method !== "thread.set_thinking") return;
+    settings.push(method);
+    if (method === "thread.set_model" && error === undefined && stops === 0) {
+      const current = k.threads
+        .list()
+        .find((thread) => thread.row.createdBy.kind === "job" && thread.row.createdBy.job === job);
+      if (current) {
+        stops++;
+        void current.stop();
+      }
+    }
+  });
+  try {
+    const [result] = await Promise.allSettled([user.call("jobs.run", { workspaceId, job })]);
+    expect(stops).toBe(1);
+    expect(starts).toBe(1);
+    expect(settings).toEqual(["thread.set_model"]);
+    expect(result).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+    expect((await user.call("threads.list", {})).threads).toEqual([]);
+    expect((await user.call("jobs.runs", { workspaceId, job })).runs).toMatchObject([
+      { status: "failed", threadId: null },
+    ]);
+
+    user.subscribe(jobsTopic(workspaceId));
+    const retry = await user.call("jobs.run", { workspaceId, job });
+    const last = () => user.model.workspaceJobs.get(workspaceId)?.state.jobs.find((j) => j.name === job)?.lastRun;
+    await untilHosted(user, "the fresh job to finish", () => last()?.id === retry.id);
+    expect(last()).toMatchObject({ status: "succeeded", threadId: retry.threadId });
+    expect(settings).toEqual(["thread.set_model", "thread.set_model", "thread.set_thinking"]);
+    expect(starts).toBe(2);
+  } finally {
+    unsubscribe();
+    unwatch();
+  }
+});
+
+// spec: DMN-992, DMN-993, DMN-324, PRT-204
+test("a window cannot lose an accepted message when a new job thread rolls back", async () => {
+  const {
+    test: daemon,
+    k,
+    workspaceIds,
+  } = await jobsDaemon({
+    workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
+    timing: REAL_HOST_TIMING,
+  });
+  const workspaceId = workspaceIds[0] ?? "";
+  const job = "digest";
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("digest", {prompt: {text: "report", thread: "new", model: "fake/unavailable"}})',
+  });
+  const starter = client(daemon);
+  const other = client(daemon);
+  const setting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const invoke = k.methods.call.bind(k.methods);
+  // Hold a real settings request. The script host does not offer model changes.
+  k.methods.call = async (method, params, caller) => {
+    if (method === "thread.set_model") {
+      setting.resolve();
+      await release.promise;
+    }
+    return invoke(method, params, caller);
+  };
+  const pending = Promise.allSettled([starter.call("jobs.run", { workspaceId, job })] as const);
+  try {
+    await within("job settings after the thread host starts", setting.promise);
+    await expect(other.call("jobs.run", { workspaceId, job })).rejects.toMatchObject({
+      failure: { error: { code: "conflict" } },
+    });
+    const [thread] = (await other.call("threads.list", {})).threads;
+    if (!thread) throw new Error("The new job thread did not reach the workspace index.");
+    const threadId = thread.id;
+    const result = await Promise.allSettled([
+      other.call("thread.prompt", { threadId, text: "hang" }),
+      other.call("thread.follow_up", { threadId, text: "later" }),
+      other.call("thread.steer", { threadId, text: "first" }),
+    ]);
+    release.resolve();
+    const [run] = await pending;
+    expect(run.status).toBe("rejected");
+    expect((await other.call("threads.list", {})).threads).toEqual([]);
+    expect((await other.call("jobs.runs", { workspaceId, job })).runs).toMatchObject([
+      { status: "failed", threadId: null },
+    ]);
+    for (const prompt of result)
+      expect(prompt).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+  } finally {
+    release.resolve();
+    k.methods.call = invoke;
+    await pending;
+  }
+
+  // With valid settings a successful first prompt releases the thread to the other window.
+  await k.workspaces.require(workspaceId).eval({
+    name: job,
+    code: 'ctx.jobs.define("digest", {prompt: {text: "report", thread: "new"}})',
+  });
+  const { threadId } = await starter.call("jobs.run", { workspaceId, job });
+  if (!threadId) throw new Error("The accepted prompt must keep its thread.");
+  other.subscribe(threadTopic(threadId));
+  await untilHosted(other, "the job's first reply", (m) => {
+    const state = m.thread(threadId)?.state;
+    return !!state?.settled && state.transcript.length === 2;
+  });
+  expect(await other.call("thread.prompt", { threadId, text: "later" })).toMatchObject({ agentInvoked: true });
+  await untilHosted(other, "the second reply", (m) => m.thread(threadId)?.state.transcript.length === 4);
+  expect(other.model.thread(threadId)?.state.transcript.map((row) => row.message.role)).toEqual([
+    "user",
+    "assistant",
+    "user",
+    "assistant",
+  ]);
+});
 
 // spec: DMN-080
 // spec: PRT-041
@@ -518,4 +689,126 @@ test("a code run ends with its crashed workspace host, and the job runs again", 
   expect(hang()?.status).toBe("idle");
   const second = await c.call("jobs.run", { workspaceId, job: "hang" });
   expect(second).toMatchObject({ status: "running" });
+});
+
+/** Pause a real init after installing a function and before its declarations reach the scheduler. */
+async function codeJob() {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "omfp-jobs-")));
+  folders.push(folder);
+  mkdirSync(join(folder, ".omfp"));
+  const write = (value: string, mode: "same" | "changed" | "disabled" | "removed", pause: boolean) => {
+    const declare = `ctx.jobs.define("copy", { enabled: ${mode !== "disabled"}, run: () => {
+      seen.push(target.value);
+      ${mode === "changed" ? 'seen.push("edited");' : ""}
+    } });`;
+    writeFileSync(
+      join(folder, ".omfp", "init.ts"),
+      `export default async (ctx) => {
+      const target = { value: ${JSON.stringify(value)} };
+      const seen = [];
+      ctx.methods.define("seen", () => seen);
+      ${mode === "removed" ? "" : declare}
+      ${pause ? 'await ctx.call("test.waitForJob", {});' : ""}
+    };`,
+    );
+  };
+  write("first", "same", false);
+  const {
+    test: daemon,
+    workspaceIds,
+    k,
+  } = await jobsDaemon({
+    workspaces: [folder],
+    workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
+    timing: REAL_HOST_TIMING,
+  });
+  const workspaceId = workspaceIds[0] ?? "";
+  const c = client(daemon);
+  const args = { workspaceId, job: "copy" };
+  const seen = () => c.call("workspace.call", { workspaceId, method: "seen" });
+  const reload = () => c.call("workspaces.reload_init", { workspaceId });
+  const job = () => c.model.workspaceJobs.get(workspaceId)?.state.jobs.find((entry) => entry.name === "copy");
+  c.subscribe(jobsTopic(workspaceId));
+  await untilHosted(c, "the first function", () => job()?.job.enabled === true);
+  const ready = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<null>();
+  k.methods.define("test.waitForJob", () => {
+    ready.resolve();
+    return resume.promise;
+  });
+  return {
+    c,
+    args,
+    write,
+    seen,
+    reload,
+    job,
+    host: k.workspaces.require(workspaceId).host,
+    ready: ready.promise,
+    resume: () => resume.resolve(null),
+  };
+}
+
+// spec: DMN-991, DMN-1452, DMN-1920
+test("a run cannot switch to a disabled replacement while its init file is still loading", async () => {
+  const { c, args, write, seen, reload, job, ready, resume } = await codeJob();
+  write("replacement", "disabled", true);
+  const loading = reload();
+  try {
+    await within("replacement code waiting in the host", ready);
+    const attempt = await c.call("jobs.run", args);
+    expect(attempt.status).toBe("failed");
+    expect(attempt.reason).toContain("declaration changed");
+    expect((await c.call("jobs.runs", args)).runs).toMatchObject([{ id: attempt.id, status: "failed" }]);
+  } finally {
+    resume();
+    await loading;
+  }
+  expect(await seen()).toEqual([]);
+  await untilHosted(c, "the disabled replacement to publish", () => job()?.status === "disabled");
+  await c.call("jobs.enable", { workspaceId: args.workspaceId, name: "copy", enabled: true });
+  const run = async (version: string) => {
+    const accepted = await c.call("jobs.run", args);
+    await untilHosted(c, "the current code to finish", () => job()?.lastRun?.id === accepted.id);
+    expect(job()?.lastRun?.status).toBe("succeeded");
+    expect(await seen()).toEqual([version]);
+  };
+  await run("replacement");
+  write("same source", "disabled", false);
+  await reload();
+  await run("same source");
+});
+
+// spec: DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1454, DMN-1920
+test.each([
+  ["same", "succeeded", null],
+  ["changed", "failed", expect.stringContaining("declaration changed")],
+  ["disabled", "killed", "job disabled"],
+  ["removed", "killed", "job removed"],
+  ["stopped", "killed", "stopped by jobs.kill"],
+] as const)("a fresh code run waits for a cold host (%s)", async (outcome, status, reason) => {
+  const { c, args, write, seen, job, host, ready, resume } = await codeJob();
+  await host.stop();
+  write("new worker", outcome === "stopped" ? "same" : outcome, true);
+  const pending = c.call("jobs.run", args);
+  try {
+    await within("the new worker waiting for setup", ready);
+    const [active] = (await c.call("jobs.runs", args)).runs;
+    if (!active) throw new Error("The new run must have an ID while waiting for the host.");
+    expect(active.status).toBe("running");
+    const stop = outcome === "stopped" ? c.call("jobs.kill", { jobId: active.id }) : undefined;
+    // The next request on this connection crosses the kernel after the stop is issued.
+    if (stop) await c.call("jobs.runs", args);
+    resume();
+    const started = await pending;
+    await stop;
+    expect(started.id).toBe(active.id);
+    if (outcome !== "removed")
+      await untilHosted(c, "the cold start to finish", () => job()?.lastRun?.id === started.id);
+    expect(await seen()).toEqual(outcome === "same" ? ["new worker"] : []);
+    expect((await c.call("jobs.runs", args)).runs).toMatchObject([{ id: active.id, status, reason }]);
+  } finally {
+    resume();
+    await pending;
+  }
 });

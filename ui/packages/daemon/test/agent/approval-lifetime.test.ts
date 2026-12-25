@@ -4,6 +4,7 @@ import type { ThreadEvent } from "@omfp/core";
 import { admission } from "../../src/native/account.ts";
 import { Approvals, type Decision } from "../../src/native/approvals.ts";
 import { RpcFailure } from "../../src/rpc.ts";
+import { orders } from "../orders.ts";
 
 function fixture(deliver?: (decision: Decision) => void) {
   const events: ThreadEvent[] = [];
@@ -121,6 +122,61 @@ test.each(["stop", "withdraw", "revoke", "complete"] as const)(
     ]);
   },
 );
+
+// spec: DMN-051, DMN-052, DMN-1794
+test("each ordering of two answers, the profile check, revocation and retirement decides only once", async () => {
+  let seed = 0;
+  for (const events of orders(["yes", "no", "reply", "revoke", "retire"] as const)) {
+    const trace = `seed ${seed++}: ${events.join(" → ")}`;
+    const f = fixture();
+    const question = f.ask();
+    const answers: Promise<string>[] = [];
+    for (const event of events) {
+      switch (event) {
+        case "yes":
+        case "no":
+          answers.push(
+            question.answer(event === "yes").then(
+              () => "ok",
+              (failure: unknown) => {
+                if (failure instanceof RpcFailure) return failure.code;
+                throw failure;
+              },
+            ),
+          );
+          break;
+        case "reply":
+          f.signIn();
+          break;
+        case "revoke":
+          f.revoke();
+          break;
+        case "retire":
+          f.queue.clear();
+          break;
+      }
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    // A No can finish immediately. A Yes reserves the question while it waits for the account.
+    const yes = events.indexOf("yes"),
+      no = events.indexOf("no"),
+      retire = events.indexOf("retire");
+    const checked = Math.max(yes, events.indexOf("reply"));
+    const cancelled = retire < (no < yes ? no : checked);
+    const changed = yes < no && events.indexOf("revoke") < checked;
+    const decision = cancelled ? "cancel" : no < yes || changed ? "deny" : "allow";
+    expect(f.sent, trace).toEqual([decision]);
+    expect(await Promise.all(answers), trace).toEqual([
+      cancelled ? "already_resolved" : changed ? "conflict" : "ok",
+      "already_resolved",
+    ]);
+    expect(
+      f.events.map((event) => event.kind),
+      trace,
+    ).toEqual(["interaction", cancelled || changed ? "interaction_cancelled" : "interaction_resolved"]);
+  }
+  expect(seed).toBe(120);
+});
 
 // spec: DMN-1794
 test("unattended decisions share the limit, stop without a window and release their reservations", async () => {

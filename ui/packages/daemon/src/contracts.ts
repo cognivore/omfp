@@ -6,8 +6,10 @@
 
 import { decode, type ThreadEvent, type ThreadState } from "@omfp/core";
 import type { AgentQueueMode, JobDefinition, ThreadSummary, WorkspaceBinding } from "@omfp/protocol";
+import { isPromptId } from "./agent/conversation.ts";
 import type { ChildAgent } from "./agent/subagents.ts";
 import { request } from "./capability.ts";
+import { RpcFailure } from "./rpc.ts";
 import type { DeclaredSettings } from "./workspace/settings.ts";
 
 // ── Thread host: one pi session ──────────────────────────────────────────────────────────────────────────────────
@@ -109,7 +111,53 @@ export interface VoiceLogTurn {
 export const ThreadNotices = {
   /** `ThreadEvent`: one input of the thread reducer, in order. */
   event: "thread.event",
+  /** One prompt ID accepted for a turn, before its settlement (DMN-1914). */
+  taken: "thread.taken",
+  /** One native draft removed or returned before dispatch (DMN-1915). */
+  withdrawn: "thread.withdrawn",
+  /** One native draft left unsent by a lost provider session (DMN-1915). */
+  stranded: "thread.stranded",
+  /** The prompt IDs that remain after this turn, including the next one (DMN-1750, DMN-1913). */
+  continuing: "thread.continuing",
 } as const;
+
+export const MAX_WAITING = 64;
+
+/** Only IDs from this worker's ordered port may start a wait (DMN-1914). */
+export function readPromptId(raw: unknown): string {
+  if (isPromptId(raw)) return raw;
+  throw new RpcFailure(
+    "internal",
+    "Invalid prompt ID. Expected 1 to 128 characters without surrounding whitespace. The worker must stop because the prompt cannot be tracked.",
+  );
+}
+
+/** Snapshot on a private worker port. Only this worker generation can supply a continuation (DMN-1913). */
+export class Continuation {
+  readonly #pending = new Set<string>();
+
+  constructor(raw: unknown) {
+    const invalid = (why: string) =>
+      new RpcFailure(
+        "internal",
+        `Invalid native continuation. ${why} The worker must stop because the remaining turns cannot be identified.`,
+      );
+    if (!Array.isArray(raw) || !raw.length || raw.length > MAX_WAITING)
+      throw invalid(
+        `Expected 1 to ${MAX_WAITING} pending prompts, received ${Array.isArray(raw) ? raw.length : "no list"}.`,
+      );
+    for (const id of raw as readonly unknown[]) {
+      if (!isPromptId(id))
+        throw invalid("Expected a pending prompt ID of 1 to 128 characters without surrounding whitespace.");
+      if (this.#pending.has(id)) throw invalid("Two pending prompts had the same ID.");
+      this.#pending.add(id);
+    }
+  }
+
+  has(promptId: string): boolean {
+    return this.#pending.has(promptId);
+  }
+}
 
 /** The payload of `thread.event`. */
 export type ThreadEventNotice = ThreadEvent;
@@ -233,8 +281,8 @@ export const WorkspaceMethods = {
   /** `ToolCall` → `ToolDecision`: asks the `tool/before` hooks, in registration order; `"allow"` when none decides. */
   toolBefore: "workspace.tool_before",
   /**
-   * `JobRun` → `null` once the `run` function of the declared job `name` started (`not_found` without one). Its end
-   * comes as a `workspace.job_ended` notice; the run also ends when its job is disposed.
+   * `JobRun` → `null` when the named function accepts the start. A missing function gives `not_found`, a
+   * replacement gives `conflict` (DMN-1920). A started run reports its end through `workspace.job_ended`.
    */
   jobRun: "workspace.job_run",
   /** `JobStop` → `null`: aborts the run's signal (no error when it already ended). */
@@ -321,10 +369,17 @@ export interface ToolCall {
 /** What a `tool/before` hook decides: run the call, refuse it, or ask the user this question first. */
 export type { ToolDecision } from "./agent/approval.ts";
 
-/** Params of `workspace.job_run`; the kernel picks `runId`. */
+/** Source equality guides service restarts. Only the host's declaration ID identifies a particular closure. */
+export interface JobCode {
+  readonly declarationId: ReturnType<typeof crypto.randomUUID>;
+  readonly runHash: string;
+}
+
+/** Params of `workspace.job_run` (DMN-1920). The kernel chooses the run ID and echoes the published declaration. */
 export interface JobRun {
-  name: string;
-  runId: string;
+  readonly name: string;
+  readonly runId: string;
+  readonly declarationId: JobCode["declarationId"];
 }
 
 /** Params of `workspace.job_stop`. */
@@ -677,7 +732,10 @@ export interface Registry {
   /** Key bindings, by mode and keys. */
   keys: (WorkspaceBinding & { origin: string })[];
   /** Declared jobs, by name, with their defaults filled in; `run`: the job is a function run by the host. */
-  jobs: { name: string; job: JobDefinition; run: boolean; runHash?: string; origin: string }[];
+  jobs: ({ readonly name: string; readonly job: JobDefinition; readonly origin: string } & (
+    | { readonly run: false }
+    | ({ readonly run: true } & JobCode)
+  ))[];
   /** Modules every window on the workspace loads, by path. */
   windowModules: { path: string; origin: string }[];
   /** The agents' context; `null` when nothing declares one. */

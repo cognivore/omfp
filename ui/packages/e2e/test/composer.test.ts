@@ -1,9 +1,10 @@
-/** Narrow-phone journeys for the thread and draft composers (UI-1270, UI-1271, UI-1272, UI-1762). */
+/** Thread and draft composers on desktop and phones (UI-1270..1272, UI-1727, UI-1762, UI-1967..1769, UI-1972, UI-1973, UI-1975, UI-1976). */
 
 import { afterEach, expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { HarnessCatalog, ThreadSummary } from "@omfp/protocol";
+import type { HarnessCatalog, ThreadList, ThreadSummary } from "@omfp/protocol";
+import { FakeLlm } from "../../daemon/test/fake-llm/server.ts";
 import { installProfiles } from "../../daemon/test/kernel/profiles.ts";
 import type { Journey } from "../src/journey.ts";
 import { Keys } from "../src/webdriver.ts";
@@ -16,6 +17,7 @@ const PICKER = `${COMPOSER} input[type=file][accept]`;
 const ATTACHMENT = `${COMPOSER} [data-testid=attachment]`;
 const REMOVE = `${COMPOSER} [data-testid=attachment-remove]`;
 const SEND = `${COMPOSER} [data-testid=send]`;
+const STATUS = `${COMPOSER} [data-testid=send-status][role=status]`;
 const ACTIVITY = `${COMPOSER} [data-testid=composer-activity]`;
 
 const MULTILINE = `first line${Keys.enter}second line`;
@@ -116,8 +118,12 @@ async function pickFile(journey: Journey): Promise<void> {
   await journey.element(`${REMOVE}[aria-label]:not(:disabled)`);
 }
 
-/** Hold precisely one real outgoing RPC until its pending UI has been inspected. */
-async function holdRequest(journey: Journey, method: string): Promise<() => Promise<void>> {
+/** Hold one outgoing RPC until the pending UI has been inspected. A matching success can
+ * pass through, wait for the test to deliver it, or be lost on disconnect. Keep events live. */
+async function holdRequest(
+  journey: Journey,
+  method: "harnesses.list" | "threads.create" | "thread.prompt" | "thread.set_model",
+) {
   await journey.session.execute(
     `
     const method = arguments[0];
@@ -126,7 +132,30 @@ async function holdRequest(journey: Journey, method: string): Promise<() => Prom
       const frame = typeof data === 'string' ? JSON.parse(data) : null;
       if (frame?.type === 'request' && frame.method === method) {
         WebSocket.prototype.send = send;
-        window.releaseComposerRequest = () => send.call(this, data);
+        window.releaseComposerRequest = (reply) => {
+          delete document.documentElement.dataset.heldComposerRequest;
+          if (reply !== 'pass') {
+            const receive = this.onmessage;
+            this.onmessage = (event) => {
+              const incoming = JSON.parse(event.data);
+              if (incoming.type === 'response' && incoming.id === frame.id && incoming.ok === true) {
+                if (reply === 'lose-reply') {
+                  this.onmessage = null;
+                  document.documentElement.dataset.lostComposerReply = method;
+                  this.close();
+                } else {
+                  this.onmessage = receive;
+                  const receipts = (window.composerReceipts ??= []);
+                  receipts.push(() => receive.call(this, event));
+                  document.documentElement.dataset.heldReceipts = String(receipts.length);
+                }
+                return;
+              }
+              receive.call(this, event);
+            };
+          }
+          send.call(this, data);
+        };
         document.documentElement.dataset.heldComposerRequest = method;
       } else {
         send.call(this, data);
@@ -135,10 +164,315 @@ async function holdRequest(journey: Journey, method: string): Promise<() => Prom
     `,
     [method],
   );
-  return async () => {
-    await journey.session.execute("window.releaseComposerRequest(); delete window.releaseComposerRequest;");
+  return async (mode: "pass" | "lose-reply" | "hold-reply" = "pass") => {
+    await journey.session.execute(
+      "window.releaseComposerRequest(arguments[0]); delete window.releaseComposerRequest;",
+      [mode],
+    );
+    if (mode === "lose-reply") await journey.element(`html[data-lost-composer-reply='${method}']`);
   };
 }
+
+/** Release one of the held successes and report how many are still in flight. */
+function deliverReceipt(journey: Journey, which: "oldest" | "newest") {
+  return journey.session.execute(
+    `
+      const receipts = window.composerReceipts;
+      const deliver = arguments[0] === 'oldest' ? receipts?.shift() : receipts?.pop();
+      if (!deliver) throw new Error("Cannot deliver the prompt response. No receipt is pending in the test window.");
+      deliver();
+      document.documentElement.dataset.heldReceipts = String(receipts.length);
+      return receipts.length;
+    `,
+    [which],
+  );
+}
+
+// spec: UI-1737, UI-1967, UI-1976
+test(
+  "one click opens the native account picker before discovery returns",
+  async () => {
+    const j = await start("accounts", { folders: ["alpha"], model: { native: "alpha" } });
+    const release = await holdRequest(j, "harnesses.list");
+    await j.click("[data-testid=add-thread]");
+    await j.element("html[data-held-composer-request='harnesses.list']");
+    await j.type(FIELD, "First native message", { enter: true });
+    await j.element(STATUS, "Choose an account to send");
+    await j.element(`${SEND}:disabled`);
+    const picker = "[data-testid=harness-select] button";
+    await j.click(picker);
+    await j.screenshot("pending");
+    await j.element("[role=option][aria-disabled=true]", "Loading accounts");
+    await release();
+    await j.element("[role=option]", "Work · Claude Code");
+    expect(await j.texts("[role=option]")).toHaveLength(2);
+    await j.screenshot("ready");
+    await j.click("[role=option]", "Work · Claude Code");
+    await j.gone("[role=listbox]");
+    await j.element(`${SEND}:enabled`);
+    expect(
+      await j.session.execute("return document.activeElement === document.querySelector(arguments[0])", [FIELD]),
+    ).toBe(true);
+    expect((await j.call<ThreadList>("threads.list", {})).threads).toHaveLength(0);
+    await j.keys(Keys.enter);
+    await j.element("[data-testid=message]", "First native message");
+    await j.element("[data-testid=harness-account]", "business");
+    expect((await j.call<ThreadList>("threads.list", {})).threads).toHaveLength(1);
+  },
+  JOURNEY_MS,
+);
+
+function modelsAt(baseUrl: string) {
+  const models = [
+    { id: "one", name: "First model" },
+    { id: "two", name: "Second model" },
+  ];
+  const init = `import flavor from "@omfp/flavor";
+export default (ctx) => {
+  ctx.plugin(flavor);
+  ctx.models.defineProvider("local-test", ${JSON.stringify({ baseUrl, models })});
+};
+`;
+  return { folders: ["alpha"], flavor: { init } };
+}
+
+// spec: UI-064, UI-1727, UI-1968, UI-1969, UI-1975
+test(
+  "when a success reply is lost the window warns before retry and reconnects without sending again",
+  async () => {
+    await using server = FakeLlm.start({
+      model: "one",
+      steps: [
+        { when: { lastUserContains: "Missing first receipt" }, reply: { text: "First arrived." } },
+        { when: { lastUserContains: "Missing second receipt" }, reply: { text: "Second arrived." } },
+      ],
+    });
+    const j = await start("lost-receipt", modelsAt(server.baseUrl));
+    await j.click("[data-testid=add-thread]");
+    await j.element(`${COMPOSER}[data-draft=true]`);
+    await j.click("[data-testid=model-select] button:enabled");
+    await j.click("[role=option]", "First model");
+    await j.gone("[role=listbox]");
+    const value = () => j.session.execute("return document.querySelector(arguments[0]).value", [FIELD]);
+    const first = await holdRequest(j, "threads.create");
+    await j.type(FIELD, "Missing first receipt");
+    await j.click(`${SEND}:enabled`);
+    await j.element(STATUS, "Starting thread…");
+    await first("lose-reply");
+    await j.element("[data-testid=toasts]", "Your first message may have been sent. Check your threads");
+    await j.click("[data-testid=error] [data-testid=toast-dismiss]");
+    await j.gone("[data-testid=error]");
+    await j.connected();
+    await j.element(`${SEND}:enabled`);
+    expect(await value()).toBe("Missing first receipt");
+    await j.element(STATUS, "This may have been sent. Check your threads.");
+    await j.element("[data-testid=thread-row]", "Missing first receipt");
+    await j.screenshot("first");
+    await j.click("[data-testid=thread-row]", "Missing first receipt");
+    await j.element("[data-testid=message]", "First arrived.");
+    await j.element(`${COMPOSER}[data-busy=false]`);
+    const second = await holdRequest(j, "thread.prompt");
+    await j.type(FIELD, "Missing second receipt");
+    await j.keys(Keys.enter);
+    await j.element(STATUS, "Sending…");
+    await second("lose-reply");
+    await j.element("[data-testid=toasts]", "Message may have been sent");
+    await j.click("[data-testid=error] [data-testid=toast-dismiss]");
+    await j.gone("[data-testid=error]");
+    await j.connected();
+    await j.element("[data-testid=message]", "Second arrived.");
+    await j.element(`${COMPOSER}[data-busy=false]`);
+    await j.element(`${SEND}:enabled`);
+    expect(await value()).toBe("Missing second receipt");
+    await j.element(STATUS, "This may have been sent. Check this thread.");
+    await j.screenshot("second");
+    await j.type(FIELD, " edited");
+    expect(await j.texts(STATUS)).toEqual([""]);
+    expect(await j.texts("[data-testid=thread-row]")).toHaveLength(1);
+    expect(server.requests().map(({ model }) => model)).toEqual(["one", "one"]);
+    expect(server.isExhaustedCleanly()).toBe(true);
+  },
+  JOURNEY_MS,
+);
+
+// spec: UI-023, UI-030, UI-060, UI-1967, UI-1968, UI-1972, UI-1973
+test(
+  "the send button lights up and Enter shows progress before each reply",
+  async () => {
+    await using server = FakeLlm.start({
+      model: "one",
+      steps: [
+        { when: { lastUserContains: "First message" }, reply: { text: "First reply." } },
+        { when: { lastUserContains: "Second message" }, reply: { text: "Second reply." } },
+      ],
+    });
+    const j = await start("send", modelsAt(server.baseUrl));
+    await j.click("[data-testid=add-thread]");
+    await j.element(`${COMPOSER}[data-draft=true]`);
+    const appearance = async (enabled: boolean) => {
+      await j.element(`${SEND}:${enabled ? "enabled" : "disabled"}`);
+      return j.session.execute(
+        `
+          const style = getComputedStyle(document.querySelector(arguments[0]));
+          return [style.backgroundImage, style.backgroundColor, style.opacity];
+        `,
+        [SEND],
+      );
+    };
+    const blank = await appearance(false);
+    await j.screenshot("empty");
+    await j.type(FIELD, "First message");
+    const ready = await appearance(true);
+    expect(ready).not.toEqual(blank);
+    await j.click("[data-testid=model-select] button:enabled");
+    await j.click("[role=option]", "First model");
+    await j.gone("[role=listbox]");
+    expect(await appearance(true)).toEqual(ready);
+    await j.screenshot("ready");
+
+    const releaseFirst = await holdRequest(j, "threads.create");
+    await j.keys(Keys.enter);
+    await j.element("html[data-held-composer-request='threads.create']");
+    await j.element(STATUS, "Starting thread…");
+    expect(await j.texts("[data-testid=draft-empty]")).toEqual([""]);
+    await j.element(`${FIELD}[readonly]`);
+    await j.element(`${SEND}:disabled`);
+    await j.screenshot("starting");
+    await releaseFirst();
+    await j.element(`${STATUS}, [data-testid=thread-loading][role=status]`, "Sent");
+    await j.element("[data-testid=message]", "First reply.");
+    await j.element(`${COMPOSER}[data-busy=false]`);
+    await j.element(`${SEND}:disabled`);
+    await j.screenshot("first-accepted");
+    expect(
+      await j.session.execute("return document.activeElement === document.querySelector(arguments[0])", [FIELD]),
+    ).toBe(true);
+    await j.keys("Second message");
+    await j.element(`${SEND}:enabled`);
+    const switchModel = await holdRequest(j, "thread.set_model");
+    await j.click("[data-testid=model-select] button:enabled");
+    await j.click("[role=option]", "Second model");
+    await j.element("html[data-held-composer-request='thread.set_model']");
+    await j.element(STATUS, "Switching model…");
+    await j.element(`${SEND}:disabled`);
+    await j.gone("[role=listbox]");
+    await j.screenshot("switching");
+    expect(
+      await j.session.execute("return document.activeElement === document.querySelector(arguments[0])", [FIELD]),
+    ).toBe(true);
+    await j.keys(Keys.enter);
+    const value = () => j.session.execute("return document.querySelector(arguments[0]).value", [FIELD]);
+    expect(await value()).toBe("Second message");
+    await switchModel();
+    await j.element(`${SEND}:enabled`);
+    expect(await value()).toBe("Second message");
+    expect(server.requests().map(({ model }) => model)).toEqual(["one"]);
+
+    const release = await holdRequest(j, "thread.prompt");
+    await j.keys(Keys.enter);
+    await j.element("html[data-held-composer-request='thread.prompt']");
+    await j.keys(Keys.enter);
+    await j.element(STATUS, "Sending…");
+    await j.element(`${SEND}:disabled`);
+    expect(
+      await j.session.execute("return document.activeElement === document.querySelector(arguments[0])", [FIELD]),
+    ).toBe(true);
+    await j.screenshot("sending");
+    await release();
+    await j.element(STATUS, "Sent");
+    await j.element("[data-testid=message]", "Second reply.");
+    await j.screenshot("accepted");
+    const transcript = await j.texts("[data-testid=message]");
+    expect(transcript.filter((line) => line.includes("Second reply."))).toHaveLength(1);
+    expect(server.requests().map(({ model }) => model)).toEqual(["one", "two"]);
+    expect(server.isExhaustedCleanly()).toBe(true);
+  },
+  JOURNEY_MS,
+);
+
+/** Let both assistant messages arrive before either prompt response (UI-1968).
+ * A transcript event does not settle a pending call, even when the agent is already idle. */
+async function lateReceipts(layout: "desktop" | "phone") {
+  await using server = FakeLlm.start({
+    model: "one",
+    steps: [
+      { when: { lastUserContains: "Plan the day" }, reply: { text: "Ready to plan." } },
+      { when: { lastUserContains: "First stop" }, reply: { text: "Take the train." } },
+      { when: { lastUserContains: "Next stop" }, reply: { text: "Visit the library." } },
+    ],
+  });
+  const j = await start(`receipts-${layout}`, modelsAt(server.baseUrl));
+  await j.click("[data-testid=add-thread]");
+  await j.element(`${COMPOSER}[data-draft=true]`);
+  await j.click("[data-testid=model-select] button:enabled");
+  await j.click("[role=option]", "First model");
+  await j.gone("[role=listbox]");
+  await j.type(FIELD, "Plan the day", { enter: true });
+  await j.element("[data-testid=message]", "Ready to plan.");
+  await j.element(`${COMPOSER}[data-busy=false]`);
+  const screen = layout === "phone" ? await phone(j, 320, { mobile: true, height: 320 }) : undefined;
+  try {
+    const prompt = async (input: string, answer: string, pending: 1 | 2) => {
+      const release = await holdRequest(j, "thread.prompt");
+      await j.type(FIELD, input);
+      await j.element(`${SEND}:enabled`);
+      if (screen) await screen.tap(SEND);
+      else await j.keys(Keys.enter);
+      await j.element("html[data-held-composer-request='thread.prompt']");
+      await release("hold-reply");
+      await j.element(`html[data-held-receipts='${pending}']`);
+      await j.element("[data-testid=message]", answer);
+      await j.element(`${COMPOSER}[data-busy=false]`);
+      await j.element(`${SEND}:disabled`);
+    };
+    await prompt("First stop", "Take the train.", 1);
+    await j.element(STATUS, "Sending…");
+    await prompt("Next stop", "Visit the library.", 2);
+    const status = await j.element(STATUS, "Sending 2 messages…");
+    expect(
+      await j.session.execute(
+        `
+          const el = arguments[0], r = el.getBoundingClientRect();
+          return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+            el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+        `,
+        [j.session.reference(status)],
+      ),
+    ).toBe(true);
+    await j.screenshot("two");
+    expect(await deliverReceipt(j, screen ? "oldest" : "newest")).toBe(1);
+    await j.element(STATUS, "Sending…");
+    if (!screen) {
+      await j.click("[data-testid=add-thread]");
+      await j.element(`${COMPOSER}[data-draft=true]`);
+      expect(await j.texts(STATUS)).toEqual([""]);
+      await j.click("[data-testid=thread-row]", "Plan the day");
+      await j.element("[data-testid=message]", "Visit the library.");
+      await j.element(STATUS, "Sending…");
+    }
+    await j.screenshot("one");
+    expect(await deliverReceipt(j, "oldest")).toBe(0);
+    await j.element(STATUS, "2 messages sent");
+    expect(server.requests().map(({ model }) => model)).toEqual(["one", "one", "one"]);
+    expect(server.isExhaustedCleanly()).toBe(true);
+  } finally {
+    screen?.close();
+  }
+}
+
+// spec: UI-060, UI-1968
+test(
+  "two late receipts on desktop arrive in reverse order across a chat switch",
+  () => lateReceipts("desktop"),
+  JOURNEY_MS,
+);
+
+// spec: UI-1968
+test(
+  "two late receipts on a short phone arrive in send order after both answers",
+  () => lateReceipts("phone"),
+  JOURNEY_MS,
+);
 
 async function expectLongActivityHidden(journey: Journey, marker: string): Promise<void> {
   await journey.element(`${ACTIVITY} [data-testid=activity-duration]`);
@@ -256,6 +590,8 @@ async function phoneComposers(width: number): Promise<void> {
     await journey.click(SEND);
     await journey.element("html[data-held-composer-request='threads.create']");
     await journey.element(`${COMPOSER}[data-draft=true] textarea[readonly]`);
+    await journey.element(STATUS, "Starting thread…");
+    await journey.screenshot("pending");
     await journey.element(ATTACHMENT);
     await journey.element(`${REMOVE}[aria-label]:disabled`);
     await journey.element(`${COMPOSER} [data-testid=attach-files]:disabled`);

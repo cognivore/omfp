@@ -165,6 +165,181 @@ test("deleting a thread removes it, its session files and its place", async () =
   expect(await failure(user.call("threads.delete", { threadId: first.id }))).toBe("not_found");
 });
 
+// spec: DMN-211, DMN-1069, DMN-1911, PRT-085
+test.each(["admit", "stop"] as const)("the creator owns the first prompt until setup ends (%s)", async (finish) => {
+  const { test: daemon, kernel } = await started();
+  const creator = client(daemon, "creator");
+  const other = client(daemon, "other");
+  const [alpha, beta] = await workspaceIds(creator);
+  if (!alpha || !beta) throw new Error("The first prompt race needs two separate workspaces.");
+  const waiting = Promise.withResolvers<string>();
+  const release = Promise.withResolvers<void>();
+  const ready = kernel.user.ready.bind(kernel.user);
+  kernel.user.ready = async () => {
+    const [thread] = kernel.threads.list();
+    if (thread) {
+      kernel.user.ready = ready;
+      waiting.resolve(thread.id);
+      await release.promise;
+    }
+    await ready();
+  };
+  const created = Promise.allSettled([
+    creator.call("threads.create", { workspace: { id: alpha }, title: "First", prompt: "original" }),
+  ] as const);
+  try {
+    const threadId = await within("the visible thread to start loading its configuration", waiting.promise);
+    const [visible] = (await other.call("threads.list", {})).threads;
+    expect(visible?.id).toBe(threadId);
+    const [send] = await Promise.allSettled([other.call("thread.prompt", { threadId, text: "overtaking" })]);
+    if (finish === "stop") {
+      await other.call("thread.stop", { threadId });
+    } else {
+      expect(await failure(other.call("threads.reorder", { threadId, workspaceId: beta }))).toBe("conflict");
+    }
+    release.resolve();
+    const [result] = await created;
+    if (finish === "stop") {
+      expect(result).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+      expect((await other.call("threads.list", {})).threads).toEqual([]);
+    } else {
+      expect(result).toMatchObject({ status: "fulfilled", value: { id: threadId, workspaceId: alpha } });
+      other.subscribe(threadTopic(threadId));
+      await until(other, "the creator's reply", (model) => model.thread(threadId)?.state.transcript.length === 2);
+      expect(kernel.threads.require(threadId).state.transcript[0]?.message.content).toEqual([
+        { type: "text", text: "original" },
+      ]);
+      await other.call("thread.prompt", { threadId, text: "subsequent" });
+    }
+    expect(send).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+  } finally {
+    kernel.user.ready = ready;
+    release.resolve();
+    await created;
+  }
+});
+
+// spec: DMN-1911, DMN-1717, DMN-1917
+test("a prepared send cannot outlive its worker, be replayed or release a later owner's turn", async () => {
+  const { test: daemon, kernel } = await started();
+  const user = client(daemon);
+  const [id] = await workspaceIds(user);
+  if (!id) throw new Error("The replacement worker needs a workspace.");
+  const { id: threadId } = await user.call("threads.create", { workspace: { id } });
+  const thread = kernel.threads.require(threadId);
+  const host = await thread.start();
+  const replacement = Promise.withResolvers<void>();
+  const unsubscribe = kernel.threads.onThreadEvent(thread.id, (event) => {
+    if (event.kind === "process" && event.state.state === "running") replacement.resolve();
+  });
+  const said = { text: "once", when: "alone" } as const;
+  try {
+    using old = thread.reservePrompt();
+    const check = old.readyThreadId;
+    expect(check()).toBe(threadId);
+    // Kill the worker directly, bypassing admission to simulate an unexpected crash during setup.
+    await host.call("thread.prompt", { text: "crash", when: "alone" });
+    await within("the replacement worker to start", replacement.promise);
+    expect(check).toThrow("no longer ready");
+    await expect(old.say(said)).rejects.toMatchObject({ code: "conflict" });
+    old[Symbol.dispose]();
+    using current = thread.reservePrompt();
+    old[Symbol.dispose]();
+    expect(check).toThrow("no longer ready");
+    expect(current.readyThreadId()).toBe(threadId);
+    await expect(old.say(said)).rejects.toMatchObject({ code: "conflict" });
+    await expect(thread.conversation.say(said)).rejects.toMatchObject({ code: "conflict" });
+    expect(await current.say(said)).toMatchObject({ promptId: "prompt-1" });
+    expect(current.readyThreadId).toThrow("no longer ready");
+    await expect(current.say(said)).rejects.toMatchObject({ code: "conflict" });
+  } finally {
+    unsubscribe();
+  }
+  expect(thread.calls).toBe(0);
+  expect(thread.sending()).toBe(false);
+});
+
+// spec: DMN-070, DMN-1785, DMN-1910
+test("a stop from the failure listener remains visible until fresh demand", async () => {
+  const { test: daemon, kernel } = await started();
+  const user = client(daemon);
+  const [id] = await workspaceIds(user);
+  if (!id) throw new Error("The failure listener needs a workspace to start its thread.");
+  const { id: threadId } = await user.call("threads.create", { workspace: { id } });
+  const thread = kernel.threads.require(threadId);
+  const processes: string[] = [];
+  const stopped = Promise.withResolvers<void>();
+  const unsubscribe = kernel.threads.onThreadEvent(threadId, (event) => {
+    if (event.kind !== "process") return;
+    processes.push(event.state.state);
+    if (event.state.state === "failed") stopped.resolve(thread.stop());
+  });
+  try {
+    await user.call("thread.prompt", { threadId, text: "crash" });
+    await within("the owner to stop the crashed thread", stopped.promise);
+    expect(processes).toEqual(["starting", "running", "failed", "stopped"]);
+    expect(thread.summary().process.state).toBe("stopped");
+    expect(thread.hostState).toBe("stopped");
+    await user.call("thread.prompt", { threadId, text: "fresh" });
+    expect(processes.slice(4)).toEqual(["starting", "running"]);
+  } finally {
+    unsubscribe();
+  }
+});
+
+// spec: DMN-1069, DMN-070, DMN-1909, PRT-085
+test.each(["move", "stop"] as const)("a cold prompt waiting for configuration races a %s", async (action) => {
+  const { test: daemon, kernel } = await started();
+  const writer = client(daemon, "writer");
+  const owner = client(daemon, "owner");
+  const [alpha, beta] = await workspaceIds(writer);
+  if (!alpha || !beta) throw new Error("The startup race needs two separate workspaces.");
+  // Keep the call count specific to this prompt. An untitled thread also asks its host to generate a title.
+  const { id: threadId } = await writer.call("threads.create", { workspace: { id: alpha }, title: "Cold start" });
+  const thread = kernel.threads.require(threadId);
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ready = kernel.user.ready.bind(kernel.user);
+  kernel.user.ready = async () => {
+    kernel.user.ready = ready;
+    waiting.resolve();
+    await release.promise;
+    await ready();
+  };
+  const sent = Promise.allSettled([writer.call("thread.prompt", { threadId, text: "for alpha" })]);
+  try {
+    await within("the cold start to ask for the user configuration", waiting.promise);
+    expect(thread.hostState).toBe("stopped");
+    expect(thread.calls).toBe(1);
+    expect(thread.sending()).toBe(true);
+    if (action === "move") {
+      const result = await Promise.allSettled([owner.call("threads.reorder", { threadId, workspaceId: beta })]);
+      release.resolve();
+      expect((await sent)[0]?.status).toBe("fulfilled");
+      expect(thread.row.workspaceId).toBe(alpha);
+      expect(result[0]).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+    } else {
+      expect(await owner.call("thread.stop", { threadId })).toEqual({ threadIds: [threadId] });
+      release.resolve();
+      expect((await sent)[0]).toMatchObject({
+        status: "rejected",
+        reason: { failure: { error: { code: "conflict" } } },
+      });
+      expect(thread.hostState).toBe("stopped");
+      expect(thread.state.transcript).toHaveLength(0);
+      await owner.call("threads.reorder", { threadId, workspaceId: beta });
+      await writer.call("thread.prompt", { threadId, text: "for beta" });
+      expect(thread.row.workspaceId).toBe(beta);
+    }
+    expect(thread.calls).toBe(0);
+    expect(thread.sending()).toBe(false);
+  } finally {
+    kernel.user.ready = ready;
+    release.resolve();
+    await sent;
+  }
+});
+
 // spec: DMN-282
 // spec: DMN-1069
 test("threads.reorder moves a thread within its workspace and into another one", async () => {

@@ -1,6 +1,6 @@
 /**
- * Thread actions shared by widgets, commands and the frame (UI-023, UI-026, UI-030): each is one protocol call plus
- * what the window must forget. Failures land in the {@link ERRORS} slot the frame shows.
+ * Thread actions shared by widgets, commands and the frame (UI-023, UI-026, UI-030, UI-1969..1771, UI-1973, UI-1975).
+ * Keep a submitted draft with its destination. Failures land in the {@link ERRORS} slot the frame shows.
  */
 
 import { CallError, effectUnknown } from "@omfp/client";
@@ -9,6 +9,7 @@ import { type CloseJobs, type HarnessOption, INDEX_TOPIC, type RunInfo, type Thr
 import { useMemo } from "react";
 import { strings } from "../strings/index.ts";
 import { isSkippedCompaction, tokensBefore } from "../vm/compaction.ts";
+import { isBlank, restoreFailedPrompt } from "../vm/composer.ts";
 import { canReceiveNote } from "../vm/handoffs.ts";
 import { createdThreadId } from "../vm/header.ts";
 import { expandPastes } from "../vm/paste.ts";
@@ -26,7 +27,9 @@ import {
   type CloseRequest,
   DRAFT_CREATING,
   DRAFT_MESSAGE,
+  DRAFT_READS,
   DRAFT_THREAD,
+  type Draft,
   type DraftThread,
   draftKey,
   ERRORS,
@@ -40,19 +43,21 @@ import {
   WORKSPACE_APP,
 } from "./keys.ts";
 import { indexLive } from "./launch-cache.ts";
+import { type WindowKey, windowKey } from "./window-store.ts";
 
 export interface ThreadActions {
   /** Shows `threadId` in this window (`undefined`: none); leaving an empty draft thread discards it (UI-023). */
   select(threadId: string | undefined): void;
   /** Shows the draft thread of `workspaceId` (UI-023); a draft started in another workspace moves there with its
-   * text. */
+   * text until submitted. A submitted draft keeps its destination (UI-1970). */
   openDraft(workspaceId: string): void;
   /** Drops the draft thread and its text. */
   discardDraft(): void;
   /** Creates the daemon thread with the draft's first message (text, images or both), then selects it. A failed
    * creation keeps the draft; a failed first prompt carrying a surviving thread ID transfers the unsent draft there
-   * for retry. */
-  sendDraft(): Promise<boolean>;
+   * for retry. Selecting another chat before the reply keeps it selected (UI-1971). The composer can record
+   * the receipt for the verified new thread before the draft unmounts (UI-1973). */
+  sendDraft(accepted?: (threadId: string) => void): Promise<boolean>;
   /**
    * Creates the daemon thread as {@link ThreadActions.sendDraft} does — the draft's message, if any, its first one,
    * an empty draft too — then selects it; resolves to its id, `undefined` when that failed (reported, the draft kept).
@@ -102,6 +107,33 @@ export function errorMessage(error: unknown): string {
 /** Whether what the failed call asked for may have been done all the same (UI-1727): never say "not sent" then. */
 export function mayHaveRun(error: unknown): boolean {
   return error instanceof CallError && effectUnknown(error.failure);
+}
+
+const reminderKey = (field: WindowKey<Draft>) => windowKey(`check-before-resending/${field.name}`, false);
+
+/** Whether this draft still contains a message whose reply was lost (UI-1975). */
+export function usePromptReminder(field: WindowKey<Draft>): boolean {
+  const key = useMemo(() => reminderKey(field), [field]);
+  return useWindowState(key)[0];
+}
+
+/** Publish a restoration with its warning. Another refusal can add to an uncertain draft.
+ * The first edit or discard retires the warning, even while the widget is unmounted. */
+export function restorePromptDraft(
+  window: OmfpHost["window"],
+  field: WindowKey<Draft>,
+  restored: Draft,
+  result: "refused" | "unknown",
+): void {
+  const key = reminderKey(field);
+  const warn = result === "unknown" || window.get(key);
+  window.set(field, restored);
+  if (!warn || window.get(field) !== restored || window.get(key)) return;
+  const stop = window.subscribe(field, () => {
+    stop();
+    window.reset(key);
+  });
+  window.set(key, true);
 }
 
 /** The daemon's own message of a failed call, without its code; any other error's message. */
@@ -388,6 +420,7 @@ function discardDraft(host: OmfpHost): void {
   const draft = host.window.get(DRAFT_THREAD);
   host.window.set(DRAFT_THREAD, undefined);
   host.window.reset(DRAFT_MESSAGE);
+  host.window.reset(DRAFT_READS);
   host.window.set(VIEW_CHOICES, dropDraftView);
   if (draft !== undefined) {
     host.window.set(TAB_CHOICES, (choices) => dropDraft(choices, draft.workspaceId));
@@ -399,6 +432,10 @@ function openDraft(host: OmfpHost, workspaceId: string): void {
   const { window } = host;
   if (window.get(WORKSPACE_APP) !== undefined) return;
   const current = window.get(DRAFT_THREAD);
+  if (window.get(DRAFT_CREATING) && current !== undefined && current.workspaceId !== workspaceId) {
+    reportError(host, strings.shell.draft.wait);
+    return;
+  }
   // A new draft opens on the default view; returning to the workspace's draft keeps the view chosen on it (UI-367).
   if (current?.workspaceId !== workspaceId) {
     window.set(VIEW_CHOICES, dropDraftView);
@@ -415,34 +452,91 @@ function openDraft(host: OmfpHost, workspaceId: string): void {
 
 /**
  * Creates the daemon thread of the draft with its message (text, images or both) as the first one, then selects it;
- * resolves to its id. Without a message nothing is created, unless `empty` ({@link ThreadActions.createDraft}). A
+ * resolves to its id. Without a message nothing is created, unless called by {@link ThreadActions.createDraft}. A
  * failed creation keeps the draft; a failed first prompt carrying a surviving thread ID transfers the unsent draft
  * there for retry. Failures are reported. {@link DRAFT_CREATING} holds the draft read-only meanwhile. `created` hears
  * of the thread before it is selected.
  */
 async function createFromDraft(
   host: OmfpHost,
-  empty: boolean,
+  action: "send" | "create",
   created?: (threadId: string) => void,
 ): Promise<string | undefined> {
   const { client, window } = host;
   const draft = window.get(DRAFT_THREAD);
+  if (draft === undefined || window.get(DRAFT_CREATING)) return;
+  const available = () =>
+    client.model.supports(draft.harness ? "harnesses.create" : "threads.create") &&
+    canSendPrompt(host, draft.workspaceId);
+  if (!available()) return;
+  // Opening the same draft again makes a fresh object for focus. Losing it even briefly ends this submit,
+  // including when a replacement has the same workspace and model.
+  const reads = window.get(DRAFT_READS);
+  const original = window.get(DRAFT_MESSAGE);
+  if (action === "send" && reads.length === 0 && isBlank(original)) return;
+  const discarded = Promise.withResolvers<undefined>();
+  let current = true;
+  const stop = window.subscribe(DRAFT_THREAD, () => {
+    const next = window.get(DRAFT_THREAD);
+    if (next?.workspaceId !== draft.workspaceId || next.model !== draft.model || next.harness !== draft.harness) {
+      current = false;
+      discarded.resolve(undefined);
+    }
+  });
+  window.set(DRAFT_CREATING, true);
+  try {
+    if (reads.length > 0) {
+      const attached = await Promise.race([Promise.all(reads), discarded.promise]);
+      if (!current || attached === undefined) return;
+      const ready = window.get(DRAFT_MESSAGE);
+      if (
+        attached.includes(false) ||
+        ready.text !== original.text ||
+        ready.pastes !== original.pastes ||
+        !available()
+      ) {
+        reportError(host, strings.shell.draft.review);
+        return;
+      }
+    }
+    if (!current) return;
+    return await submitDraft(host, draft, action, created, () => current);
+  } finally {
+    stop();
+    window.set(DRAFT_CREATING, false);
+  }
+}
+
+/** Submit only the prepared draft. An index event can open the created thread before its reply (UI-1749, UI-1971). */
+async function submitDraft(
+  host: OmfpHost,
+  draft: DraftThread,
+  action: "send" | "create",
+  created: ((threadId: string) => void) | undefined,
+  current: () => boolean,
+): Promise<string | undefined> {
+  const { client, window } = host;
   const message = window.get(DRAFT_MESSAGE);
   const prompt = expandPastes(message.text, message.pastes).trim();
   const images = message.images;
-  // A first message may be images only, as in a thread (UI-060).
-  if (
-    draft === undefined ||
-    window.get(DRAFT_CREATING) ||
-    !client.model.supports(draft.harness ? "harnesses.create" : "threads.create") ||
-    !canSendPrompt(host, draft.workspaceId) ||
-    (!empty && prompt === "" && images.length === 0)
-  ) {
-    return undefined;
-  }
+  if (action === "send" && prompt === "" && images.length === 0) return;
   const before = client.model.index.threads;
   const identify = (value: unknown) => createdThreadId(value, draft.workspaceId, draft.harness?.identity);
-  window.set(DRAFT_CREATING, true);
+  const warnAboutFirst = () => {
+    if ((prompt !== "" || images.length > 0) && current() && window.get(DRAFT_MESSAGE) === message) {
+      restorePromptDraft(window, DRAFT_MESSAGE, message, "unknown");
+    }
+  };
+  const adopt = (id: string, retry: boolean) => {
+    if (!current() || window.get(DRAFT_MESSAGE) !== message) return;
+    window.set(TAB_CHOICES, (choices) => adoptDraft(choices, draft.workspaceId, id));
+    adoptView(host, draft, id);
+    discardDraft(host);
+    if (window.get(SELECTED_THREAD) !== undefined) return;
+    window.set(SELECTED_THREAD, id);
+    if (retry) window.set(FOCUS_COMPOSER, id);
+  };
+  let accepted: string;
   try {
     const input = {
       ...(prompt === "" ? {} : { prompt }),
@@ -463,42 +557,46 @@ async function createFromDraft(
           });
     const id = identify(thread);
     const indexed = id && client.model.index.threads.get(id);
-    if (!id || before.has(id) || (indexed && identify(indexed) !== id))
-      throw new Error(strings.shell.handoff.uncertain);
-    created?.(id);
-    // The thread keeps the tabs its draft selected (UI-372) and the view chosen on it (UI-367).
-    window.set(TAB_CHOICES, (choices) => adoptDraft(choices, draft.workspaceId, id));
-    adoptView(host, draft, id);
-    if (window.get(DRAFT_THREAD)?.workspaceId === draft.workspaceId) {
-      discardDraft(host);
+    if (!id || before.has(id) || (indexed && identify(indexed) !== id)) {
+      warnAboutFirst();
+      reportError(host, strings.shell.handoff.uncertain);
+      return;
     }
-    window.set(SELECTED_THREAD, id);
-    return id;
+    accepted = id;
   } catch (error) {
+    const uncertain = (prompt !== "" || images.length > 0) && mayHaveRun(error);
     if (error instanceof CallError && error.failure.kind === "daemon") {
       const details = error.failure.error.details;
       const threadId = isObject(details) ? details.threadId : undefined;
       if (typeof threadId === "string" && threadId.trim() !== "") {
         // A failure only supplies an id. Use the independent index before attaching any unsent text or images.
         if (before.has(threadId) || identify(client.model.index.threads.get(threadId)) !== threadId) {
+          warnAboutFirst();
           reportError(host, `${strings.shell.handoff.uncertain} ${daemonMessage(error)}`);
           return;
         }
-        window.set(draftKey(threadId), message);
-        window.set(TAB_CHOICES, (choices) => adoptDraft(choices, draft.workspaceId, threadId));
-        adoptView(host, draft, threadId);
-        if (window.get(DRAFT_THREAD) === draft) {
-          discardDraft(host);
-        }
-        window.set(SELECTED_THREAD, threadId);
-        window.set(FOCUS_COMPOSER, threadId);
+        const key = draftKey(threadId);
+        const newer = window.get(key);
+        const restored = newer.text === "" && newer.images.length === 0 ? message : restoreFailedPrompt(newer, message);
+        restorePromptDraft(window, key, restored, uncertain ? "unknown" : "refused");
+        adopt(threadId, true);
       }
     }
-    reportError(host, error);
+    if (uncertain) warnAboutFirst();
+    reportError(host, uncertain ? strings.shell.draft.maybeSent(errorMessage(error)) : error);
     return undefined;
-  } finally {
-    window.set(DRAFT_CREATING, false);
   }
+  // The daemon already accepted the first message. A broken widget cannot undo that fact or make a resend safe.
+  try {
+    if (typeof created === "function") created(accepted);
+  } catch (error) {
+    adopt(accepted, false);
+    reportError(host, strings.shell.draft.receiptFailed(errorMessage(error)));
+    // A dependent action (e.g. live voice) must stop. A plain send reports the message's outcome.
+    return action === "send" ? accepted : undefined;
+  }
+  adopt(accepted, false);
+  return accepted;
 }
 
 /** Gives `threadId` the view chosen on `draft`, while the window's draft is still that workspace's: reopening it
@@ -603,15 +701,20 @@ export function threadActions(host: OmfpHost): ThreadActions {
     select: (threadId) => {
       if (window.get(WORKSPACE_APP) !== undefined) return;
       const draft = window.get(DRAFT_MESSAGE);
-      if (threadId !== undefined && draft.text.trim() === "" && draft.images.length === 0) {
+      if (
+        threadId !== undefined &&
+        draft.text.trim() === "" &&
+        draft.images.length === 0 &&
+        window.get(DRAFT_READS).length === 0
+      ) {
         discardDraft(host);
       }
       window.set(SELECTED_THREAD, threadId);
     },
     openDraft: (workspaceId) => openDraft(host, workspaceId),
     discardDraft: () => discardDraft(host),
-    sendDraft: async () => (await createFromDraft(host, false)) !== undefined,
-    createDraft: (created) => createFromDraft(host, true, created),
+    sendDraft: async (accepted) => (await createFromDraft(host, "send", accepted)) !== undefined,
+    createDraft: (created) => createFromDraft(host, "create", created),
     archive: (threadId) => closeThread(host, "threads.archive", threadId),
     unarchive: (threadId) => attempt(() => client.call("threads.unarchive", { threadId })),
     remove: (threadId) => closeThread(host, "threads.delete", threadId),

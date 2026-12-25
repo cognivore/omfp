@@ -1,4 +1,4 @@
-/** Texts of the frame and the shell widgets (threads, header, workspace, dialogs, command line). */
+/** Texts of the frame and shell widgets, including first-message receipts and choices (UI-1969, UI-1973, UI-1976, UI-1977). */
 
 import type { HarnessIdentity } from "@omfp/protocol";
 
@@ -120,6 +120,15 @@ export const shell = {
     empty: "A new thread: send the first message to start it.",
     placeholder: "First message…",
     send: "Start thread",
+    starting: "Starting thread…",
+    preparing: "Preparing message…",
+    wait: "Wait for the first message to finish before starting a thread in another workspace.",
+    review: "Message not sent. Review the remaining attachments and send again.",
+    receiptFailed: (why: string) =>
+      `The thread was created, but a widget could not update. Check the thread before sending again. ${why}`,
+    needAccount: "Choose an account to send",
+    maybeSent: (why: string) =>
+      `Your first message may have been sent. Check your threads before sending again. ${why}.`,
   },
   standalone: {
     open: "Open the view on its own, without a thread or draft (:app-standalone)",
@@ -252,6 +261,7 @@ export const shell = {
     modelPlaceholder: "Model…",
     profile: "Harness and account",
     chooseAccount: "Select account",
+    loadingAccounts: "Loading accounts…",
     noProfiles: "No native profiles for this workspace",
     setupProfiles:
       "Choose a separate profile on this machine for Claude Code, Codex or Antigravity. Use that profile’s CLI sign-in, then add the profile to harnesses.json.",
@@ -857,6 +867,9 @@ export const shell = {
     commandLine: "Command line",
     /** The completion menu's `╭─` title and its key row (UI-168). */
     commandMenu: "commands",
+    choiceRemoved: "That choice is no longer available. Choose again or edit the command.",
+    choiceChangedOnFocus:
+      "The choice changed while returning focus. Nothing ran. Open the command line and choose again.",
     commandKeys: { complete: "complete", run: "run", cancel: "cancel" },
     pickerKeys: { move: "move", preview: "preview", choose: "confirm" },
     noViewMatch: "No view matches",

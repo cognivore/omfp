@@ -1,5 +1,5 @@
-// The hosts are real workers, so deadlines and heartbeats run on the real clock (fake timers do not reach a worker);
-// the tests await the supervisor's own hooks rather than sleeping.
+// Worker deadlines, drains and restarts (D-24, DMN-1717, DMN-1785, DMN-1910, DMN-1919).
+// Real workers use real clocks. The tests wait on supervisor hooks and control when probe failures reach the owner.
 
 import { afterEach, expect, test } from "bun:test";
 import { context, trace } from "@opentelemetry/api";
@@ -100,15 +100,161 @@ test("a host sees the kernel's environment as it is when the host starts, and ke
   }
 });
 
-test("a call stuck in a synchronous loop fails at its deadline and the host comes back", async () => {
-  const { host, starts, exits } = supervised();
-  await host.start();
-  await starts.next();
-  expect((await rejection(host.call("spin", null, 200))).code).toBe(DEADLINE);
-  expect((await exits.next()).exit.reason).toBe("deadline");
-  expect(await starts.next()).toEqual({ tag: "t", started: 1 });
-  expect(await host.call("echo", "after")).toBe("after");
+// spec: DMN-1717
+test.each([60_000, 100])(
+  "after a synchronous loop the next caller reaches a replacement (heartbeat %i ms)",
+  async (heartbeatMs) => {
+    // A periodic heartbeat could hide a missing call probe. The first interval exceeds the test deadline.
+    const { host, starts, exits } = supervised({ heartbeatMs, deadlineMs: 800, maxRestarts: 1 });
+    await host.start();
+    await starts.next();
+    expect((await rejection(host.call("spin", null, 200))).code).toBe(DEADLINE);
+    expect(await host.call("echo", "after", 1_000)).toBe("after");
+    expect(await exits.next()).toMatchObject({ exit: { reason: "deadline" }, willRestart: true });
+    expect(await starts.next()).toEqual({ tag: "t", started: 1 });
+    expect((await rejection(host.call("die", null))).code).toBe(HOST_RESTARTED);
+    expect((await exits.next()).willRestart).toBe(false);
+  },
+);
+
+// spec: DMN-1717, DMN-1910, DMN-1919
+test("only launching a retry after a refused init spends a restart", async () => {
+  for (const cancel of [true, false]) {
+    const starts = new Signals<number>();
+    const exits = new Signals<Exit>();
+    let inits = 0;
+    const host = new Host(
+      spec({
+        now: () => 0,
+        maxRestarts: 1,
+        deadlineMs: 5000,
+        heartbeatMs: 60_000,
+        init: () => {
+          if (++inits === 1) throw new RpcFailure("bad_request", "The setup was refused.");
+          return { tag: "t" };
+        },
+      }),
+      {
+        attach: () => {},
+        started: (_, spent) => starts.push(spent),
+        exited: (exit, willRestart) => exits.push({ exit, willRestart }),
+      },
+    );
+    hosts.push(host);
+    expect((await rejection(host.start())).code).toBe("bad_request");
+    expect(await exits.next()).toMatchObject({ exit: { reason: "refused" }, willRestart: false });
+    const retry = host.start();
+    expect(host.start() === retry).toBe(true);
+    if (cancel) {
+      await host.stop();
+      expect((await rejection(retry)).code).toBe(HOST_RESTARTED);
+      expect(inits).toBe(1);
+      await host.start();
+    } else await retry;
+    const spent = await starts.next();
+    expect(inits).toBe(2);
+    expect((await rejection(host.call("die", null))).code).toBe(HOST_RESTARTED);
+    expect({ spent, willRestart: (await exits.next()).willRestart }).toEqual({
+      spent: cancel ? 0 : 1,
+      willRestart: cancel,
+    });
+    if (cancel) {
+      expect(await starts.next()).toBe(1);
+      expect(await host.call("echo", "recovered")).toBe("recovered");
+    } else {
+      expect((await rejection(host.start())).code).toBe(HOST_RESTARTED);
+      expect(inits).toBe(2);
+    }
+    await host.stop();
+  }
 });
+
+// spec: DMN-1717
+test("a refusal and a late deadline from a replaced worker skip the call probe", async () => {
+  const calls: string[] = [];
+  const delayed = Promise.withResolvers<never>();
+  const started = new Signals<number>();
+  let generation = 0;
+  const host = new Host(spec({ heartbeatMs: 60_000, deadlineMs: 5000, maxRestarts: 1 }), {
+    attach(endpoint) {
+      const current = ++generation;
+      const call = endpoint.call.bind(endpoint);
+      endpoint.call = (method, params, deadline) => {
+        calls.push(`${current}/${method}`);
+        if (method === "delayed") return delayed.promise;
+        return call(method, params, deadline);
+      };
+    },
+    started: (_, spent) => started.push(spent),
+    exited: () => {},
+  });
+  hosts.push(host);
+  await host.start();
+  expect(await started.next()).toBe(0);
+  expect((await rejection(host.call("missing", null))).code).toBe("not_found");
+  expect(calls).toEqual(["1/init", "1/missing"]);
+  const old = rejection(host.call("delayed", null));
+  expect((await rejection(host.call("die", null))).code).toBe(HOST_RESTARTED);
+  expect(await started.next()).toBe(1);
+  delayed.reject(new RpcFailure(DEADLINE, "The first worker's deadline arrived after its replacement was ready."));
+  expect((await old).code).toBe(DEADLINE);
+  expect(await host.call("echo", "still here")).toBe("still here");
+  expect(calls).toEqual(["1/init", "1/missing", "1/delayed", "1/die", "2/init", "2/echo"]);
+});
+
+// spec: DMN-1717
+test.each(["heartbeat", "call"] as const)(
+  "a late ping cannot kill the replacement after the %s detects a stall",
+  async (first) => {
+    const pulse = () => ({ asked: Promise.withResolvers<void>(), reply: Promise.withResolvers<never>() });
+    const heartbeat = pulse();
+    const check = pulse();
+    const starts = new Signals<number>();
+    const exits: HostExit[] = [];
+    const host = new Host(spec({ heartbeatMs: 25, deadlineMs: 5_000, maxRestarts: 1, now: () => 0 }), {
+      attach(endpoint) {
+        if (exits.length) return;
+        // Hold the original heartbeat. A call deadline starts a second ping in the same turn.
+        // Delay delivery of one failure until the replacement has actually answered init.
+        const call = endpoint.call.bind(endpoint);
+        let next: typeof heartbeat | undefined = heartbeat;
+        endpoint.call = (method, params, deadline) => {
+          if (method === "late") {
+            next = check;
+            return Promise.reject(new RpcFailure(DEADLINE, "The test call missed its deadline."));
+          }
+          if (method === "ping" && next) {
+            const ping = next;
+            next = undefined;
+            ping.asked.resolve();
+            return ping.reply.promise;
+          }
+          return call(method, params, deadline);
+        };
+      },
+      started: (_, attempts) => starts.push(attempts),
+      exited: (exit) => exits.push(exit),
+    });
+    hosts.push(host);
+    await host.start();
+    expect(await starts.next()).toBe(0);
+    await heartbeat.asked.promise;
+    const late = rejection(host.call("late", null));
+    await check.asked.promise;
+    const [winner, delayed] = first === "heartbeat" ? [heartbeat, check] : [check, heartbeat];
+    winner.reply.reject(new RpcFailure(DEADLINE, "The first ping timed out."));
+    expect(await starts.next()).toBe(1);
+    delayed.reply.reject(new RpcFailure(DEADLINE, "The other ping from the old worker timed out."));
+    expect((await late).code).toBe(DEADLINE);
+    expect(await host.call("echo", first)).toBe(first);
+    expect(exits).toEqual([
+      {
+        reason: "deadline",
+        message: first === "heartbeat" ? "heartbeat: The first ping timed out." : "The test call missed its deadline.",
+      },
+    ]);
+  },
+);
 
 test("a slow call that yields fails at its deadline and leaves the host running", async () => {
   const { host, starts, exits } = supervised();
@@ -142,6 +288,42 @@ test("an error thrown at the host's top level restarts it", async () => {
   await starts.next();
   expect(await host.call("echo", 3)).toBe(3);
 });
+
+// spec: DMN-1717, DMN-1785, DMN-1910
+test.each(["stop", "call", "stop then call", "call then stop"] as const)(
+  "the owner can %s from the exit hook",
+  async (action) => {
+    const starts: number[] = [];
+    const restarts: boolean[] = [];
+    const response = Promise.withResolvers<unknown>();
+    const result = Promise.allSettled([response.promise]);
+    const host = new Host(spec({ deadlineMs: 5_000, now: () => 0 }), {
+      attach: () => {},
+      started: (_, attempts) => starts.push(attempts),
+      exited: (_, restarting) => {
+        restarts.push(restarting);
+        if (action === "stop" || action === "stop then call") void host.stop();
+        response.resolve(action === "stop" ? host.state : host.call("echo", action));
+        if (action === "call then stop") void host.stop();
+      },
+    });
+    hosts.push(host);
+    await host.start();
+    expect((await rejection(host.call("die", null))).code).toBe(HOST_RESTARTED);
+    if (action === "call then stop") {
+      expect(await result).toMatchObject([{ status: "rejected", reason: { code: HOST_RESTARTED } }]);
+    } else {
+      expect(await result).toEqual([{ status: "fulfilled", value: action === "stop" ? "stopped" : action }]);
+    }
+    expect(restarts).toEqual([true]);
+    if (action === "stop" || action === "call then stop") {
+      expect(host.state).toBe("stopped");
+      expect(starts).toEqual([0]);
+    }
+    expect(await host.call("echo", "after the hook")).toBe("after the hook");
+    expect(starts).toEqual([0, action === "call" ? 1 : 0]);
+  },
+);
 
 test("calls in flight fail with host_restarted when another call restarts the host", async () => {
   const { host } = supervised();
@@ -214,6 +396,10 @@ test("a host left failed is refused to calls, with why, until its restarts' wind
   }
   now = 1_000;
   expect(await host.call("echo", "after the window")).toBe("after the window");
+  expect(await starts.next()).toEqual({ tag: "t", started: 1 });
+  // Once the window has room, a fresh start after exhaustion leaves room for the first automatic restart.
+  await rejection(host.call("die", null));
+  expect((await exits.next()).willRestart).toBe(true);
   expect(await starts.next()).toEqual({ tag: "t", started: 1 });
 });
 
@@ -296,6 +482,60 @@ test("generated histories of crashes, calls, stops and passing time keep the hos
     expect(started, `seed ${seed}, at its end: ${history.join(" ")}`).toBe(spawned);
   }
 }, 60_000);
+
+// spec: DMN-1717
+test("a cancelled start finishing late cannot split callers of its replacement", async () => {
+  // The first caller starts the replacement. Its init may finish before or after the second call.
+  // Insert the cancelled init's return at every boundary, including after the new worker has replied.
+  for (const order of [
+    ["one", "two", "ready"],
+    ["one", "ready", "two"],
+  ] as const) {
+    for (const at of [0, 1, 2, 3]) {
+      const steps = [...order.slice(0, at), "old" as const, ...order.slice(at)];
+      const history = steps.join(" ");
+      const entered = new Signals<number>();
+      const old = Promise.withResolvers<{ tag: string }>();
+      const fresh = Promise.withResolvers<{ tag: string }>();
+      const accepted: unknown[] = [];
+      let launches = 0;
+      const host = new Host(
+        spec({
+          deadlineMs: 5_000,
+          init: () => {
+            entered.push(++launches);
+            return launches === 1 ? old.promise : fresh.promise;
+          },
+        }),
+        { attach: () => {}, accept: (value) => accepted.push(value) },
+      );
+      hosts.push(host);
+      const stale = rejection(host.call("echo", "old"));
+      expect(await entered.next(), history).toBe(1);
+      await host.stop();
+      const replies: Promise<unknown>[] = [];
+      for (const step of steps) {
+        if (step === "old") {
+          old.resolve({ tag: "old" });
+          expect((await stale).code, history).toBe(HOST_RESTARTED);
+        } else if (step === "ready") {
+          fresh.resolve({ tag: "fresh" });
+          await Promise.allSettled(replies);
+        } else {
+          replies.push(host.call("echo", step));
+          if (step === "one") expect(await entered.next(), history).toBe(2);
+        }
+      }
+      expect(await Promise.allSettled(replies), history).toEqual([
+        { status: "fulfilled", value: "one" },
+        { status: "fulfilled", value: "two" },
+      ]);
+      expect(launches, history).toBe(2);
+      expect(accepted, history).toEqual([{ tag: "fresh", started: 1 }]);
+      await host.stop();
+    }
+  }
+}, 30_000);
 
 test("a start after a stop during the previous start spawns a new host", async () => {
   const { host, starts } = supervised();

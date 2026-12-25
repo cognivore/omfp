@@ -66,7 +66,7 @@ export function installSwarms(k: KernelContext, offers: Offers) {
   );
   k.http.route(
     route,
-    channel(k.paths.configDir, (rule, cmd) => inbox.receive(rule, cmd)),
+    channel(k.paths.configDir, (...args) => inbox.receive(...args)),
   );
   k.onStop(() => dispatch.close());
   k.methods.define(taskMethod, (raw, call) => {

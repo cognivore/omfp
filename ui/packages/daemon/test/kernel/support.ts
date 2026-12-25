@@ -94,7 +94,7 @@ export async function within<T>(
 }
 
 /** A protocol client of `daemon`. */
-export function client(daemon: Daemon, options: { token?: string; name?: string } = {}): Client {
+export function client(daemon: Pick<Daemon, "url" | "token">, options: { token?: string; name?: string } = {}): Client {
   return connect({
     connector: webSocketConnector(daemon.url),
     token: options.token ?? daemon.token,

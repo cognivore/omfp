@@ -4,8 +4,11 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { INDEX_TOPIC, threadTopic } from "@omfp/protocol";
 import { CallError, effectUnknown } from "../../../client/src/index.ts";
+import { SettledTimes, threadWait, WaitCancels } from "../../src/features/agents/wait.ts";
+import type { KernelContext } from "../../src/kernel/context.ts";
+import { earlyEnd } from "../threads/receipt.ts";
 import { configured } from "./profiles.ts";
-import { client, RawSocket, removeDir, until } from "./support.ts";
+import { client, RawSocket, removeDir, until, within } from "./support.ts";
 
 // spec: DMN-1783, PRT-652
 test("only the chosen workspace suggests unattended swarms and the suggestion changes no grants", async () => {
@@ -202,6 +205,31 @@ test("a new prompt blocked by an earlier lost turn stays unsent, even after the 
   }
 }, 20_000);
 
+// spec: AGT-345, DMN-1914
+test("a native prompt ending before its receipt stays ended", async () => {
+  const f = configured();
+  f.write([f.codex]);
+  const installed = Promise.withResolvers<KernelContext>();
+  const t = await f.launch(false, { features: [{ install: (k) => installed.resolve(k) }] });
+  const user = client(t.daemon);
+  try {
+    const workspaceId = (await user.call("workspaces.list", {})).workspaces[0]?.id;
+    if (!workspaceId) throw new Error("The early native turn needs a workspace.");
+    const offer = (await user.call("harnesses.list", { workspaceId })).profiles[0]?.offer;
+    if (!offer) throw new Error("The early native turn needs the scripted account.");
+    const { id } = await user.call("harnesses.create", { workspaceId, offer, access: "full" });
+    expect(await earlyEnd(await installed.promise, user, id, "done")).toEqual({
+      status: "done",
+      inFlight: false,
+      answer: "done",
+    });
+  } finally {
+    user.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 20_000);
+
 // spec: DMN-1817, DMN-1733, DMN-1734
 test.each(["claude", "codex", "antigravity"] as const)(
   "%s keeps its original session and history when the owner adds OMFP tools, revokes them or rolls back",
@@ -268,6 +296,172 @@ test.each(["claude", "codex", "antigravity"] as const)(
     }
   },
   30000,
+);
+
+/** Hold a real native worker on the scripted provider's acceptance or completion. */
+async function gatedNative(
+  run: (context: {
+    k: KernelContext;
+    c: ReturnType<typeof client>;
+    times: SettledTimes;
+    threadId: string;
+    finish: () => void;
+    asked: Promise<void>;
+    release: () => void;
+  }) => Promise<void>,
+) {
+  const f = configured();
+  const finish = Promise.withResolvers<void>();
+  const asked = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const gate = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      if (new URL(request.url).pathname === "/end") await finish.promise;
+      else {
+        asked.resolve();
+        await release.promise;
+      }
+      return new Response(null);
+    },
+  });
+  f.write([{ ...f.codex, command: [...f.codex.command, `gate-${gate.port}`] }]);
+  const installed = Promise.withResolvers<KernelContext>();
+  const t = await f.launch(false, { features: [{ install: (k) => installed.resolve(k) }] });
+  const k = await installed.promise;
+  const times = new SettledTimes(k);
+  const c = client(t.daemon);
+  try {
+    const workspaceId = (await c.call("workspaces.list", {})).workspaces[0]?.id;
+    if (!workspaceId) throw new Error("The queued turns need a workspace.");
+    const { profiles } = await c.call("harnesses.list", { workspaceId });
+    const offer = profiles[0]?.offer;
+    if (!offer) throw new Error("The queued turns need the scripted account.");
+    const { id: threadId } = await c.call("harnesses.create", { workspaceId, offer, access: "full" });
+    await run({ k, c, times, threadId, finish: finish.resolve, asked: asked.promise, release: release.resolve });
+  } finally {
+    finish.resolve();
+    release.resolve();
+    c.close();
+    await t.stop();
+    await gate.stop(true);
+    removeDir(t);
+  }
+}
+
+// spec: AGT-345, DMN-1729, DMN-1772, DMN-1915
+test.each(["remove", "abort", "promote and remove", "lose before receipt", "lose after receipt"] as const)(
+  "a native draft that will never start releases its own wait (%s)",
+  (mode) =>
+    gatedNative(async ({ k, c, threadId, times, asked, release }) => {
+      const thread = k.threads.require(threadId);
+      const lost = mode === "lose before receipt" || mode === "lose after receipt";
+      const opening = Promise.allSettled([c.call("thread.prompt", { threadId, text: lost ? mode : "refuse" })]);
+      await within("the provider to reach the controlled boundary", asked);
+      if (mode === "lose after receipt") expect((await opening)[0]?.status).toBe("fulfilled");
+      const draft = { threadId, text: "same", behavior: "followUp" } as const;
+      const { promptId } = await c.call("thread.prompt", draft);
+      const wait = threadWait(k, times, new WaitCancels(), "observer", { threadId, promptId, timeoutSeconds: 2 });
+      expect(times.prompt(thread, promptId)).toBe("running");
+      if (mode === "abort") {
+        const host = await thread.start();
+        const send = host.call.bind(host);
+        const sent = Promise.withResolvers<void>();
+        host.call = (method, params, deadline) => {
+          const answer = send(method, params, deadline);
+          if (method === "session.abort") sent.resolve();
+          return answer;
+        };
+        try {
+          const stop = Promise.allSettled([c.call("thread.abort", { threadId })] as const);
+          await within("the abort to reach the worker port", sent.promise);
+          // This barrier runs inside a socket read. Await the actual outcome before matching it so
+          // bun:test does not re-enter the socket parser through a promise matcher (client/websocket.ts).
+          const [edit] = await Promise.allSettled([
+            c.call("thread.queue.promote", { threadId, message: "same" }),
+          ] as const);
+          expect(edit).toMatchObject({
+            status: "rejected",
+            reason: { failure: { error: { code: "conflict" } } },
+          });
+          release();
+          expect((await stop)[0]).toMatchObject({ status: "fulfilled", value: { followUp: [{ text: "same" }] } });
+        } finally {
+          host.call = send;
+        }
+      } else if (mode === "promote and remove") {
+        const other = await c.call("thread.prompt", draft);
+        await c.call("thread.queue.promote", { threadId, message: "same" });
+        await c.call("thread.queue.remove", { threadId, queue: "steering", message: "same" });
+        expect(times.prompt(thread, other.promptId)).toBe("running");
+        release();
+        const answer = await threadWait(k, times, new WaitCancels(), "observer", {
+          threadId,
+          promptId: other.promptId,
+          timeoutSeconds: 2,
+        });
+        expect([answer.status, answer.lastAssistantText]).toEqual(["done", "reply same"]);
+      } else if (mode === "remove") {
+        await c.call("thread.queue.remove", { threadId, message: "same" });
+      }
+      release();
+      expect((await opening)[0]?.status).toBe(mode === "lose after receipt" ? "fulfilled" : "rejected");
+      const answer = await wait;
+      expect([answer.status, times.prompt(thread, promptId), times.inFlight(thread)]).toEqual(
+        lost ? ["failed", "failed", false] : ["stopped", "stopped", false],
+      );
+      expect(thread.state.queue).toEqual({ steering: [], follow_up: lost ? ["same"] : [] });
+    }),
+  20_000,
+);
+
+// spec: AGT-345, DMN-1750, DMN-1913
+test.each(["ids", "anonymous", "stop", "stop anonymous"] as const)(
+  "native follow-up waits end on their own turns even after a promotion (%s)",
+  (mode) =>
+    gatedNative(async ({ k, c, threadId, times, finish, asked, release }) => {
+      const thread = k.threads.require(threadId);
+      const first = await c.call("thread.prompt", { threadId, text: "before follow-up" });
+      const anonymous = mode === "anonymous" || mode === "stop anonymous";
+      const stopping = mode === "stop" || mode === "stop anonymous";
+      const queue = async (text: string) => {
+        if (anonymous) {
+          await c.call("thread.follow_up", { threadId, text });
+          return undefined;
+        }
+        return (await c.call("thread.prompt", { threadId, text, behavior: "followUp" })).promptId;
+      };
+      const last = await queue("last");
+      const next = await queue("await receipt");
+      await c.call("thread.queue.promote", { threadId, message: "await receipt" });
+      const cancels = new WaitCancels();
+      const wait = (promptId?: string) =>
+        threadWait(k, times, cancels, "observer", { threadId, promptId, timeoutSeconds: 5 });
+      const all = wait();
+      const second = wait(next);
+      const third = wait(last);
+      finish();
+      await within("the promoted turn to ask for its receipt", asked);
+      const atGap = [first.promptId, next, last].flatMap((id) => (id ? [times.prompt(thread, id)] : []));
+      const busy = times.inFlight(thread);
+      if (stopping) await c.call("thread.stop", { threadId });
+      release();
+      const replies = await Promise.all([second, third, all]);
+      expect(atGap).toEqual(anonymous ? ["done"] : ["done", "running", "running"]);
+      expect(busy).toBe(true);
+      if (stopping) {
+        expect(replies.map((reply) => reply.status)).toEqual(["stopped", "stopped", "stopped"]);
+      } else {
+        expect(replies.map((reply) => [reply.status, reply.lastAssistantText])).toEqual([
+          ["done", anonymous ? "reply last" : "reply await receipt"],
+          ["done", "reply last"],
+          ["done", "reply last"],
+        ]);
+      }
+      expect(times.inFlight(thread)).toBe(false);
+    }),
+  20_000,
 );
 
 // spec: DMN-1068, DMN-1251, DMN-1772, PRT-649

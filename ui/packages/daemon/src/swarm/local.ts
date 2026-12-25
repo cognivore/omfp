@@ -204,8 +204,8 @@ export function localFleet(k: KernelContext, checkout: Checkouts): Fleet {
   return {
     integration: checkout.integration,
     available: (entry) => available(k, entry),
-    otherUsage: () => {
-      const active = k.threads.list().filter((t) => !t.row.swarmId && hasPendingWork(k, t));
+    otherUsage: (onReply) => {
+      const active = k.threads.list().filter((t) => !t.row.swarmId && (t.sending(onReply) || hasPendingWork(k, t)));
       const pi = active.find((t) => !t.row.harness);
       const node = pi ? capacity(k, pi.workspace.path)?.node : undefined;
       return Object.freeze(active.map((t) => usage(t.row.harness?.identity, node)));

@@ -10,6 +10,14 @@ export const validThreadId = (id: string) => /^[0-9A-HJKMNP-TV-Z]{26}$/.test(id)
 const TIME_CHARS = 10;
 const RANDOM_CHARS = 16;
 
+/** Milliseconds encoded in a canonical ULID. An opaque request ID may have no timestamp. */
+export function ulidTime(id: string): number | undefined {
+  if (!validThreadId(id) || !/^[0-7]/.test(id)) return;
+  let time = 0;
+  for (const digit of id.slice(0, TIME_CHARS)) time = time * 32 + CROCKFORD.indexOf(digit);
+  return time;
+}
+
 let lastTime = -1;
 /** The random part of the last ULID, one base32 digit per entry. */
 let lastRandom: number[] = [];

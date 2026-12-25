@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { Commit, type Tested } from "@omfp/protocol";
 import { ulid } from "../../src/kernel/ids.ts";
 import { Git, Staging } from "../../src/swarm/git.ts";
-import { publish } from "../../src/swarm/publish.ts";
+import { observe, publish } from "../../src/swarm/publish.ts";
 import { execute } from "../../src/swarm/run-command.ts";
 import { within } from "../kernel/support.ts";
 import { commit, git, repository } from "./repository.ts";
@@ -112,6 +112,46 @@ test("the expected head is enforced by the remote and an already accepted change
   expect(t.problems).toEqual(["push"]);
   expect(await repo.tip()).toBe(other);
 }, 45000);
+// spec: DMN-1745, DMN-1746, DMN-1748, PRT-645
+test.each(["before", "after"] as const)(
+  "a connection lost %s the Git update and a missed read allow inspection only",
+  async (when) => {
+    using r = repository();
+    git(r.target.destination, "config", "core.logAllRefUpdates", "true");
+    const t = check();
+    const repo = new Git(r.cwd, r.scratch, r.target, t.controller.signal, t.problem);
+    const patch = commit(await repo.checkout(ulid(), r.base, false), "queue", "queue");
+    const attempts: Tested[] = [];
+    const push = repo.push.bind(repo);
+    const tip = repo.tip.bind(repo);
+    repo.push = async (tested) => {
+      attempts.push(tested);
+      if (when === "after") await push(tested);
+      repo.tip = async () => {
+        repo.tip = tip;
+        throw new Error("The connection is still down.");
+      };
+      throw new Error("Lost the connection before receiving the push result.");
+    };
+    const result = await publish(repo, [patch], t.claim);
+    expect(result.kind).toBe("unconfirmed");
+    expect(t.problems).toEqual(["push", "inspect"]);
+    expect(t.saved).toHaveLength(1);
+    const [saved] = t.saved;
+    if (!saved) throw new Error("The push did not have a durable intent.");
+    const accepted = when === "after";
+    for (let i = 0; i < 2; i++) {
+      expect((await observe(repo, saved)).kind).toBe(accepted ? "confirmed" : "unconfirmed");
+    }
+    expect(attempts).toEqual([saved]);
+    expect(git(r.target.destination, "rev-parse", "refs/heads/main")).toBe(accepted ? saved.commit : r.base);
+    expect(git(r.target.destination, "reflog", "show", "--format=%H", "refs/heads/main")).toBe(
+      accepted ? saved.commit : "",
+    );
+  },
+  45000,
+);
+
 // spec: DMN-1746
 test("a missing or dirty checkout, conflicts and failed checks cannot be published", async () => {
   using r = repository();

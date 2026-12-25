@@ -33,7 +33,7 @@ import {
 
 export interface Fleet {
   available(receipt: Receipt): readonly Capacity[];
-  otherUsage(): readonly Usage[];
+  otherUsage(onReply?: () => void): readonly Usage[];
   readonly integration?: OpenIntegration;
   run(receipt: Receipt, ticket: Ticket, permit: Permit, observe: boolean): Promise<Outcome>;
   halt(receipt: Receipt, at: SwarmPosition, attempt: number): Promise<boolean>;
@@ -61,14 +61,7 @@ export class Dispatcher {
     this.#outbox = new Outbox(
       fleet.integration,
       (id) => (this.#suspended.has(id) ? undefined : this.#open.get(id)),
-      (entry, view) => {
-        try {
-          this.#save(entry, view);
-        } catch (cause) {
-          this.#suspend(view.runId);
-          throw cause;
-        }
-      },
+      (entry, view) => this.#save(entry, view),
       () => this.wake(),
       report,
     );
@@ -97,7 +90,7 @@ export class Dispatcher {
     if (this.#suspended.has(runId))
       throw new RpcFailure(
         "internal",
-        "This run is suspended because its last result could not be recorded. An action may have completed. Restore storage and stop the run or restart the daemon to inspect it.",
+        "This run is suspended because its last update was not confirmed. An action may have completed. Restore storage and stop the run or restart the daemon to inspect it.",
         Object.freeze({ suspendedRunId: runId } satisfies SwarmSuspension),
       );
   }
@@ -168,6 +161,22 @@ export class Dispatcher {
   }
 
   #save(previous: Receipt, view: SwarmView, incoming = previous.incoming) {
+    try {
+      return this.#commit(previous, view, incoming);
+    } catch (cause) {
+      // RunBook refuses a full store before the update. The old receipt is still usable.
+      if (cause instanceof RpcFailure && cause.code === "limit_reached") throw cause;
+      // The write may have committed. Keep existing reservations, including
+      // a possible new claim, but never launch it. Stop rereads the store.
+      if (view.jobs.some((j, i) => j.step.kind === "working" && previous.view.jobs[i]?.step.kind !== "working"))
+        this.#open.set(view.runId, Object.freeze({ ...previous, view }));
+      this.#suspend(view.runId);
+      this.wake();
+      throw cause;
+    }
+  }
+
+  #commit(previous: Receipt, view: SwarmView, incoming = previous.incoming) {
     const next = this.book.save(previous, view, incoming);
     // Rotate after progress. Every runnable swarm gets a turn before this one takes another slot.
     this.#open.delete(view.runId);
@@ -190,12 +199,13 @@ export class Dispatcher {
   }
 
   #expiry: (() => void) | undefined;
+  readonly #onReply = () => this.wake();
   #dispatch() {
     this.#expiry?.();
     this.#expiry = undefined;
     let earliest = Infinity;
     const pool = new Map<Receipt, readonly Capacity[]>();
-    const load = [...this.fleet.otherUsage()];
+    const load = [...this.fleet.otherUsage(this.#onReply)];
     for (const entry of this.#open.values()) {
       const suspended = this.#suspended.has(entry.view.runId);
       if (!suspended && this.#outbox.consider(entry)) continue;
@@ -274,7 +284,8 @@ export class Dispatcher {
   }
 
   #record(receipt: Receipt, ticket: Ticket, permit: Permit, reply: Outcome) {
-    const record = (outcome: Outcome) => this.#save(receipt, finish(receipt.view, ticket, outcome, this.clock.now()));
+    // Settlement alone can first try the same-revision uncertainty write (DMN-1768).
+    const record = (outcome: Outcome) => this.#commit(receipt, finish(receipt.view, ticket, outcome, this.clock.now()));
     try {
       record(reply.kind === "done" && !permit.current() ? { kind: "uncertain", reason: "grant" } : reply);
     } catch (cause) {
@@ -306,6 +317,7 @@ export class Dispatcher {
 
   #interrupt(entry: Receipt) {
     const { runId, jobs } = entry.view;
+    if (this.#suspended.has(runId)) return;
     for (const { step, attempt } of jobs) {
       if (step.kind !== "stopping") continue;
       const { threadId } = step.at;
@@ -315,7 +327,7 @@ export class Dispatcher {
       this.#halting.add(threadId);
       Promise.try(() => this.fleet.halt(entry, step.at, attempt))
         .then((confirmed) => {
-          if (this.#closed || !confirmed) return;
+          if (this.#closed || !confirmed || this.#suspended.has(runId)) return;
           this.#backoff = 2_000;
           const latest = this.#open.get(runId);
           if (latest) this.#save(latest, acknowledgeStop(latest.view, threadId, attempt));
@@ -326,6 +338,7 @@ export class Dispatcher {
           this.#halting.delete(threadId);
           if (
             this.#closed ||
+            this.#suspended.has(runId) ||
             this.#recheck ||
             !this.#open.get(runId)?.view.jobs.some((j) => j.step.kind === "stopping")
           )

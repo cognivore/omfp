@@ -14,7 +14,7 @@ import { JobEngine } from "../../src/features/jobs/engine.ts";
 import { RunStore } from "../../src/features/jobs/store.ts";
 import { telemetryConfig } from "../../src/telemetry/config.ts";
 import { configureTelemetry, shutdownTelemetry } from "../../src/telemetry/sdk.ts";
-import { within } from "../kernel/support.ts";
+import { client, within } from "../kernel/support.ts";
 import { Collector, TEST_VERSIONS } from "../telemetry/collector.ts";
 import { declaredOn, job, jobsDaemon, ManualClock, ORIGIN, stopDaemons, untilLog } from "./support.ts";
 
@@ -192,6 +192,166 @@ test("a prompt job makes a thread per run, or reuses its own thread", async () =
   expect(fourth.threadId).toBe(third.threadId);
   await untilLog(s.log, "the fourth reuse run", (state) => view(state, "daily").lastRun?.id === fourth.id);
 });
+
+// spec: DMN-992, DMN-1912
+test.each(["failure", "abort", "worker stop", "command then stop"] as const)(
+  "a prompt job keeps its result before registration (%s)",
+  async (ending) => {
+    const s = await setup();
+    const apply = (text: string) =>
+      s.declared.apply(s.workspaceId, registry({ daily: job({ prompt: { text, thread: "reuse" } }) }));
+    const run = () => s.declared.run(s.workspaceId, "daily", { kind: "user" });
+    apply("first");
+    const first = await run();
+    await untilLog(s.log, "the first run", (state) => view(state, "daily").lastRun?.id === first.id);
+    const thread = s.k.threads.require(first.threadId ?? "");
+    const host = await thread.start();
+    const cases = {
+      failure: { text: "fail silently", reason: "provider exploded" },
+      abort: { text: "hang", reason: "aborted" },
+      "worker stop": { text: "hang", reason: "the thread's agent stopped before the prompt ended" },
+      "command then stop": { text: "/handled", reason: null },
+    };
+    const { text, reason } = cases[ending];
+    apply(text);
+    const started = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const unsubscribe = s.k.threads.onThreadEvent(thread.id, (event) => {
+      if (event.kind !== "pi") return;
+      if (event.event.type === "agent_start") started.resolve();
+      if (event.event.type === "agent_settled") settled.resolve();
+    });
+    const send = host.call.bind(host);
+    host.call = async (method, params, deadline) => {
+      const reply = await send(method, params, deadline);
+      if (method === "thread.prompt") {
+        if (ending === "abort" || ending === "worker stop") await within("the new turn to start", started.promise);
+        if (ending === "worker stop" || ending === "command then stop") await thread.stop();
+        else {
+          if (ending === "abort") await thread.conversation.stop(null);
+          await within("the early turn result", settled.promise);
+        }
+      }
+      return reply;
+    };
+    try {
+      const second = await run();
+      expect(second.threadId).toBe(first.threadId);
+      await untilLog(s.log, "the second result", (state) => view(state, "daily").lastRun?.id === second.id);
+      expect(view(s.log.state, "daily").lastRun).toMatchObject({
+        status: reason === null ? "succeeded" : "failed",
+        reason,
+      });
+    } finally {
+      unsubscribe();
+      host.call = send;
+    }
+  },
+);
+
+// spec: DMN-992, DMN-993, DMN-1911, DMN-1917
+test.each(["none", "model", "thinking"] as const)(
+  "a stopped job does not restart its worker for the first prompt or settings (%s)",
+  async (setting) => {
+    const s = await setup();
+    const settings = { none: {}, model: { model: "fake/unavailable" }, thinking: { thinkingLevel: "low" } } as const;
+    const prompt = { text: "original", thread: "new", ...settings[setting] } as const;
+    s.declared.apply(s.workspaceId, registry({ one: job({ prompt }) }));
+    let starts = 0;
+    const unsubscribe = s.k.threads.onEvent((thread, event) => {
+      if (event.kind === "process" && event.state.state === "running" && ++starts === 1) void thread.stop();
+    });
+    try {
+      const [result] = await Promise.allSettled([s.declared.run(s.workspaceId, "one", { kind: "user" })]);
+      expect(starts).toBe(1);
+      expect(result).toMatchObject({ status: "rejected", reason: { code: "conflict" } });
+      expect(view(s.log.state, "one").lastRun).toMatchObject({ status: "failed", threadId: null });
+      expect(s.k.threads.list()).toHaveLength(0);
+    } finally {
+      unsubscribe();
+    }
+  },
+);
+
+// spec: DMN-992, DMN-1911
+test("a reused job cannot take a competing window's failure as its own result", async () => {
+  const s = await setup();
+  const other = client(s.test.daemon);
+  const jobName = "standup";
+  s.declared.apply(s.workspaceId, registry({ standup: job({ prompt: { text: "daily", thread: "reuse" } }) }));
+  const run = () => s.declared.run(s.workspaceId, jobName, { kind: "user" });
+  const first = await run();
+  await untilLog(s.log, "the first run", (state) => view(state, jobName).lastRun?.id === first.id);
+  const thread = s.k.threads.require(first.threadId ?? "");
+  await thread.stop();
+  const waiting = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const ready = s.k.user.ready.bind(s.k.user);
+  s.k.user.ready = async () => {
+    s.k.user.ready = ready;
+    waiting.resolve();
+    await release.promise;
+    await ready();
+  };
+  const settled = Promise.withResolvers<void>();
+  const unsubscribe = s.k.threads.onThreadEvent(thread.id, (event) => {
+    if (event.kind === "pi" && event.event.type === "agent_settled") settled.resolve();
+  });
+  const pending = Promise.allSettled([run()] as const);
+  try {
+    await within("the second run to request its configuration", waiting.promise);
+    const [send] = await Promise.allSettled([
+      other.call("thread.prompt", { threadId: thread.id, text: "fail silently" }),
+    ]);
+    if (send.status === "fulfilled") await within("the competing turn to fail", settled.promise);
+    release.resolve();
+    const [result] = await pending;
+    if (result.status !== "fulfilled") throw result.reason;
+    await untilLog(s.log, "the second run", (state) => view(state, jobName).lastRun?.id === result.value.id);
+    expect(view(s.log.state, jobName).lastRun).toMatchObject({ status: "succeeded", threadId: thread.id });
+    expect(send).toMatchObject({ status: "rejected", reason: { failure: { error: { code: "conflict" } } } });
+    await other.call("thread.prompt", { threadId: thread.id, text: "afterwards" });
+  } finally {
+    release.resolve();
+    s.k.user.ready = ready;
+    unsubscribe();
+    other.close();
+    await pending;
+  }
+});
+
+// spec: DMN-324, DMN-326, DMN-990, DMN-1452
+test.each(["manual", "restored", "redeclared", "description"] as const)(
+  "a queued service start belongs to its original declaration (%s)",
+  async (change) => {
+    const s = await setup();
+    const service = job({ command: "true", trigger: "service" });
+    const manual = job({ command: "true" });
+    const apply = (task: JobDefinition) => s.declared.apply(s.workspaceId, registry({ task }));
+    apply(service);
+    if (change === "description") apply({ ...service, description: "same service" });
+    else {
+      if (change === "redeclared") s.declared.apply(s.workspaceId, registry({}));
+      else apply(manual);
+      if (change !== "manual") apply(service);
+    }
+    // Both snapshots have reached the scheduler before its startup microtasks run.
+    await Promise.resolve();
+    const saved = () => s.declared.runs(s.workspaceId, "task", undefined, undefined).runs;
+    if (change === "manual") {
+      expect(saved().map((r) => r.trigger)).toEqual([]);
+      await s.declared.run(s.workspaceId, "task", { kind: "user" });
+    }
+    await untilLog(
+      s.log,
+      "the current declaration to finish",
+      (state) => view(state, "task").lastRun?.status === "succeeded",
+    );
+    expect(saved().map((r) => [r.trigger, r.status])).toEqual([
+      [change === "manual" ? "manual" : "service", "succeeded"],
+    ]);
+  },
+);
 
 // spec: PRT-350
 // spec: DMN-990

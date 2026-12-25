@@ -3,6 +3,8 @@
 Hooks over the daemon for widgets and window modules. Types come with the module; the protocol methods are at
 omfp://protocol/methods.
 
+AI-assisted updates to draft state by OpenAI Codex (GPT-6). Reasoning effort unavailable.
+
 ## The widget and its state
 
 | Export | What it gives |
@@ -84,7 +86,7 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 
 | Export | What it does |
 | --- | --- |
-| `useThreadActions()` | `select`, `rename`, `archive`, `stop`, `restart`, `sendDraft()`, `createDraft(created?)` (the draft's thread, its message, if any, the first one), `compact(threadId, instructions?)`, … |
+| `useThreadActions()` | `select`, `rename`, `archive`, `stop`, `restart`, `sendDraft(accepted?)`, `createDraft(created?)` (allows an empty draft), `compact(threadId, instructions?)`, … |
 | `useOpenFile()` | `openFile(path, { line?, diff? })`: opens a file in a tab of the `main` slot (else a panel); a bare or partial name finds the file. |
 | `useMissingFile(path, missing, { line?, diff? })` | While `missing`, finds the file `path` names and opens it or lets the user pick. |
 | `useFileTabs(workspaceId)` | `{ tabs, widgets, active, select(id), close(path), closeTab(id) }`: this window's tabs of the `main` slot. |
@@ -100,6 +102,20 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 | `usePathSources()` | `{ complete(path) }` for the kit's `PathField`: directories on the daemon's machine. |
 | `ThreadLink` | `<Markdown text={…} threadLink={ThreadLink} />`: renders `omfp://thread/<id>` links as the chat does. |
 
+Both draft actions take an optional synchronous function of the new thread ID. It runs after creation succeeds,
+before the window selects the thread. If the function throws, the window reports the problem and still retires
+the submitted draft. `sendDraft` resolves to `true` for the accepted message. `createDraft` returns the new ID
+on success or `undefined` if setup failed, so a dependent operation such as starting voice can stop.
+
+`restoreFailedPrompts(draft, failures)` returns a draft with the failed messages before the current work.
+Pass the original messages in submission order. An empty list leaves the draft unchanged. Paste chips that
+would conflict expand to their own text. The function changes no window state and sends nothing.
+
+Use `restorePromptDraft(host.window, field, restored, result)` to put the result in `field`, either
+`DRAFT_MESSAGE` or `draftKey(threadId)`. Pass `"unknown"` if the message might already have been sent
+and `"refused"` for a known refusal. `usePromptReminder(field)` stays true while an uncertain message
+is in that restored draft. Editing or discarding the draft clears the reminder.
+
 ## Window keys
 
 Read with `useWindowState(KEY)`; the `set` writes a request.
@@ -107,7 +123,10 @@ Read with `useWindowState(KEY)`; the `set` writes a request.
 | Export | What it holds |
 | --- | --- |
 | `SELECTED_THREAD` | The thread id this window shows. |
-| `DRAFT_THREAD` | `{ workspaceId }` of the draft thread being written, else `undefined`. |
+| `DRAFT_THREAD` | The draft workspace with its selected Pi model or native account, if any. The value is `undefined` when there is no draft. |
+| `DRAFT_MESSAGE` | The text, pasted text chips and images of the first message in this window. |
+| `DRAFT_READS` | The composer's outstanding image reads for the first message. Each resolves to whether all its files attached. Use `sendDraft()` to wait for them and send once. |
+| `DRAFT_CREATING` | True while the first message is being prepared or the thread is starting. Keep the message and destination read-only until it clears. A reply respects any later chat selection. |
 | `FRAME_LAYOUT` | `"wide"`, `"narrow"` or `"mobile"`: read it to give way on a phone; never set it. |
 | `REVEAL_WIDGET` | `{ reference, nonce, instance? }` (a new `nonce` per request): shows that widget; with `instance`, only the node whose `instance` prop is it (omfp://docs/views, Reveals). |
 | `OPEN_JOB` | `{ workspaceId, job, nonce }`: opens a declared job's runs in `omfp:jobs` (reveal `omfp:jobs` too). |

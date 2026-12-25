@@ -82,15 +82,23 @@ serveHost<NativeInit>(async (endpoint, init) => {
     const session = await open[kind]();
     resources.defer("session", () => session.close());
     await bridge?.ready();
-    const conversation = new NativeConversation(session, publish, (signal, send) =>
-      journal.run(session.id, async () => {
-        const leave = bridge?.enter(signal);
-        try {
-          await send();
-        } finally {
-          leave?.();
-        }
-      }),
+    const conversation = new NativeConversation(
+      session,
+      publish,
+      (signal, send) =>
+        journal.run(session.id, async () => {
+          const leave = bridge?.enter(signal);
+          try {
+            await send();
+          } finally {
+            leave?.();
+          }
+        }),
+      {
+        taken: (id) => endpoint.notify(ThreadNotices.taken, id),
+        unsent: (id, reason) => endpoint.notify(ThreadNotices[reason], id),
+        continuing: (pending) => endpoint.notify(ThreadNotices.continuing, pending),
+      },
     );
     resources.defer("turn", () => conversation.stop(null));
     serve(endpoint, Conversation, conversation);

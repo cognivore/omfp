@@ -3,10 +3,12 @@ import { expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Commit, SwarmPlan, swarmSpend, swarmStatus, threadTopic } from "@omfp/protocol";
+import { AgentMethods } from "../../src/features/agents/contract.ts";
 import { lastAssistantText } from "../../src/features/agents/wait.ts";
+import { ManualClock } from "../../src/features/jobs/clock.ts";
 import { git, initialize, repository } from "../swarm/repository.ts";
 import { configured, waitFor } from "./profiles.ts";
-import { client, RawSocket, removeDir, until } from "./support.ts";
+import { client, RawSocket, removeDir, until, within } from "./support.ts";
 
 type Client = ReturnType<typeof client>;
 async function planFor(c: Client, slots = 2) {
@@ -306,6 +308,146 @@ test("a shared turn allowance survives a restart and an explicit increase finish
     expect(swarmSpend(done)).toBe(8);
     expect(done.jobs.map((job) => job.attempt)).toEqual([2, 2, 2, 1, 1]);
   } finally {
+    c.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 30000);
+
+// spec: DMN-1750, AGT-531, DMN-034
+test.each(["initial", "refused", "queued"] as const)(
+  "an ordinary send holds the last account slot until the provider answers (%s)",
+  async (kind) => {
+    const f = configured();
+    const first = Promise.withResolvers<void>();
+    const sent = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const gate = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname === "/end") await first.promise;
+        else {
+          sent.resolve();
+          await release.promise;
+        }
+        return new Response(null);
+      },
+    });
+    f.write([f.claude, { ...f.codex, command: [...f.codex.command, `gate-${gate.port}`] }]);
+    const clock = new ManualClock(Date.now());
+    const t = await f.launch(false, { clock, idleTimeoutMs: 1000 });
+    const c = client(t.daemon);
+    try {
+      const { workspaceId, pool, ...plan } = await planFor(c, 1);
+      const home = pool.find((member) => member.name === "Home");
+      if (!home) throw new Error("The shared-slot test requires the scripted provider.");
+      const { id: threadId } = await c.call("harnesses.create", { workspaceId, offer: home.offer, access: "full" });
+      const text = kind === "refused" ? "refuse" : "await receipt";
+      if (kind === "queued") {
+        await c.call("thread.prompt", { threadId, text: "before follow-up" });
+        await c.call("thread.follow_up", { threadId, text });
+        first.resolve();
+      }
+      const call = kind === "queued" ? Promise.resolve() : c.call("thread.prompt", { threadId, text });
+      const result = Promise.allSettled([call] as const);
+      await within("the ordinary turn to reach the provider", sent.promise);
+      if (kind === "queued") {
+        c.subscribe(threadTopic(threadId));
+        await until(c, "the previous turn to settle and its queue to drain", (m) => {
+          const state = m.thread(threadId)?.state;
+          return !!state?.settled && state.transcript.length > 0 && !state.queue.follow_up.length;
+        });
+        c.unsubscribe(threadTopic(threadId));
+      }
+      const processState = async () =>
+        (await c.call("threads.list", {})).threads.find((thread) => thread.id === threadId)?.process.state;
+      expect(await processState()).toBe("running");
+      clock.advance(2000);
+      expect(await processState()).toBe("running");
+      const { runId } = await c.call("swarms.start", {
+        ...plan,
+        workspaceId,
+        pool,
+        tasks: [{ id: "one", goal: "read", on: home.name }],
+      });
+      const held = await c.call("swarms.get", { runId });
+      expect(held.jobs[0]).toMatchObject({ attempt: 0, step: { kind: "queued" } });
+      release.resolve();
+      const [answer] = await result;
+      if (kind === "refused")
+        expect(answer).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("refused") } });
+      else if (answer.status === "rejected") throw answer.reason;
+      const done = await waitFor(c, runId, (v) => swarmStatus(v) === "done");
+      expect(done.jobs[0]?.attempt).toBe(1);
+      clock.advance(2000);
+      expect(await processState()).toBe("stopped");
+    } finally {
+      first.resolve();
+      release.resolve();
+      c.close();
+      await t.stop();
+      await gate.stop(true);
+      removeDir(t);
+    }
+  },
+  30000,
+);
+
+// spec: DMN-1750, DMN-1723
+test("Pi accepting an ordinary turn keeps the last slot through its first event", async () => {
+  const f = configured();
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const t = await f.launch(true, {
+    features: [
+      {
+        install(k) {
+          const call = k.methods.call.bind(k.methods);
+          k.methods.call = async (method, params, caller) => {
+            if (method === AgentMethods.context) {
+              k.methods.call = call;
+              preparing.resolve();
+              await release.promise;
+            }
+            return call(method, params, caller);
+          };
+        },
+      },
+    ],
+  });
+  const c = client(t.daemon);
+  const gate = join(t.dir, "alpha", "go-build");
+  try {
+    writeFileSync(
+      join(t.dir, "harnesses.json"),
+      JSON.stringify({ version: 1, node: "desk", slots: 1, profiles: [f.claude, f.codex] }),
+    );
+    const plan = await planFor(c, 1);
+    const { id } = await c.call("threads.create", { workspace: { id: plan.workspaceId } });
+    c.subscribe(threadTopic(id));
+    const sent = Promise.allSettled([c.call("thread.prompt", { threadId: id, text: "build in background" })]);
+    await within("Pi to prepare the ordinary turn", preparing.promise);
+    const { runId } = await c.call("swarms.start", { ...plan, tasks: [{ id: "one", goal: "read", on: "Work" }] });
+    expect((await c.call("swarms.get", { runId })).jobs[0]?.attempt).toBe(0);
+    release.resolve();
+    expect(await sent).toMatchObject([{ status: "fulfilled", value: { agentInvoked: true } }]);
+    await until(
+      c,
+      "Pi to start the background job",
+      (m) => {
+        const state = m.thread(id)?.state;
+        return state?.settled === true && lastAssistantText(state) === "build started";
+      },
+      12000,
+    );
+    expect((await c.call("swarms.get", { runId })).jobs[0]?.attempt).toBe(0);
+    writeFileSync(gate, "");
+    const done = await waitFor(c, runId, (v) => swarmStatus(v) === "done");
+    expect(done.jobs[0]?.attempt).toBe(1);
+  } finally {
+    release.resolve();
+    writeFileSync(gate, "");
     c.close();
     await t.stop();
     removeDir(t);

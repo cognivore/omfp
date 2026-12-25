@@ -8,12 +8,13 @@
  * The host answers the conversation (`agent/conversation.ts`) with pi: `say` answers once pi accepted the prompt (it
  * started a run, queued it, or handled it as a command), not when the run ends; a prompt pi refuses fails the call,
  * and a prompt that fails after it was accepted shows as a failed assistant reply. The agent's turns, model requests
- * and tool calls are spans (`telemetry/agent.ts`).
+ * and tool calls are spans (`telemetry/agent.ts`). DMN-1808: once Stop takes the queue, keep it closed until Pi
+ * settles. Concurrent callers wait for the same cancellation, but only the owner returns the drafts.
  */
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import type { ThreadEvent } from "@omfp/core";
-import { Conversation, type Said, type Taken } from "../agent/conversation.ts";
+import { Conversation, type Said, type Taken, type Withdrawn } from "../agent/conversation.ts";
 import { readyWithOperations } from "../agent/offer.ts";
 import { Voice } from "../agent/operations.ts";
 import { serve } from "../capability.ts";
@@ -45,6 +46,7 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
   // locks among them): the thread's own agent directory, the one the kernel's MCP client reads too (DMN-1275).
   process.env.PI_CODING_AGENT_DIR = init.agentDir;
   const send = (event: ThreadEventNotice) => endpoint.notify(ThreadNotices.event, event);
+  const taken = (promptId: string) => endpoint.notify(ThreadNotices.taken, promptId);
   let current: AgentSession | undefined;
   const telemetry = new AgentTelemetry(
     init,
@@ -77,12 +79,29 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
   for (const feature of THREAD_FEATURES) {
     if (feature !== models) await feature.attach?.(host);
   }
+  let stopping: Promise<Withdrawn> | undefined;
   serve(endpoint, Conversation, {
     say: async (said) => {
+      if (stopping)
+        throw new RpcFailure(
+          "conflict",
+          "This thread is stopping. Nothing was sent. Wait for it to stop and try again.",
+        );
       requireUsableModel(host);
-      return say(session, said, send, telemetry);
+      return say(session, said, send, telemetry, taken);
     },
-    stop: () => stop(session),
+    stop: async () => {
+      if (stopping) {
+        await stopping;
+        return { soon: [], after: [] };
+      }
+      stopping = stop(session);
+      try {
+        return await stopping;
+      } finally {
+        stopping = undefined;
+      }
+    },
     answer: async (answered) => answer(host, answered),
   });
   // Accept every finalized call into this worker before waiting for pi to settle. The drain can then persist
@@ -117,17 +136,27 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
 const QUEUE = { soon: "steer", after: "followUp" } as const;
 
 /** A conversation's `say` with pi: starts what was said without waiting for its run; answers once pi accepted it. */
-function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => void, telemetry: AgentTelemetry) {
+function say(
+  session: AgentSession,
+  said: Said,
+  send: (event: ThreadEvent) => void,
+  telemetry: AgentTelemetry,
+  taken: (promptId: string) => void,
+) {
   const accepted: Taken = { promptId: crypto.randomUUID() };
   const images = said.images === undefined ? undefined : [...said.images];
   if (said.when === "into-turn") {
     // The kernel's view may lag. Check pi and enqueue without yielding, so this cannot start a turn after settlement.
     if (!session.isStreaming) throw new RpcFailure("conflict", "thread is not running");
-    return queueLiteralSteer(session, said.text, images).then(() => accepted);
+    return queueLiteralSteer(session, said.text, images).then(() => {
+      taken(accepted.promptId);
+      return accepted;
+    });
   }
   const behavior = said.when === "alone" ? undefined : QUEUE[said.when];
   const answer = Promise.withResolvers<Taken>();
   let started = false;
+  let unsubscribe: (() => void) | undefined;
   telemetry
     .prompt(said.text, () =>
       session.prompt(said.text, {
@@ -136,6 +165,16 @@ function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => vo
         ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
         preflightResult: (disposition) => {
           started = true;
+          // A fast settlement can overtake the RPC reply. Tell the kernel which turn took this ID first (DMN-1914).
+          if (disposition !== "handled") taken(accepted.promptId);
+          // DMN-1750. Pi accepts before emitting agent_start. Post that event before
+          // answering so a waiting swarm never sees an idle slot between the two.
+          if (disposition === "started") {
+            unsubscribe = session.subscribe((event) => {
+              if (event.type === "agent_start") answer.resolve(accepted);
+            });
+            return;
+          }
           // pi's queue keeps texts only: a queue edit gives the message its images back.
           if (disposition === "queued" && behavior !== undefined) {
             noteQueued(session, behavior === "steer" ? "steering" : "followUp", images);
@@ -152,6 +191,13 @@ function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => vo
       telemetry.promptFailed(message, session.isStreaming);
       if (started) send(promptFailureEvent(message));
       else answer.reject(new RpcFailure(PROMPT_REFUSED, message));
+    })
+    .finally(() => {
+      // Even if Pi failed before agent_start, it already took the prompt.
+      if (unsubscribe) answer.resolve(accepted);
     });
-  return answer.promise;
+  return answer.promise.finally(() => {
+    unsubscribe?.();
+    unsubscribe = undefined;
+  });
 }

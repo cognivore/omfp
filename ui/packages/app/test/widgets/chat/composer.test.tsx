@@ -7,8 +7,10 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import userEvent from "@testing-library/user-event";
 import { createKeyHandler } from "../../../src/keymap/handler.ts";
 import {
+  type Draft,
   draftKey,
   ERRORS,
+  expandPastes,
   FOCUS_COMPOSER,
   FRAME_LAYOUT,
   type OmfpHost,
@@ -87,6 +89,262 @@ function activeEditEvents(): ThreadEvent[] {
 }
 
 describe("composer", () => {
+  // spec: UI-1967, UI-060, UI-061
+  test("both buttons light up for a real draft and go quiet after the keyboard takes it", async () => {
+    const { client } = renderThread(<ComposerWidget />, busyEvents());
+    const buttons = () => ["send", "send-alternative"].map((id) => screen.getByTestId<HTMLButtonElement>(id).disabled);
+    expect(buttons()).toEqual([true, true]);
+    await userEvent.type(input(), "   {Enter}");
+    expect(buttons()).toEqual([true, true]);
+    expect(client.callsTo("thread.prompt")).toHaveLength(0);
+    await userEvent.keyboard("hello");
+    expect(buttons()).toEqual([false, false]);
+    await userEvent.keyboard("{Enter}");
+    expect(buttons()).toEqual([true, true]);
+    expect(client.callsTo("thread.prompt")).toHaveLength(1);
+  });
+
+  // spec: UI-1968, UI-060
+  test("Enter and a second submit in the same render send once, with feedback up to and after the receipt", async () => {
+    const clock = new ManualClock(0);
+    const { client } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"), clock);
+    await userEvent.type(input(), "hello");
+    act(() => {
+      fireEvent.keyDown(input(), { key: "Enter" });
+      fireEvent.submit(screen.getByTestId("composer"));
+    });
+    expect(client.callsTo("thread.prompt")).toHaveLength(1);
+    expect(input().value).toBe("");
+    expect(document.activeElement === input()).toBe(true);
+    const status = screen.getByTestId("send-status");
+    expect(status.getAttribute("role")).toBe("status");
+    expect(status.textContent).toBe("Sending…");
+    act(() => clock.advance(15_000));
+    expect(status.textContent).toBe("Sending…");
+    await act(async () => client.callsTo("thread.prompt")[0]?.resolve({ agentInvoked: true, promptId: "a" }));
+    expect(status.textContent).toBe("Sent");
+    act(() => clock.advance(2_000));
+    expect(status.textContent).toBe("");
+  });
+
+  // spec: UI-1968, UI-064, UI-061
+  test("two sends stay visible in their chat when the second reply comes first", async () => {
+    const { client, flush, host } = renderThread(<ComposerWidget />, busyEvents());
+    const status = () => screen.getByTestId("send-status").textContent;
+    await userEvent.type(input(), "first{Enter}second");
+    await userEvent.click(screen.getByTestId("send-alternative"));
+    expect(status()).toBe("Sending 2 messages…");
+    act(() => host.window.set(SELECTED_THREAD, "02T"));
+    client.thread("02T", fixtureEvents("text_reply"));
+    flush();
+    expect(status()).toBe("");
+    await act(async () => client.callsTo("thread.prompt")[1]?.resolve({ agentInvoked: true, promptId: "b" }));
+    expect(status()).toBe("");
+    act(() => host.window.set(SELECTED_THREAD, THREAD));
+    client.thread(THREAD, busyEvents());
+    flush();
+    expect(status()).toBe("Sending…");
+    await userEvent.type(input(), "third");
+    await act(async () => client.callsTo("thread.prompt")[0]?.reject(new Error("refused")));
+    expect(status()).toBe("");
+    expect(input().value).toBe("first\n\nthird");
+    expect(screen.getByTestId<HTMLButtonElement>("send").disabled).toBe(false);
+  });
+
+  // spec: UI-1968, UI-064, UI-1080, UI-1727, UI-1974, UI-1975
+  test("each pair of replies clears just its own wait and only two acceptances confirm both messages", async () => {
+    const results = ["accepted", "refused", "lost"] as const;
+    for (const first of results) {
+      for (const second of results) {
+        for (const order of [
+          [0, 1],
+          [1, 0],
+        ] as const) {
+          const clock = new ManualClock(0);
+          const { client, host } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"), clock);
+          const status = () => screen.getByTestId("send-status").textContent;
+          const messages = ["one", "two"] as const;
+          for (const message of messages) {
+            fireEvent.change(input(), { target: { value: message } });
+            fireEvent.submit(screen.getByTestId("composer"));
+          }
+          const calls = client.callsTo("thread.prompt");
+          expect(calls.map(({ params }) => params)).toEqual(messages.map((text) => ({ threadId: THREAD, text })));
+          expect(status()).toBe("Sending 2 messages…");
+          const restored = new Set<number>();
+          const errors: string[] = [];
+          for (const index of order) {
+            const result = index === 0 ? first : second;
+            await act(async () => {
+              if (result === "accepted") calls[index]?.resolve({ agentInvoked: true, promptId: messages[index] });
+              else {
+                restored.add(index);
+                errors.push(result === "refused" ? "Message not sent" : "Message may have been sent");
+                calls[index]?.reject(
+                  result === "refused" ? new Error("refused") : new CallError({ kind: "connection_lost" }),
+                );
+              }
+            });
+            const label = index === order[0] ? "Sending…" : errors.length ? "" : "2 messages sent";
+            const reminder = errors.includes("Message may have been sent")
+              ? "This may have been sent. Check this thread."
+              : "";
+            expect(status()).toBe(label + reminder);
+            expect(input().value).toBe(messages.filter((_, n) => restored.has(n)).join("\n\n"));
+            expect(host.window.get(ERRORS).map(({ text }) => text.split(":")[0])).toEqual(errors);
+          }
+          act(() => clock.advance(2_000));
+          expect(status()).toBe(
+            errors.includes("Message may have been sent") ? "This may have been sent. Check this thread." : "",
+          );
+          expect(client.callsTo("thread.prompt")).toHaveLength(2);
+          cleanup();
+        }
+      }
+    }
+  });
+
+  // spec: UI-1975, UI-1727, UI-064
+  test("the reminder stays with the uncertain draft through another refusal and switching chats", async () => {
+    const clock = new ManualClock(0);
+    const { client, host, flush } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"), clock);
+    const status = () => screen.getByTestId("send-status").textContent;
+    await userEvent.type(input(), "first{Enter}second{Enter}");
+    const calls = client.callsTo("thread.prompt");
+    await act(async () => calls[0]?.reject(new CallError({ kind: "connection_lost" })));
+    expect(status()).toContain("Sending…");
+    expect(status()).toContain("This may have been sent. Check this thread.");
+    act(() => host.window.set(SELECTED_THREAD, "02T"));
+    client.thread("02T", fixtureEvents("text_reply"));
+    flush();
+    await act(async () => calls[1]?.reject(new Error("refused")));
+    act(() => {
+      host.window.reset(ERRORS);
+      clock.advance(60_000);
+    });
+    expect(status()).toBe("");
+    act(() => host.window.set(SELECTED_THREAD, THREAD));
+    client.thread(THREAD, fixtureEvents("text_reply"));
+    flush();
+    expect(input().value).toBe("first\n\nsecond");
+    expect(status()).toBe("This may have been sent. Check this thread.");
+    await userEvent.type(input(), " edited");
+    expect(status()).toBe("");
+    expect(client.callsTo("thread.prompt")).toHaveLength(2);
+  });
+
+  // spec: UI-1974, UI-064, UI-357, UI-060
+  test("three failures restore images and paste chips in send order before newer work in all six reply orders", async () => {
+    const message = (name: string): Draft => ({
+      text: `${name} [Paste #1, 1001 chars]`,
+      pastes: [{ id: 1, text: name.repeat(1001) }],
+      images: [{ type: "image", data: btoa(name), mimeType: "image/png" }],
+    });
+    const drafts = ["a", "b", "c"].map(message);
+    const later = { ...message("d"), text: "d [Paste #1, 1001 chars]\n  " };
+    for (const order of [
+      [0, 1, 2],
+      [0, 2, 1],
+      [1, 0, 2],
+      [1, 2, 0],
+      [2, 0, 1],
+      [2, 1, 0],
+    ]) {
+      const { client, host } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+      const key = draftKey(THREAD);
+      for (const draft of drafts) {
+        act(() => host.window.set(key, draft));
+        fireEvent.submit(screen.getByTestId("composer"));
+      }
+      const calls = client.callsTo("thread.prompt");
+      expect(calls).toHaveLength(3);
+      act(() => host.window.set(key, later));
+      const refused = new Set<number>();
+      for (const index of order) {
+        await act(async () => calls[index]?.reject(new Error("refused")));
+        refused.add(index);
+        const expected = [...drafts.filter((_, n) => refused.has(n)), later];
+        const restored = host.window.get(key);
+        expect(expandPastes(restored.text, restored.pastes)).toBe(
+          expected.map((draft) => expandPastes(draft.text, draft.pastes)).join("\n\n"),
+        );
+        expect(restored.images).toEqual(expected.flatMap((draft) => draft.images));
+        expect(restored.pastes).toEqual((expected[0] ?? later).pastes);
+      }
+      cleanup();
+    }
+  });
+
+  // spec: UI-1974, UI-064, UI-1968
+  test("two equal messages and a shell failure keep their places while another chat is open", async () => {
+    const { client, host, flush } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    const messages = ["same", "!pwd", "same"];
+    for (const value of messages) {
+      fireEvent.change(input(), { target: { value } });
+      fireEvent.submit(screen.getByTestId("composer"));
+    }
+    const calls = client.callsTo("thread.prompt");
+    expect(calls).toHaveLength(3);
+    await act(async () => calls[2]?.reject(new Error("refused")));
+    expect(input().value).toBe("same");
+    act(() => host.window.set(SELECTED_THREAD, "02T"));
+    client.thread("02T", fixtureEvents("text_reply"));
+    flush();
+    fireEvent.change(input(), { target: { value: "different thread" } });
+    await act(async () => calls[0]?.reject(new Error("refused")));
+    await act(async () => calls[1]?.reject(new Error("refused")));
+    expect(input().value).toBe("different thread");
+    act(() => host.window.set(SELECTED_THREAD, THREAD));
+    client.thread(THREAD, fixtureEvents("text_reply"));
+    flush();
+    expect(input().value).toBe(messages.join("\n\n"));
+    expect(screen.getByTestId("send-status").textContent).toBe("");
+  });
+
+  // spec: UI-1974, UI-357, UI-359
+  test("a failed literal paste marker cannot capture the next draft's paste", async () => {
+    const { client, host } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    const key = draftKey(THREAD);
+    const token = "[Paste #1, 1001 chars]";
+    const pasted = "x".repeat(1001);
+    fireEvent.change(input(), { target: { value: `explain ${token}` } });
+    fireEvent.submit(screen.getByTestId("composer"));
+    act(() => host.window.set(key, { text: `keep ${token}`, pastes: [{ id: 1, text: pasted }], images: [] }));
+    await act(async () => client.callsTo("thread.prompt")[0]?.reject(new Error("refused")));
+    const restored = host.window.get(key);
+    expect(expandPastes(restored.text, restored.pastes)).toBe(`explain ${token}\n\nkeep ${pasted}`);
+    fireEvent.submit(screen.getByTestId("composer"));
+    expect(client.callsTo("thread.prompt")[1]?.params).toEqual({
+      threadId: THREAD,
+      text: `explain ${token}\n\nkeep ${pasted}`,
+    });
+  });
+
+  // spec: UI-1974, UI-064, UI-1727, UI-1975
+  test.each(["editing", "clearing", "resending"])("a late failure respects %s a restored message", async (action) => {
+    const { client } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    const submit = () => fireEvent.submit(screen.getByTestId("composer"));
+    for (const value of ["one", "two"]) {
+      fireEvent.change(input(), { target: { value } });
+      submit();
+    }
+    const calls = client.callsTo("thread.prompt");
+    await act(async () => calls[0]?.reject(new Error("refused")));
+    expect(input().value).toBe("one");
+    if (action === "resending") {
+      submit();
+      await act(async () => client.callsTo("thread.prompt")[2]?.resolve({ agentInvoked: true, promptId: "retried" }));
+    } else {
+      fireEvent.change(input(), { target: { value: action === "editing" ? "my edit " : "" } });
+    }
+    await act(async () => calls[1]?.reject(new CallError({ kind: "connection_lost" })));
+    expect(input().value).toBe(action === "editing" ? "two\n\nmy edit " : "two");
+    expect(client.callsTo("thread.prompt")).toHaveLength(action === "resending" ? 3 : 2);
+    expect(screen.getByTestId("send-status").textContent).toBe("This may have been sent. Check this thread.");
+    await userEvent.clear(input());
+    expect(screen.getByTestId("send-status").textContent).toBe("");
+  });
+
   // spec: UI-060
   test("multi-line input: Alt+Enter is a newline, Enter sends and clears the draft", async () => {
     const { client } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
@@ -328,27 +586,34 @@ describe("composer", () => {
     ]);
   });
 
-  // spec: UI-1727
-  test("a message whose answer was lost, or never came, says it may have been sent, and the draft comes back", async () => {
-    const { client, host } = renderThread(<ComposerWidget />, withCommands());
-    const unknown = {
-      code: "thread_failed",
-      message: "thread.prompt did not answer",
-      details: { effect: "unknown" },
-    } as const;
-    const failures = [new CallError({ kind: "connection_lost" }), new CallError({ kind: "daemon", error: unknown })];
-    for (const [index, failure] of failures.entries()) {
-      await userEvent.clear(input());
-      await userEvent.click(input());
-      await userEvent.keyboard("hello{Enter}");
-      await act(async () => client.callsTo("thread.prompt")[index]?.reject(failure));
-      expect(input().value).toBe("hello");
-    }
-    expect(host.window.get(ERRORS).map(({ text }) => text)).toEqual([
-      "Message may have been sent: the connection was lost before the response arrived. Look at the thread before you send it again.",
-      "Message may have been sent: thread.prompt did not answer (thread_failed). Look at the thread before you send it again.",
-    ]);
-  });
+  // spec: UI-064, UI-1727, UI-1968, UI-1975
+  test.each(["hello", "/dirs"])(
+    "a lost reply for %s warns that it may have been sent and keeps both drafts",
+    async (message) => {
+      const { client, host } = renderThread(<ComposerWidget />, withCommands());
+      const unknown = {
+        code: "thread_failed",
+        message: "thread.prompt did not answer",
+        details: { effect: "unknown" },
+      } as const;
+      const failures = [new CallError({ kind: "connection_lost" }), new CallError({ kind: "daemon", error: unknown })];
+      for (const [index, failure] of failures.entries()) {
+        await userEvent.clear(input());
+        await userEvent.click(input());
+        await userEvent.keyboard(message === "/dirs" ? "/dirs{Tab}{Enter}" : "hello{Enter}");
+        expect(screen.getByTestId("send-status").textContent).toBe("Sending…");
+        await userEvent.keyboard("new text");
+        await act(async () => client.callsTo("thread.prompt")[index]?.reject(failure));
+        expect(input().value).toBe(`${message}\n\nnew text`);
+        expect(screen.getByTestId("send-status").textContent).toBe("This may have been sent. Check this thread.");
+        expect(client.callsTo("thread.prompt")).toHaveLength(index + 1);
+      }
+      expect(host.window.get(ERRORS).map(({ text }) => text)).toEqual([
+        "Message may have been sent: the connection was lost before the response arrived. Look at the thread before you send it again.",
+        "Message may have been sent: thread.prompt did not answer (thread_failed). Look at the thread before you send it again.",
+      ]);
+    },
+  );
 
   // spec: UI-732, UI-1711
   test("`@` asks find_file fuzzily once typing pauses; Tab inserts the workspace-relative path", async () => {
@@ -530,6 +795,36 @@ describe("composer", () => {
     expect(client.callsTo("thread.prompt")[0]?.params).toEqual({
       threadId: THREAD,
       text: "",
+      images: [{ type: "image", data: "iVBORw==", mimeType: "image/png" }],
+    });
+  });
+
+  // spec: UI-060, UI-064, UI-1270, UI-1970
+  test("a thread switch cannot bypass a running image read and send only the text", async () => {
+    const { client, flush, host } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    const bytes = Promise.withResolvers<ArrayBuffer>();
+    const slow = new File([], "photo.png", { type: "image/png" });
+    Object.defineProperty(slow, "arrayBuffer", { value: () => bytes.promise });
+    await userEvent.type(input(), "look");
+    fireEvent.paste(input(), { clipboardData: { files: [slow], getData: () => "" } });
+    act(() => host.window.set(SELECTED_THREAD, "02T"));
+    client.thread("02T", fixtureEvents("text_reply"));
+    flush();
+    expect(screen.getByTestId("send-status").textContent).toBe("");
+    act(() => host.window.set(SELECTED_THREAD, THREAD));
+    client.thread(THREAD, fixtureEvents("text_reply"));
+    flush();
+    fireEvent.submit(screen.getByTestId("composer"));
+    expect(client.callsTo("thread.prompt")).toHaveLength(0);
+    expect(screen.getByTestId<HTMLButtonElement>("send").disabled).toBe(true);
+    expect(screen.getByTestId("send-status").textContent).toBe("Reading images…");
+    await act(async () => bytes.resolve(new Uint8Array([0x89, 0x50, 0x4e, 0x47]).buffer));
+    await screen.findByTestId("attachment");
+    expect(screen.getByTestId("send-status").textContent).toBe("");
+    await userEvent.click(screen.getByTestId("send"));
+    expect(client.callsTo("thread.prompt")[0]?.params).toEqual({
+      threadId: THREAD,
+      text: "look",
       images: [{ type: "image", data: "iVBORw==", mimeType: "image/png" }],
     });
   });

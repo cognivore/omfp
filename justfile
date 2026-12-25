@@ -61,6 +61,11 @@ cov:
     } | tee "../$out/gate.txt"
     exit "${PIPESTATUS[0]}"
 
+# Run TLC on every concurrency model or a named one with `nix develop .#models -c just check-models [model]`
+check-models model="":
+    rust-script --test docs/concurrency/check.rs
+    rust-script docs/concurrency/check.rs {{ if model == "" { "" } else { quote(model) } }}
+
 # Contract tests of the pinned pi (L3): a real pi session against the fake LLM over loopback
 # (ui/packages/daemon/test/contract)
 test-contract: ui-install

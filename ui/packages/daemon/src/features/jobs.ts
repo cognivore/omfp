@@ -113,12 +113,16 @@ export function install(k: KernelContext): void {
   declared.onCounts((workspaceId) => {
     if (k.workspaces.get(workspaceId) !== undefined) k.workspaces.publish(workspaceId);
   });
+  // A recovering host can announce its methods while its initial job list is still empty. Keep the last
+  // complete declarations until startup finishes, as on a live reload (DMN-990, DMN-1452, DMN-1920).
   for (const workspace of k.workspaces.list()) {
-    if (workspace.registry.jobs.length > 0) declared.apply(workspace.id, workspace.registry);
+    if (workspace.host.state === "running" && workspace.registry.jobs.length > 0)
+      declared.apply(workspace.id, workspace.registry);
   }
+  k.workspaces.onHostStarted((workspace) => declared.apply(workspace.id, workspace.registry));
   k.workspaces.onNotice((workspace, name, payload) => {
-    if (name === WorkspaceNotices.registry) declared.apply(workspace.id, workspace.registry);
-    else declared.hostNotice(workspace.id, name, payload);
+    if (name !== WorkspaceNotices.registry) declared.hostNotice(workspace.id, name, payload);
+    else if (workspace.host.state === "running") declared.apply(workspace.id, workspace.registry);
   });
   k.workspaces.onHostExited((workspace) => declared.hostExited(workspace.id));
   k.workspaces.onRemoved((workspace) => {

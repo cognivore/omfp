@@ -83,9 +83,8 @@ export const EMPTY_REGISTRY: Registry = {
 };
 
 /**
- * A host's `workspace.registry` as the kernel takes it (DMN-1715): every list a list of records and every method
- * named, which is all the kernel itself reads of it. The fields of an entry stay as the host's registry wrote them:
- * a feature that reads one in a message's handler fails at worst the host that sent it.
+ * The kernel needs named methods, lists of records and the code registrations it will send back to this
+ * worker (DMN-1715, DMN-1920). Other fields stay as the host wrote them for the feature that consumes them.
  */
 export function parseRegistry(payload: unknown): Registry {
   const registry = isObject(payload) ? payload : {};
@@ -97,11 +96,31 @@ export function parseRegistry(payload: unknown): Registry {
       list.every((entry) => isObject(entry) && (key !== "methods" || typeof entry.name === "string"))
     );
   });
-  if (broken === undefined) return registry as unknown as Registry;
-  throw new RpcFailure(
-    "bad_request",
-    `the host's registry needs \`${broken}\` as a list of records, methods with their names`,
-  );
+  if (broken !== undefined) {
+    throw new RpcFailure(
+      "bad_request",
+      `the host's registry needs \`${broken}\` as a list of records, methods with their names`,
+    );
+  }
+  const declared = registry as unknown as Registry;
+  const jobs = declared.jobs.map((entry, index) => {
+    if (entry.run === false) return entry;
+    const { run, declarationId, runHash, name, job, origin } = entry;
+    if (
+      run !== true ||
+      typeof declarationId !== "string" ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(declarationId) ||
+      typeof runHash !== "string" ||
+      !/^[0-9a-f]{1,16}$/.test(runHash)
+    ) {
+      throw new RpcFailure(
+        "bad_request",
+        `The host sent an invalid code registration for job entry ${index}. Starting its function needs the declaration UUID and source fingerprint. The registry was rejected.`,
+      );
+    }
+    return Object.freeze({ name, job, origin, run, declarationId, runHash });
+  });
+  return { ...declared, jobs };
 }
 
 /** One workspace and its host. */
