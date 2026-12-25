@@ -89,19 +89,21 @@ test("peers can enroll only the checked worker and lose the grant if its check c
     expect(offer.seat.identity).toMatchObject({ id: "Remote", checksLogin: true, tools: "native" });
     expect(JSON.stringify(offer)).not.toContain(f.claude.login);
     set("changed@example.invalid");
-    const send = (grant: string): Command => ({
+    const send = (grant: string, attempt: number): Command => ({
       action: "send",
       grant,
       text: "review",
       until: Date.now() + 60_000,
-      ticket: { run: "check", task: "verify", thread: "checked", attempt: 1 },
+      ticket: { run: "check", task: "verify", thread: "checked", attempt },
     });
-    expect(await call(send(offer.seat.revision))).toEqual({ kind: "declined" });
+    expect(await call(send(offer.seat.revision, 1))).toEqual({ kind: "declined" });
     expect((await clientWindow.call("threads.list", {})).threads).toHaveLength(0);
     const fresh = await call({ action: "offer" });
     if (fresh.kind !== "seat") throw new Error("The changed worker should offer a distinct revision.");
     expect(fresh.seat.revision).not.toBe(offer.seat.revision);
-    expect((await call(send(fresh.seat.revision))).kind).toBe("working");
+    // A refusal lasts for its attempt (DMN-1753). The scheduler retries as the next one.
+    expect(await call(send(fresh.seat.revision, 1))).toEqual({ kind: "declined" });
+    expect((await call(send(fresh.seat.revision, 2))).kind).toBe("working");
     const [workspace] = (await clientWindow.call("workspaces.list", {})).workspaces;
     if (!workspace) throw new Error("Missing test workspace");
     const [received] = (await clientWindow.call("swarms.list", { workspaceId: workspace.id })).runs;
