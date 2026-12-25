@@ -20,6 +20,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | What the user can count on | Where to check |
 | --- | --- |
 | Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1776. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
+| Updating a list of commands cannot make Enter run another option in the highlighted row. | UI-095, UI-431, UI-1110, UI-1777. `ui/packages/app/src/frame/command-line.tsx` and `sdk/commands.ts` |
 | A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1818. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
@@ -1436,4 +1437,50 @@ after a fresh Enter (UI-1737, UI-1776).
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx -t 'opens during discovery'
 bun test --cwd ui packages/e2e/test/composer.test.ts -t 'one click opens'
+```
+
+## Which command did Enter accept?
+
+[choices.qnt](choices.qnt) starts with a highlighted command and
+one possible update. Its row can move or disappear, or the same text
+can name another command. The update can arrive before the next
+paint. A fresh arrow selection counts as a new choice. Enter returns
+focus before dispatch, so a focus handler can replace the registration
+or withdraw an argument. Tab completes without running the command.
+
+```text
+quint verify choices.qnt --backend tlc --step position --invariants safe # trace
+quint verify choices.qnt --backend tlc --step spelling --invariants safe # trace
+quint verify choices.qnt --backend tlc --step fallback --invariants safe # trace
+quint verify choices.qnt --backend tlc --step oldRender --invariants safe # trace
+quint verify choices.qnt --backend tlc --step clearText --invariants safe # trace
+quint verify choices.qnt --backend tlc --step retarget --invariants safe # trace
+quint verify choices.qnt --backend tlc --step oldArgument --invariants safe # trace
+quint verify choices.qnt --backend tlc --step noNotice --invariants safe # trace
+quint verify choices.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify choices.qnt --backend tlc --step guarded --invariants noMove # trace
+quint verify choices.qnt --backend tlc --step guarded --invariants noEarlyTab # trace
+quint verify choices.qnt --backend tlc --step guarded --invariants noNewChoice # trace
+quint verify choices.qnt --backend tlc --step guarded --invariants noAlias # trace
+quint verify choices.qnt --backend tlc --step guarded --invariants noReplacement # trace
+quint verify choices.qnt --backend tlc --step guarded --invariants noWithdrawal # trace
+```
+
+The first two controls track a row number or spelling alone. The
+others accept a replacement by default, trust the last render, lose
+the typed text, run a changed command or argument after restoring
+focus, or stop without explanation. The witnesses exercise a moved
+row, a Tab before repaint, fresh selections and both interruptions
+on focus. The model assumes stable command IDs and arguments between
+updates. It does not interpret what a command does after dispatch.
+
+The React tests change views, replace an alias, withdraw arguments
+and run code when focus returns. The browser test highlights a view,
+reloads the workspace from a second connection and waits for the new
+list in the window. It presses Enter after the highlighted view has
+gone, checks the text and warning, then types the new name (UI-1777).
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/frame/frame.test.tsx -t 'a highlighted view|a highlighted command|a removed argument|returning focus cannot'
+bun test --cwd ui packages/e2e/test/journeys.test.ts -t 'adds a view with a widget'
 ```
