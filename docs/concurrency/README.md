@@ -1034,8 +1034,8 @@ and while a cancellation is disconnected.
 
 ## When is a message ready to send?
 
-[composer.qnt](composer.qnt) covers one edit and an optional model
-choice in either order. Choosing a model for a new thread is local.
+[composer.qnt](composer.qnt) covers one desktop edit and an optional
+model choice in either order. Choosing a model for a new thread is local.
 An existing thread waits for the daemon. During that wait Enter leaves
 the text in place. The person must still decide to send after the reply.
 Once a handler takes a message, the next handler can still see the
@@ -1049,25 +1049,31 @@ quint verify composer.qnt --backend tlc --step replayKey --invariants safe # tra
 quint verify composer.qnt --backend tlc --step oldRender --invariants safe # trace
 quint verify composer.qnt --backend tlc --step noSwitch --invariants safe # trace
 quint verify composer.qnt --backend tlc --step silent --invariants safe # trace
+quint verify composer.qnt --backend tlc --step loseFocus --invariants safe # trace
+quint verify composer.qnt --backend tlc --step stealFocus --invariants safe # trace
 quint verify composer.qnt --backend tlc --step guarded --invariants safe # complete
 quint verify composer.qnt --backend tlc --step guarded --invariants noDraftEnter # trace
 quint verify composer.qnt --backend tlc --step guarded --invariants noModelFirst # trace
 quint verify composer.qnt --backend tlc --step guarded --invariants noRetry # trace
 quint verify composer.qnt --backend tlc --step guarded --invariants noRefusal # trace
+quint verify composer.qnt --backend tlc --step guarded --invariants noLiveEnter # trace
+quint verify composer.qnt --backend tlc --step guarded --invariants noLeave # trace
 ```
 
 The controls fix the button on or off, skip the model check on Enter,
 replay an early key when the model answers, take a previous render
-twice or hide either explanation. The witnesses require both orders in
-a draft, an explicit click after a blocked Enter, and a rejected
-model change with the text ready to edit. The response to the message
-itself and further edits are outside this model.
+twice, hide either explanation, lose the cursor when the picker closes
+or move it on a late reply. The witnesses require both orders in a
+draft, a fresh click or Enter after a blocked key, and a refusal that
+respects a move to another control. The response to the message itself,
+further edits and the phone's nested menu are outside this model.
 
-TLC exhausted 46 states at depth 6. The React replay dispatches
-Enter and form submit within a single render and counts calls. The
-headless browser types, chooses the worker's scripted model, presses
-Enter and holds the WebSocket request. It checks the button's rendered
-appearance, focus, progress text and the eventual transcript.
+TLC exhausted 66 states at depth 7. The React replay dispatches
+Enter and form submit within a single render and counts calls. It
+also moves focus before the model replies in both outcomes. The
+headless browser selects two scripted models in turn and holds each
+WebSocket request. It checks the button's rendered appearance, cursor,
+progress text, transcript and which model received each message.
 
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx packages/app/test/widgets/header.test.tsx packages/app/test/widgets/chat/composer.test.tsx
