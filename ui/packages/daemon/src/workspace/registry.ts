@@ -14,6 +14,7 @@ import type {
   AgentsContext,
   DeclaredModelProvider,
   InitError,
+  JobCode,
   MethodCaller,
   Registry,
   ToolCall,
@@ -48,11 +49,10 @@ export interface JobRunContext {
 /** A job's code, run by the host through `workspace.job_run`. */
 export type JobRunFunction = (run: JobRunContext) => unknown;
 
-/** A declared job: its definition and, for code jobs, the function and a fingerprint of its source. */
+/** Keep the callable and its registration together. Only the code identity crosses the host boundary (DMN-1820). */
 export interface Job {
-  definition: JobDefinition;
-  run: JobRunFunction | undefined;
-  runHash?: string;
+  readonly definition: JobDefinition;
+  readonly run: { readonly invoke: JobRunFunction; readonly code: JobCode } | undefined;
 }
 
 /** The origin of what the host itself declares, outside any init file or eval. */
@@ -234,8 +234,7 @@ export class Declarations {
       jobs: this.jobs.sorted().map(([name, { value, origin }]) => ({
         name,
         job: value.definition,
-        run: value.run !== undefined,
-        ...(value.runHash === undefined ? {} : { runHash: value.runHash }),
+        ...(value.run === undefined ? { run: false as const } : { run: true as const, ...value.run.code }),
         origin,
       })),
     };

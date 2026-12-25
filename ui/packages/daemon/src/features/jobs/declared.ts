@@ -5,7 +5,7 @@
  * (DMN-326), command runs run on the {@link JobEngine} (DMN-327), prompt runs prompt a thread with the prompt's
  * settings (DMN-992, DMN-993, DMN-1817) and tool list (DMN-1320). A handled command finishes on its receipt
  * (DMN-1812).
- * A `run` job runs its code in the workspace host (DMN-991). Every run is stored
+ * A `run` job runs the selected declaration in the workspace host (DMN-991, DMN-1820). Every run is stored
  * (DMN-330), and each workspace has its `jobs/<id>` topic (DMN-336) and its counts (DMN-335). `jobs.enable` overrides
  * a job's `enabled` in memory (PRT-350). A prompt run is a `job` span of its own, the prompt's trace inside it, and
  * counts in `omfp.job.runs` (DMN-1268); command and code runs get theirs from the {@link JobEngine}.
@@ -35,6 +35,7 @@ import type {
 import { context, type Span, trace } from "@opentelemetry/api";
 import type { Taken } from "../../agent/conversation.ts";
 import {
+  type JobCode,
   type JobEnded,
   type JobOutput,
   type JobRun,
@@ -111,9 +112,8 @@ interface Entry {
   declared: JobDefinition;
   /** The definition in force: `declared` with the override. */
   def: JobDefinition;
-  /** The job is code the workspace host runs. */
-  code: boolean;
-  runHash: string | undefined;
+  /** The host's current code registration. Reloading identical source still replaces this closure. */
+  code: JobCode | undefined;
   /** The running run's id. */
   run: string | undefined;
   lastRun: RunInfo | null;
@@ -251,7 +251,7 @@ export class DeclaredJobs {
     if (entry === undefined) throw new RpcFailure("not_found", `no job ${name} declared in this workspace`);
     if (enabled === entry.declared.enabled) space.overrides.delete(name);
     else space.overrides.set(name, enabled);
-    if (entry.def.enabled !== enabled) this.#change(space, name, entry, { ...entry.declared, enabled }, entry.code);
+    if (entry.def.enabled !== enabled) this.#change(space, name, entry, { ...entry.declared, enabled });
     this.#publish(space, name);
     return this.#view(space, name, entry);
   }
@@ -310,7 +310,11 @@ export class DeclaredJobs {
       space.jobs.delete(name);
       space.overrides.delete(name);
     }
-    for (const { name, job, run: code, runHash } of registry.jobs) {
+    for (const declaration of registry.jobs) {
+      const { name, job } = declaration;
+      const code = declaration.run
+        ? { declarationId: declaration.declarationId, runHash: declaration.runHash }
+        : undefined;
       if (job.trigger === "schedule") {
         try {
           parseSchedule(job.schedule ?? "");
@@ -329,7 +333,6 @@ export class DeclaredJobs {
           declared: job,
           def,
           code,
-          runHash,
           // The running run is the workspace's by job name (DMN-324): a prompt run of an earlier declaration goes on.
           run: [...space.runs.values()].find((running) => running.job === name)?.info.id,
           lastRun: this.#store.lastRun(space.id, name),
@@ -341,18 +344,17 @@ export class DeclaredJobs {
         };
         space.jobs.set(name, entry);
         this.#setUp(space, name, entry);
-      } else if (!isDeepStrictEqual(known.declared, job) || known.code !== code || known.runHash !== runHash) {
+      } else {
+        const sameSource = known.code?.runHash === code?.runHash;
+        // Keep the new binding even if the existing service and its enable override are unchanged.
+        known.code = code;
+        if (sameSource && isDeepStrictEqual(known.declared, job)) continue;
         space.overrides.delete(name);
         known.declared = job;
-        if (
-          isDeepStrictEqual(runtimeSettings(known.def), runtimeSettings(job)) &&
-          known.code === code &&
-          known.runHash === runHash
-        ) {
+        if (sameSource && isDeepStrictEqual(runtimeSettings(known.def), runtimeSettings(job))) {
           known.def = job;
         } else {
-          known.runHash = runHash;
-          this.#change(space, name, known, job, code);
+          this.#change(space, name, known, job);
         }
       }
     }
@@ -466,12 +468,6 @@ export class DeclaredJobs {
   #effective(space: Space, name: string, declared: JobDefinition): JobDefinition {
     const enabled = space.overrides.get(name);
     return enabled === undefined || enabled === declared.enabled ? declared : { ...declared, enabled };
-  }
-
-  #kind(entry: Pick<Entry, "def" | "code">): RunKind | undefined {
-    if (entry.def.command !== null && entry.def.command !== undefined) return "command";
-    if (entry.def.prompt !== null && entry.def.prompt !== undefined) return "prompt";
-    return entry.code ? "run" : undefined;
   }
 
   // ── Views and publishing ─────────────────────────────────────────────────────────────────────────────────────
@@ -591,7 +587,7 @@ export class DeclaredJobs {
    * Applies new execution settings (DMN-990). A running command or code service makes way for the new definition;
    * other runs of enabled jobs keep going. Timers follow the new definition.
    */
-  #change(space: Space, name: string, entry: Entry, def: JobDefinition, code: boolean): void {
+  #change(space: Space, name: string, entry: Entry, def: JobDefinition): void {
     entry.generation = ++this.#generations;
     entry.cancelSchedule?.();
     entry.cancelSchedule = undefined;
@@ -600,7 +596,6 @@ export class DeclaredJobs {
     if (!effective.enabled) {
       this.#tearDown(space, entry, "job disabled");
       entry.def = effective;
-      entry.code = code;
       return;
     }
     if (effective.trigger !== "service") this.#cancelService(entry);
@@ -615,7 +610,6 @@ export class DeclaredJobs {
       this.#store.setLastDue(space.id, name, entry.lastDueAt);
     }
     entry.def = effective;
-    entry.code = code;
     if (effective.trigger === "service") entry.service.backoffMs = BACKOFF_FIRST_MS;
     this.#setUp(space, name, entry);
   }
@@ -718,18 +712,14 @@ export class DeclaredJobs {
       this.#cancelService(entry);
       entry.service.stopped = false;
     }
-    const { def, generation } = entry;
-    switch (this.#kind(entry)) {
-      case "command":
-        return this.#startCommand(space, name, def, run, generation);
-      case "prompt":
-        return this.#startPrompt(space, name, def, run, manual, generation);
-      case "run":
-        return this.#startCode(space, name, run, generation);
-      default:
-        this.#release(space, name, run, generation);
-        throw new RpcFailure("internal", `job ${name} has no action`);
+    const { def, generation, code } = entry;
+    if (def.command !== null && def.command !== undefined) return this.#startCommand(space, name, def, run, generation);
+    if (def.prompt !== null && def.prompt !== undefined) {
+      return this.#startPrompt(space, name, def, run, manual, generation);
     }
+    if (code) return this.#startCode(space, name, run, generation, code.declarationId);
+    this.#release(space, name, run, generation);
+    throw new RpcFailure("internal", `job ${name} has no action`);
   }
 
   /**
@@ -825,11 +815,40 @@ export class DeclaredJobs {
   }
 
   /** A run of code in the workspace host (DMN-991): `workspace.job_run`, its lines and end as the host's notices. */
-  async #startCode(space: Space, name: string, run: RunInfo, generation: number): Promise<RunInfo> {
+  async #startCode(
+    space: Space,
+    name: string,
+    run: RunInfo,
+    generation: number,
+    declarationId: JobCode["declarationId"],
+  ): Promise<RunInfo> {
+    const workspace = this.#k.workspaces.require(space.id);
+    const cold = workspace.host.state !== "running";
     const virtual = this.#engine.virtual(space.id, run.id, `run ${name}`);
     this.#register(space, name, run, "run", generation, virtual);
     try {
-      await this.#k.workspaces.call(space.id, WorkspaceMethods.jobRun, { name, runId: run.id } satisfies JobRun);
+      // Only a new request during recovery has no live binding yet. Reserve it while waiting for setup.
+      // A changed definition, an already ended run or a stop must never dispatch into the new host.
+      if (cold) {
+        await workspace.host.start();
+        const current = space.jobs.get(name);
+        if (current?.generation !== generation || current.code === undefined) {
+          throw new RpcFailure(
+            "conflict",
+            `job ${name} declaration changed during startup. No code ran. Check the current job before starting it again.`,
+          );
+        }
+        declarationId = current.code.declarationId;
+      }
+      const active = space.runs.get(run.id);
+      if (!active || active.stopReason !== undefined || space.removed || this.#closed) {
+        throw new RpcFailure("conflict", `job ${name} stopped before dispatch. No code ran.`);
+      }
+      await this.#k.workspaces.call(space.id, WorkspaceMethods.jobRun, {
+        name,
+        runId: run.id,
+        declarationId,
+      } satisfies JobRun);
     } catch (error) {
       this.#codeEnded(space, run.id, message(error));
     }

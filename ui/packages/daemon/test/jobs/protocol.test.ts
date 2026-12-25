@@ -690,3 +690,125 @@ test("a code run ends with its crashed workspace host, and the job runs again", 
   const second = await c.call("jobs.run", { workspaceId, job: "hang" });
   expect(second).toMatchObject({ status: "running" });
 });
+
+/** Pause a real init after installing a function and before its declarations reach the scheduler. */
+async function codeJob() {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "omfp-jobs-")));
+  folders.push(folder);
+  mkdirSync(join(folder, ".omfp"));
+  const write = (value: string, mode: "same" | "changed" | "disabled" | "removed", pause: boolean) => {
+    const declare = `ctx.jobs.define("copy", { enabled: ${mode !== "disabled"}, run: () => {
+      seen.push(target.value);
+      ${mode === "changed" ? 'seen.push("edited");' : ""}
+    } });`;
+    writeFileSync(
+      join(folder, ".omfp", "init.ts"),
+      `export default async (ctx) => {
+      const target = { value: ${JSON.stringify(value)} };
+      const seen = [];
+      ctx.methods.define("seen", () => seen);
+      ${mode === "removed" ? "" : declare}
+      ${pause ? 'await ctx.call("test.waitForJob", {});' : ""}
+    };`,
+    );
+  };
+  write("first", "same", false);
+  const {
+    test: daemon,
+    workspaceIds,
+    k,
+  } = await jobsDaemon({
+    workspaces: [folder],
+    workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
+    timing: REAL_HOST_TIMING,
+  });
+  const workspaceId = workspaceIds[0] ?? "";
+  const c = client(daemon);
+  const args = { workspaceId, job: "copy" };
+  const seen = () => c.call("workspace.call", { workspaceId, method: "seen" });
+  const reload = () => c.call("workspaces.reload_init", { workspaceId });
+  const job = () => c.model.workspaceJobs.get(workspaceId)?.state.jobs.find((entry) => entry.name === "copy");
+  c.subscribe(jobsTopic(workspaceId));
+  await untilHosted(c, "the first function", () => job()?.job.enabled === true);
+  const ready = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<null>();
+  k.methods.define("test.waitForJob", () => {
+    ready.resolve();
+    return resume.promise;
+  });
+  return {
+    c,
+    args,
+    write,
+    seen,
+    reload,
+    job,
+    host: k.workspaces.require(workspaceId).host,
+    ready: ready.promise,
+    resume: () => resume.resolve(null),
+  };
+}
+
+// spec: DMN-991, DMN-1452, DMN-1820
+test("a run cannot switch to a disabled replacement while its init file is still loading", async () => {
+  const { c, args, write, seen, reload, job, ready, resume } = await codeJob();
+  write("replacement", "disabled", true);
+  const loading = reload();
+  try {
+    await within("replacement code waiting in the host", ready);
+    const attempt = await c.call("jobs.run", args);
+    expect(attempt.status).toBe("failed");
+    expect(attempt.reason).toContain("declaration changed");
+    expect((await c.call("jobs.runs", args)).runs).toMatchObject([{ id: attempt.id, status: "failed" }]);
+  } finally {
+    resume();
+    await loading;
+  }
+  expect(await seen()).toEqual([]);
+  await untilHosted(c, "the disabled replacement to publish", () => job()?.status === "disabled");
+  await c.call("jobs.enable", { workspaceId: args.workspaceId, name: "copy", enabled: true });
+  const run = async (version: string) => {
+    const accepted = await c.call("jobs.run", args);
+    await untilHosted(c, "the current code to finish", () => job()?.lastRun?.id === accepted.id);
+    expect(job()?.lastRun?.status).toBe("succeeded");
+    expect(await seen()).toEqual([version]);
+  };
+  await run("replacement");
+  write("same source", "disabled", false);
+  await reload();
+  await run("same source");
+});
+
+// spec: DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1454, DMN-1820
+test.each([
+  ["same", "succeeded", null],
+  ["changed", "failed", expect.stringContaining("declaration changed")],
+  ["disabled", "killed", "job disabled"],
+  ["removed", "killed", "job removed"],
+  ["stopped", "killed", "stopped by jobs.kill"],
+] as const)("a fresh code run waits for a cold host (%s)", async (outcome, status, reason) => {
+  const { c, args, write, seen, job, host, ready, resume } = await codeJob();
+  await host.stop();
+  write("new worker", outcome === "stopped" ? "same" : outcome, true);
+  const pending = c.call("jobs.run", args);
+  try {
+    await within("the new worker waiting for setup", ready);
+    const [active] = (await c.call("jobs.runs", args)).runs;
+    if (!active) throw new Error("The new run must have an ID while waiting for the host.");
+    expect(active.status).toBe("running");
+    const stop = outcome === "stopped" ? c.call("jobs.kill", { jobId: active.id }) : undefined;
+    // The next request on this connection crosses the kernel after the stop is issued.
+    if (stop) await c.call("jobs.runs", args);
+    resume();
+    const started = await pending;
+    await stop;
+    expect(started.id).toBe(active.id);
+    if (outcome !== "removed")
+      await untilHosted(c, "the cold start to finish", () => job()?.lastRun?.id === started.id);
+    expect(await seen()).toEqual(outcome === "same" ? ["new worker"] : []);
+    expect((await c.call("jobs.runs", args)).runs).toMatchObject([{ id: active.id, status, reason }]);
+  } finally {
+    resume();
+    await pending;
+  }
+});

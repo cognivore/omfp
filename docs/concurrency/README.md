@@ -35,6 +35,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | Only the tested branch update may be sent. A lost push reply allows inspection, never a second push for that delivery. | DMN-1745, DMN-1748, PRT-645. `swarm/outbox.ts` consider, `swarm/publish.ts` publish and observe |
 | A stopped run can inspect an unconfirmed push. Doing so must leave a store the next daemon can reopen, including when all 32 open-run positions are taken. | DMN-1740, DMN-1748, PRT-645. `swarm/book.ts` active, start and save, `swarm/control.ts` inspect, `swarm/dispatch.ts` control, `../../protocol/src/swarm.ts` swarmStatus |
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
+| A request for a code job cannot run another declaration under the same name. A new request during recovery waits for the full registry. | DMN-990, DMN-991, DMN-994, DMN-1452, DMN-1820. `features/jobs.ts`, `features/jobs/declared.ts`, `workspace/registry.ts` and `workspace/runs.ts` |
 | A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. Settings cannot revive a stopped worker. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811, DMN-1817. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
 | A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1812, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
 | A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1813. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
@@ -1483,4 +1484,69 @@ gone, checks the text and warning, then types the new name (UI-1777).
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/frame/frame.test.tsx -t 'a highlighted view|a highlighted command|a removed argument|returning focus cannot'
 bun test --cwd ui packages/e2e/test/journeys.test.ts -t 'adds a view with a widget'
+```
+
+## Which function runs after a workspace changes?
+
+[dispatch.qnt](dispatch.qnt) separates admitting a code job from
+calling its function. There is one name, one request and one reload
+or recovery. During a live reload the kernel can still see the old
+job after its function has gone. A replacement can capture different
+values even with identical source. The model distinguishes an edit,
+a new function with the same source and a disabled replacement that
+the user can later enable.
+
+A new request can also arrive while a crashed worker is starting.
+It waits for the complete registry. A stop or change of execution
+settings during that wait prevents dispatch. The model assumes
+distinct registration IDs and faithful notices from one worker.
+It ends at invocation or refusal. It makes no claim that a worker
+will respond, that plugin code is safe or that equality of source
+predicts what a function does.
+
+```text
+quint verify dispatch.qnt --backend tlc --step byName --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step bySource --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step refresh --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step keepOld --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step overrideLost --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step oldWorker --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step ignoreChange --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step ignoreStop --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step removeEarly --invariants safe # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noOriginal # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noGap # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noStaged # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noDelayed # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noFresh # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noEnabled # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noRecovery # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noChange # trace
+quint verify dispatch.qnt --backend tlc --step guarded --invariants noStop # trace
+```
+
+The controls substitute a name, a source comparison or a newer
+binding for the one selected. Others keep an old binding or lose
+an enable override, carry over the dead worker’s ID, ignore a change
+or a stop, or mistake an interim empty registry for job removal.
+The witnesses include refusals in the gap and during setup, a late
+start after publication, live and recovered starts, and cancellation.
+
+The real host test changes a captured value without changing the
+function’s source. A client starts a job while its replacement is
+disabled and still loading. The cold start tests cover unchanged,
+edited, disabled and removed declarations and a stop during setup.
+Inspect the stored results and the values recorded by the function.
+
+The private host protocol carries a fresh ID for each code registration.
+The kernel and worker ship together. The ID is neither stored in
+SQLite nor requested from the public client. The kernel rejects an
+incomplete code registration. The worker checks the ID against its
+current closure. Service restart decisions still use settings and
+source, so a presentation change can preserve a running service.
+
+```text
+bun test --cwd ui packages/daemon/test/workspace/declarations.test.ts -t 'identical function from a later declaration|reloading twice keeps|exact code binding'
+bun test --cwd ui packages/daemon/test/jobs/protocol.test.ts -t 'disabled replacement while|fresh code run waits|crashed workspace host'
 ```

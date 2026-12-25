@@ -52,12 +52,18 @@ export class JobRuns {
     private readonly ended: (ended: JobEnded) => void,
   ) {}
 
-  /** Starts job `name` as run `runId`. */
-  start({ name, runId }: JobRun): null {
+  /** Take exactly the closure the kernel saw, even when a reload has not published its replacement (DMN-1820). */
+  start({ name, runId, declarationId }: JobRun): null {
     const job = this.declarations.jobs.get(name)?.value;
     if (job?.run === undefined) throw new RpcFailure("not_found", `no job ${name} with a run function`);
+    if (job.run.code.declarationId !== declarationId) {
+      throw new RpcFailure(
+        "conflict",
+        `job ${name} declaration changed before start. No code ran. Check the current job before starting it again.`,
+      );
+    }
     if (this.running.has(runId)) throw new RpcFailure("conflict", `run ${runId} is already running`);
-    const run = job.run;
+    const run = job.run.invoke;
     const controller = new AbortController();
     const calls = new AbortController();
     this.running.set(runId, controller);

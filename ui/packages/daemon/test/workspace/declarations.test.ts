@@ -5,6 +5,7 @@
 import { expect, test } from "bun:test";
 import { join } from "node:path";
 import type { Registry } from "../../src/contracts.ts";
+import { parseRegistry } from "../../src/kernel/workspaces.ts";
 import { within } from "../kernel/support.ts";
 import { rejection, useWorkspaces, type Workspace } from "./harness.ts";
 
@@ -119,7 +120,8 @@ test("every declaration reaches the registry with its origin and absolute paths"
   });
 });
 
-test("reloading twice leaves the same registry, without duplicates, and keeps evals", async () => {
+// spec: DMN-1452, DMN-1820
+test("reloading twice keeps declarations and evals without duplicates and renews code identities", async () => {
   const ws = workspace();
   const first = await declared(ws);
   await ws.eval(`ctx.methods.define("live", () => "still");`, "live");
@@ -127,7 +129,14 @@ test("reloading twice leaves the same registry, without duplicates, and keeps ev
   await ws.reload();
   await ws.reload();
   // The host sends the registry of a load before it answers the reload.
-  expect(ws.registry.full).toEqual({ ...first, methods: [{ name: "live", origin: "eval:live" }] });
+  const jobs = first.jobs.map((job, index) => {
+    if (!job.run) return job;
+    const current = ws.registry.full?.jobs[index];
+    if (!current?.run) throw new Error(`The reload lost job ${job.name} from position ${index}.`);
+    expect(current.declarationId).not.toBe(job.declarationId);
+    return { ...job, declarationId: current.declarationId };
+  });
+  expect(ws.registry.full).toEqual({ ...first, jobs, methods: [{ name: "live", origin: "eval:live" }] });
   expect(await ws.call("live")).toBe("still");
 });
 
@@ -207,7 +216,7 @@ test("a run job logs, ends with its value, and stops when asked", async () => {
   expect(await ws.jobStop("r2")).toBeNull();
   expect(await ws.jobs.next()).toEqual({ ended: { runId: "r2", error: "aborted" } });
 
-  expect((await rejection(ws.jobRun("cleanup", "r3"))).code).toBe("not_found");
+  expect((await rejection(ws.jobRun("cleanup", "r3", crypto.randomUUID()))).code).toBe("not_found");
 });
 
 // spec: DMN-1452
@@ -279,4 +288,57 @@ test("views keep declaration order: the user's file, then the workspace's, then 
   await ws.reload();
   const reordered = ["default:Ours", "zeta:Zeta", "tasks:Tasks", "notes:Notes", "extra:Extra"];
   expect(order(await ws.registry.when((registry) => order(registry).join() === reordered.join()))).toEqual(reordered);
+});
+
+// spec: DMN-991, DMN-1452, DMN-1820
+test("a delayed start cannot use an identical function from a later declaration", async () => {
+  const ws = workspace();
+  const write = (value: string) =>
+    ws.write(
+      ws.initFile,
+      `export default (ctx) => {
+    const target = { value: "${value}" };
+    const seen = [];
+    ctx.jobs.define("copy", { run: () => { seen.push(target.value); return target.value; } });
+    ctx.methods.define("seen", () => seen);
+  };`,
+    );
+  write("original");
+  await ws.start();
+  const first = (await ws.registry.when((r) => r.jobs.some((j) => j.name === "copy"))).jobs[0];
+  if (!first?.run) throw new Error("The original code must be published before delaying its start.");
+  write("replacement");
+  await ws.reload();
+  const current = ws.registry.full?.jobs[0];
+  if (!current?.run) throw new Error("The reload must publish replacement code with the same name.");
+  expect(current.runHash).toBe(first.runHash);
+  const old = await rejection(ws.jobRun("copy", "late", first.declarationId));
+  expect(await ws.call("seen")).toEqual([]);
+  expect(old.code).toBe("conflict");
+  expect(current.declarationId).not.toBe(first.declarationId);
+  expect(await ws.jobRun("copy", "fresh")).toBeNull();
+  expect(await ws.jobs.next()).toEqual({ ended: { runId: "fresh", result: '"replacement"' } });
+  expect(await ws.call("seen")).toEqual(["replacement"]);
+});
+
+// spec: DMN-1715, DMN-1820
+test("the kernel needs a host's exact code binding before accepting its registry", async () => {
+  const ws = workspace();
+  const registry = await declared(ws);
+  const fn = registry.jobs.find((entry) => entry.name === "count");
+  if (!fn?.run) throw new Error("The host must publish count as a function before checking its registration.");
+  const incoming = { ...fn };
+  const saved = parseRegistry({ ...registry, jobs: [incoming] });
+  incoming.declarationId = crypto.randomUUID();
+  for (const fields of [
+    { declarationId: undefined },
+    { declarationId: "" },
+    { declarationId: "new" },
+    { runHash: undefined },
+    { runHash: {} },
+    { run: "true" },
+  ]) {
+    expect(() => parseRegistry({ ...registry, jobs: [{ ...fn, ...fields }] })).toThrow("code registration");
+  }
+  expect(saved.jobs).toEqual([fn]);
 });

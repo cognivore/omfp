@@ -187,8 +187,11 @@ export class Workspace {
     return (await this.running().call(WorkspaceMethods.toolBefore, call)) as ToolDecision;
   }
 
-  jobRun(name: string, runId: string): Promise<unknown> {
-    return this.running().call(WorkspaceMethods.jobRun, { name, runId } satisfies JobRun);
+  jobRun(name: string, runId: string, previous?: JobRun["declarationId"]): Promise<unknown> {
+    const current = this.registry.full?.jobs.find((job) => job.name === name);
+    const declarationId = previous ?? (current?.run ? current.declarationId : undefined);
+    if (declarationId === undefined) throw new Error(`No code for ${name} was published before its test run.`);
+    return this.running().call(WorkspaceMethods.jobRun, { name, runId, declarationId } satisfies JobRun);
   }
 
   jobStop(runId: string): Promise<unknown> {

@@ -278,37 +278,46 @@ export class JobsService extends DeclaringService {
 
   /** Declares job `name`; the daemon reconciles its runs against the published registry. */
   define(name: string, spec: JobSpec): () => Promise<void> {
-    const kinds = [spec.command, spec.prompt, spec.run].filter((kind) => kind !== undefined).length;
+    const { command, prompt, run, schedule } = spec;
+    const kinds = [command, prompt, run].filter((kind) => kind !== undefined).length;
     if (kinds !== 1) throw new TypeError(`jobs.define(${name}): give exactly one of command, prompt and run`);
-    if (spec.run !== undefined && typeof spec.run !== "function") {
+    if (run !== undefined && typeof run !== "function") {
       throw new TypeError(`jobs.define(${name}): run is not a function`);
     }
-    if (spec.prompt?.ephemeral === true && spec.prompt.thread === "reuse") {
+    if (prompt?.ephemeral === true && prompt.thread === "reuse") {
       throw new TypeError(`jobs.define(${name}): a reused thread cannot be ephemeral`);
     }
-    const trigger = spec.trigger ?? (spec.schedule === undefined ? "manual" : "schedule");
-    if (trigger === "schedule" && spec.schedule === undefined) {
+    const trigger = spec.trigger ?? (schedule === undefined ? "manual" : "schedule");
+    if (trigger === "schedule" && schedule === undefined) {
       throw new TypeError(`jobs.define(${name}): a schedule job needs a schedule`);
     }
     const definition: JobDefinition = plain(
       {
-        command: spec.command ?? null,
+        command: command ?? null,
         cwd: spec.cwd ?? null,
         description: spec.description ?? null,
         enabled: spec.enabled ?? true,
         missed: spec.missed ?? "skip",
-        prompt: spec.prompt === undefined ? null : { ...spec.prompt, thread: spec.prompt.thread ?? "new" },
+        prompt: prompt === undefined ? null : { ...prompt, thread: prompt.thread ?? "new" },
         restart: spec.restart ?? "on-failure",
-        schedule: spec.schedule ?? null,
+        schedule: schedule ?? null,
         trigger,
       },
       `jobs.define(${name})`,
     );
     const job: Job = {
       definition,
-      run: spec.run,
-      // Compare source, not function identity (a reload recreates functions). Captured values aren't comparable.
-      ...(spec.run === undefined ? {} : { runHash: Bun.hash(Function.prototype.toString.call(spec.run)).toString(16) }),
+      // Reloads recreate closures. Their source can stay the same while their captured values change (DMN-1820).
+      run:
+        run === undefined
+          ? undefined
+          : {
+              invoke: run,
+              code: {
+                declarationId: crypto.randomUUID(),
+                runHash: Bun.hash(Function.prototype.toString.call(run)).toString(16),
+              },
+            },
     };
     return this.record(this.registrar.declarations.jobs, name, job, `jobs.define(${name})`);
   }

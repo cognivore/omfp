@@ -281,8 +281,8 @@ export const WorkspaceMethods = {
   /** `ToolCall` → `ToolDecision`: asks the `tool/before` hooks, in registration order; `"allow"` when none decides. */
   toolBefore: "workspace.tool_before",
   /**
-   * `JobRun` → `null` once the `run` function of the declared job `name` started (`not_found` without one). Its end
-   * comes as a `workspace.job_ended` notice; the run also ends when its job is disposed.
+   * `JobRun` → `null` when the named function accepts the start. A missing function gives `not_found`, a
+   * replacement gives `conflict` (DMN-1820). A started run reports its end through `workspace.job_ended`.
    */
   jobRun: "workspace.job_run",
   /** `JobStop` → `null`: aborts the run's signal (no error when it already ended). */
@@ -369,10 +369,17 @@ export interface ToolCall {
 /** What a `tool/before` hook decides: run the call, refuse it, or ask the user this question first. */
 export type { ToolDecision } from "./agent/approval.ts";
 
-/** Params of `workspace.job_run`; the kernel picks `runId`. */
+/** Source equality guides service restarts. Only the host's declaration ID identifies a particular closure. */
+export interface JobCode {
+  readonly declarationId: ReturnType<typeof crypto.randomUUID>;
+  readonly runHash: string;
+}
+
+/** Params of `workspace.job_run` (DMN-1820). The kernel chooses the run ID and echoes the published declaration. */
 export interface JobRun {
-  name: string;
-  runId: string;
+  readonly name: string;
+  readonly runId: string;
+  readonly declarationId: JobCode["declarationId"];
 }
 
 /** Params of `workspace.job_stop`. */
@@ -725,7 +732,10 @@ export interface Registry {
   /** Key bindings, by mode and keys. */
   keys: (WorkspaceBinding & { origin: string })[];
   /** Declared jobs, by name, with their defaults filled in; `run`: the job is a function run by the host. */
-  jobs: { name: string; job: JobDefinition; run: boolean; runHash?: string; origin: string }[];
+  jobs: ({ readonly name: string; readonly job: JobDefinition; readonly origin: string } & (
+    | { readonly run: false }
+    | ({ readonly run: true } & JobCode)
+  ))[];
   /** Modules every window on the workspace loads, by path. */
   windowModules: { path: string; origin: string }[];
   /** The agents' context; `null` when nothing declares one. */
