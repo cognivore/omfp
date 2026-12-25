@@ -7,7 +7,7 @@ use std::{
     env, fs,
     net::TcpListener,
     path::Path,
-    process::{self, Command},
+    process::{self, Command, ExitStatus, Output},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -240,6 +240,50 @@ fn observed(kind: Kind, code: Option<i32>, log: &str) -> Option<Outcome> {
     }
 }
 
+// Apalache takes a port number, so we must drop the listener before it
+// binds. Retry only a confirmed collision on that port before TLC starts.
+fn with_port(
+    work: &Path,
+    label: &str,
+    mut launch: impl FnMut(u16) -> Result<Output, String>,
+) -> Result<(ExitStatus, String), String> {
+    let mut retries = 0;
+    loop {
+        let port = TcpListener::bind(("127.0.0.1", 0))
+            .and_then(|s| s.local_addr())
+            .map_err(|e| format!("Cannot select a loopback port for {label}. {e}"))?
+            .port();
+        let output = launch(port)?;
+        let log = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let retry = retries < 2
+            && output.status.code() == Some(1)
+            && !log.contains("[TLC] Running TLC model checker")
+            && !log.contains("TLC2 Version")
+            && log.lines().any(|line| {
+                line.starts_with("Error while starting Apalache server: Failed to bind to address ")
+                    && line.contains(&format!(":{port}: Address already in use"))
+            });
+        let path = if retry {
+            retries += 1;
+            work.join(format!("{label}-bind-{retries}.log"))
+        } else {
+            work.join(format!("{label}.log"))
+        };
+        fs::write(&path, &log).map_err(|e| format!("Cannot save {}. {e}", path.display()))?;
+        if !retry {
+            return Ok((output.status, log));
+        }
+        eprintln!(
+            "Port {port} was taken before {label} started. Retrying on a new port. See {}",
+            path.display()
+        );
+    }
+}
+
 fn verify(check: &Check, work: &Path) -> Result<String, String> {
     let Check {
         model,
@@ -249,40 +293,32 @@ fn verify(check: &Check, work: &Path) -> Result<String, String> {
         expected,
     } = check;
     let label = format!("{model}-{step}-{property}");
-    let port = TcpListener::bind(("127.0.0.1", 0))
-        .and_then(|s| s.local_addr())
-        .map_err(|e| format!("Cannot select a loopback port for {label}. {e}"))?
-        .port();
-    let output = Command::new("quint")
-        .current_dir(work)
-        .arg("verify")
-        .arg(format!("{model}.qnt"))
-        .args([
-            "--backend",
-            "tlc",
-            "--tlc-config",
-            "worker.json",
-            "--server-endpoint",
-            &format!("localhost:{port}"),
-            "--step",
-            step,
-            kind.flag(),
-            property,
-        ])
-        .output()
-        .map_err(|e| format!("Cannot run Quint for {label}. {e}"))?;
-    let log = format!(
-        "{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let (status, log) = with_port(work, &label, |port| {
+        Command::new("quint")
+            .current_dir(work)
+            .arg("verify")
+            .arg(format!("{model}.qnt"))
+            .args([
+                "--backend",
+                "tlc",
+                "--tlc-config",
+                "worker.json",
+                "--server-endpoint",
+                &format!("localhost:{port}"),
+                "--step",
+                step,
+                kind.flag(),
+                property,
+            ])
+            .output()
+            .map_err(|e| format!("Cannot run Quint for {label}. {e}"))
+    })?;
     let path = work.join(format!("{label}.log"));
-    fs::write(&path, &log).map_err(|e| format!("Cannot save {}. {e}", path.display()))?;
-    let actual = observed(*kind, output.status.code(), &log);
+    let actual = observed(*kind, status.code(), &log);
     if actual != Some(*expected) {
         return Err(format!(
             "{label} expected {expected:?}, observed {actual:?} ({}). See {}",
-            output.status,
+            status,
             path.display()
         ));
     }
@@ -360,6 +396,74 @@ fn main() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn only_a_proven_startup_collision_can_retry_and_every_attempt_is_saved() {
+        use std::os::unix::process::ExitStatusExt;
+        let output = |code: i32, text: String| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: text.into_bytes(),
+            stderr: vec![],
+        };
+        let busy = |port: u16| {
+            format!(
+                "Error while starting Apalache server: Failed to bind to address 0.0.0.0/0.0.0.0:{port}: Address already in use E@12:40:43.841"
+            )
+        };
+        let dir = env::temp_dir().join(format!("omfp-quint-test-{}", process::id()));
+        fs::create_dir(&dir).unwrap();
+        let mut calls = 0;
+        let (status, log) = with_port(&dir, "recovered", |port| {
+            calls += 1;
+            Ok(if calls == 1 {
+                output(1, busy(port))
+            } else {
+                output(0, "fresh attempt".into())
+            })
+        })
+        .unwrap();
+        assert!(status.success());
+        assert_eq!(calls, 2);
+        assert!(
+            fs::read_to_string(dir.join("recovered-bind-1.log"))
+                .unwrap()
+                .contains("Address already in use")
+        );
+        assert_eq!(log.trim(), "fresh attempt");
+        assert_eq!(fs::read_to_string(dir.join("recovered.log")).unwrap(), log);
+        calls = 0;
+        let (status, _) = with_port(&dir, "exhausted", |port| {
+            calls += 1;
+            Ok(output(1, busy(port)))
+        })
+        .unwrap();
+        assert!(!status.success());
+        assert_eq!(calls, 3);
+        assert!(dir.join("exhausted-bind-2.log").is_file());
+        assert!(dir.join("exhausted.log").is_file());
+        for error in ["wrong port", "started", "other error", "wrong exit"] {
+            calls = 0;
+            with_port(&dir, error, |port| {
+                calls += 1;
+                Ok(match error {
+                    "wrong port" => output(1, busy(0)),
+                    "started" => output(
+                        1,
+                        format!("[TLC] Running TLC model checker...\n{}", busy(port)),
+                    ),
+                    "other error" => output(
+                        1,
+                        "Error while starting Apalache server: missing executable".into(),
+                    ),
+                    _ => output(2, busy(port)),
+                })
+            })
+            .unwrap();
+            assert_eq!(calls, 1, "{error}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn every_model_needs_a_guarded_search_a_control_and_a_witness() {

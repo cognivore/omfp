@@ -86,9 +86,12 @@ sequence. A temporal check must also report the temporal search. Its
 counterexample must show how execution can repeat or stop changing.
 Some traces show what breaks when a rule is removed. Others
 show that an outcome is reachable by checking a claim that it can
-never happen. Neither is by itself a finding about the daemon. A tool
-failure or an unrecognised result stops the run. The runner uses one
-TLC worker and a loopback port per check. It copies the selected models,
+never happen. Neither is by itself a finding about the daemon.
+The runner uses one TLC worker and chooses a loopback port per check.
+If Apalache reports that the selected port was taken before TLC
+started, the runner saves the failed log and tries a fresh port
+up to twice. Every other tool failure or unrecognised result stops
+the run. It copies the selected models,
 this runbook and the runner into the printed directory under `target`
 before checking the copies. Each log includes the TLC output. A
 successful run also writes `summary.txt`.
