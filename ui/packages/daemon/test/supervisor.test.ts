@@ -1,5 +1,5 @@
-// The hosts are real workers, so deadlines and heartbeats run on the real clock (fake timers do not reach a worker);
-// the tests await the supervisor's own hooks rather than sleeping.
+// Worker deadlines, drains and restarts (D-24, DMN-1717, DMN-1785, DMN-1810).
+// Real workers use real clocks. The tests wait on supervisor hooks and control when probe failures reach the owner.
 
 import { afterEach, expect, test } from "bun:test";
 import { context, trace } from "@opentelemetry/api";
@@ -100,15 +100,76 @@ test("a host sees the kernel's environment as it is when the host starts, and ke
   }
 });
 
-test("a call stuck in a synchronous loop fails at its deadline and the host comes back", async () => {
-  const { host, starts, exits } = supervised();
-  await host.start();
-  await starts.next();
-  expect((await rejection(host.call("spin", null, 200))).code).toBe(DEADLINE);
-  expect((await exits.next()).exit.reason).toBe("deadline");
-  expect(await starts.next()).toEqual({ tag: "t", started: 1 });
-  expect(await host.call("echo", "after")).toBe("after");
-});
+// spec: DMN-1717
+test.each([60_000, 100])(
+  "after a synchronous loop the next caller reaches a replacement (heartbeat %i ms)",
+  async (heartbeatMs) => {
+    // A periodic heartbeat could hide a missing call probe. The first interval exceeds the test deadline.
+    const { host, starts, exits } = supervised({ heartbeatMs, deadlineMs: 800, maxRestarts: 1 });
+    await host.start();
+    await starts.next();
+    expect((await rejection(host.call("spin", null, 200))).code).toBe(DEADLINE);
+    expect(await host.call("echo", "after", 1_000)).toBe("after");
+    expect(await exits.next()).toMatchObject({ exit: { reason: "deadline" }, willRestart: true });
+    expect(await starts.next()).toEqual({ tag: "t", started: 1 });
+    expect((await rejection(host.call("die", null))).code).toBe(HOST_RESTARTED);
+    expect((await exits.next()).willRestart).toBe(false);
+  },
+);
+
+// spec: DMN-1717
+test.each(["heartbeat", "call"] as const)(
+  "a late ping cannot kill the replacement after the %s detects a stall",
+  async (first) => {
+    const pulse = () => ({ asked: Promise.withResolvers<void>(), reply: Promise.withResolvers<never>() });
+    const heartbeat = pulse();
+    const check = pulse();
+    const starts = new Signals<number>();
+    const exits: HostExit[] = [];
+    const host = new Host(spec({ heartbeatMs: 25, deadlineMs: 5_000, maxRestarts: 1, now: () => 0 }), {
+      attach(endpoint) {
+        if (exits.length) return;
+        // Hold the original heartbeat. A call deadline starts a second ping in the same turn.
+        // Delay delivery of one failure until the replacement has actually answered init.
+        const call = endpoint.call.bind(endpoint);
+        let next: typeof heartbeat | undefined = heartbeat;
+        endpoint.call = (method, params, deadline) => {
+          if (method === "late") {
+            next = check;
+            return Promise.reject(new RpcFailure(DEADLINE, "The test call missed its deadline."));
+          }
+          if (method === "ping" && next) {
+            const ping = next;
+            next = undefined;
+            ping.asked.resolve();
+            return ping.reply.promise;
+          }
+          return call(method, params, deadline);
+        };
+      },
+      started: (_, attempts) => starts.push(attempts),
+      exited: (exit) => exits.push(exit),
+    });
+    hosts.push(host);
+    await host.start();
+    expect(await starts.next()).toBe(0);
+    await heartbeat.asked.promise;
+    const late = rejection(host.call("late", null));
+    await check.asked.promise;
+    const [winner, delayed] = first === "heartbeat" ? [heartbeat, check] : [check, heartbeat];
+    winner.reply.reject(new RpcFailure(DEADLINE, "The first ping timed out."));
+    expect(await starts.next()).toBe(1);
+    delayed.reply.reject(new RpcFailure(DEADLINE, "The other ping from the old worker timed out."));
+    expect((await late).code).toBe(DEADLINE);
+    expect(await host.call("echo", first)).toBe(first);
+    expect(exits).toEqual([
+      {
+        reason: "deadline",
+        message: first === "heartbeat" ? "heartbeat: The first ping timed out." : "The test call missed its deadline.",
+      },
+    ]);
+  },
+);
 
 test("a slow call that yields fails at its deadline and leaves the host running", async () => {
   const { host, starts, exits } = supervised();

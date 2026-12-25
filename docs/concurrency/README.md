@@ -43,6 +43,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
 | Stop returns every waiting Pi draft once. Another window cannot add to the cleared queue while Stop waits for the turn to settle. | DMN-1068, DMN-1251, DMN-1723, DMN-1808. `hosts/thread.ts` say and stop, `pi/features/session-ops.ts` takeQueue |
 | A prompt waiting for startup cannot move to another workspace or revive a stopped thread. The next worker must wait for the old one to drain even after a move. | DMN-070, DMN-1069, DMN-1785, DMN-1809, PRT-085. `kernel/threads.ts` start, call, stop and rebind, `features/threads/manage.ts` reorder, `supervisor.ts` start |
+| A missed call deadline must leave a responsive worker alone. If both a call probe and a heartbeat report the same stalled worker, the replacement must survive the later report. | D-24, DMN-1717. `supervisor.ts` call, ping and fail |
 | A stop from a crash listener cancels the restart. A call joins the restart or starts a fresh worker after a stop. | DMN-1717, DMN-1785, DMN-1810. `supervisor.ts` fail, schedule and stop, `kernel/threads.ts` exited |
 | An old start can finish its preparation after a stop. Cleanup must leave the new worker in place for both callers. | DMN-1717. `supervisor.ts` schedule and launch |
 
@@ -670,6 +671,50 @@ helper process that outlives that worker.
 
 ```text
 bun test --cwd ui packages/daemon/test/threads/manage.test.ts packages/daemon/test/threads/host.test.ts -t 'cold prompt waiting|keeps the previous worker'
+```
+
+## Can a late ping kill the replacement?
+
+[probes.qnt](probes.qnt) starts when a call has missed its deadline.
+The supervisor checks whether the worker can still answer a ping. A
+regular heartbeat may also be waiting. Both probes refer to the same
+worker. There is room for one restart. The caller tries one echo after
+it gets the deadline error.
+
+```text
+quint verify probes.qnt --backend tlc --step ignoreMiss --invariants safe # trace
+quint verify probes.qnt --backend tlc --step alwaysFail --invariants safe # trace
+quint verify probes.qnt --backend tlc --step oldCall --invariants safe # trace
+quint verify probes.qnt --backend tlc --step oldBeat --invariants safe # trace
+quint verify probes.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify probes.qnt --backend tlc --step guarded --invariants noSlow # trace
+quint verify probes.qnt --backend tlc --step guarded --invariants noSolo # trace
+quint verify probes.qnt --backend tlc --step guarded --invariants noLateBeat # trace
+quint verify probes.qnt --backend tlc --step guarded --invariants noLateCall # trace
+```
+
+The two probes can finish in either order. The first missed ping
+replaces the stuck worker. A late failure from that worker must leave the new
+one running. The model treats a successful replacement as one step.
+The restart and replacement models check the steps inside that change.
+The original worker stays responsive or stuck throughout this check.
+There is no owner stop or second independent crash.
+
+TLC exhausted 22 states at depth 4. Ignoring a missed ping can lose
+the echo when no heartbeat intervenes. Treating every late call as a
+crash replaces a responsive worker. Dropping the endpoint check or the
+generation check lets a second old failure kill the replacement.
+The witnesses require a slow but responsive worker, recovery without a
+heartbeat and both orders of the old failures.
+
+The replay uses a real worker stuck in a synchronous loop. It tries
+the echo immediately, once with the heartbeat outside the test deadline.
+Another replay holds both failures at the RPC boundary, then releases
+the second after the new worker has answered init. It checks which probe
+triggered the restart, the launch count and the new worker's reply.
+
+```text
+bun test --cwd ui packages/daemon/test/supervisor.test.ts -t 'after a synchronous loop|a slow call that yields|a late ping'
 ```
 
 ## What if the crash listener calls back into the supervisor?
