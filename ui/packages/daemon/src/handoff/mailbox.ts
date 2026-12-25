@@ -110,7 +110,8 @@ export class Mailbox {
       .all(workspace, thread);
     return Object.freeze(rows.map((r) => Object.freeze(Link(r))));
   }
-  /** Reserve the sender's link before delivery. Recheck the whole transfer on reply because a busy inbox
+  /** Reserve the sender's link before delivery. A new row is kept only if making room for it succeeds,
+   * so a failed reservation sends nothing. Recheck the whole transfer on reply because a busy inbox
    * can evict the reservation meanwhile. Only an already confirmed send can skip the network call. */
   record(pair: Pairing, workspace: string, id: string, prompt: string, delivery?: Delivery) {
     const { revision } = pair;
@@ -143,22 +144,23 @@ export class Mailbox {
     }
     if (!delivery && !this.#room(revision))
       throw new RpcFailure("limit_reached", "The inbox is full. Review pending drafts before sending more.");
-    this.#db
-      .query(
-        "INSERT INTO chat_handoffs(id,workspaceId,revision,digest,at,state,threadId,prompt,grantKey) VALUES(?,?,?,?,?,?,?,?,?)",
-      )
-      .run(
-        id,
-        workspace,
-        revision,
-        digest,
-        this.#clock.now(),
-        delivery?.state ?? "draft",
-        delivery?.threadId ?? null,
-        delivery ? null : prompt,
-        delivery ? null : randomBytes(32).toString("hex"),
-      );
-    this.#update();
+    this.#update(() => {
+      this.#db
+        .query(
+          "INSERT INTO chat_handoffs(id,workspaceId,revision,digest,at,state,threadId,prompt,grantKey) VALUES(?,?,?,?,?,?,?,?,?)",
+        )
+        .run(
+          id,
+          workspace,
+          revision,
+          digest,
+          this.#clock.now(),
+          delivery?.state ?? "draft",
+          delivery?.threadId ?? null,
+          delivery ? null : prompt,
+          delivery ? null : randomBytes(32).toString("hex"),
+        );
+    });
     return false;
   }
   #room(revision: string) {
