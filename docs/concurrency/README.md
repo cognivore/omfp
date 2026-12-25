@@ -19,7 +19,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
-| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1774. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
+| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1775. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
 | A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1818. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
@@ -1344,4 +1344,48 @@ switches chats while two identical messages and a shell command fail.
 
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/chat/composer.test.tsx -t 'each pair of replies|three failures restore|a late failure respects|a failed literal|two equal messages'
+```
+
+## Is a draft safe to send again?
+
+[reminder.qnt](reminder.qnt) covers a lost reply or a known refusal.
+The person may replace a first draft, change a restored message or
+visit another chat. The transient warning can go away while an
+uncertain message is still on screen. Another refusal can restore
+more work in the same chat. The model records the visible reminder
+separately from these events.
+
+```text
+quint verify reminder.qnt --backend tlc --step toastOnly --invariants safe # trace
+quint verify reminder.qnt --backend tlc --step global --invariants safe # trace
+quint verify reminder.qnt --backend tlc --step forget --invariants safe # trace
+quint verify reminder.qnt --backend tlc --step sticky --invariants safe # trace
+quint verify reminder.qnt --backend tlc --step stale --invariants safe # trace
+quint verify reminder.qnt --backend tlc --step overwrite --invariants safe # trace
+quint verify reminder.qnt --backend tlc --step everyFailure --invariants safe # trace
+quint verify reminder.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify reminder.qnt --backend tlc --step guarded --invariants noFirst # trace
+quint verify reminder.qnt --backend tlc --step guarded --invariants noReturn # trace
+quint verify reminder.qnt --backend tlc --step guarded --invariants noChange # trace
+quint verify reminder.qnt --backend tlc --step guarded --invariants noReplacement # trace
+quint verify reminder.qnt --backend tlc --step guarded --invariants noRefusal # trace
+```
+
+The controls lose the reminder with the toast, show it in another
+chat, forget it on return, keep it after editing, warn about a
+replacement draft, erase it with a later refusal or warn about every
+failure. The witnesses exercise both draft types, an edit, replacement
+and a known refusal.
+
+TLC exhausted 96 states at depth 7. The component tests dismiss the
+toast, advance the clock a minute, switch chats and edit the draft.
+The browser test closes the socket on a real success response before
+the client receives it. It does this once on a first click and once on
+Enter in the surviving thread. Both messages reach a scripted model.
+The browser recovers the drafts, shows the uncertainty and receives
+both replies without an automatic retry.
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx packages/app/test/widgets/chat/composer.test.tsx -t 'a lost first receipt|a lost reply for|each pair of replies|reminder'
+bun test --cwd ui packages/e2e/test/composer.test.ts -t 'when a success reply'
 ```
