@@ -14,7 +14,7 @@ import { Params } from "../../kernel/errors.ts";
 import type { ThreadRuntime } from "../../kernel/threads.ts";
 import { RpcFailure } from "../../rpc.ts";
 import { approvalMode } from "../approvals.ts";
-import { admitMessage, checkSender, promptImages, userBashAllowed } from "../threads.ts";
+import { checkSender, promptImages, promptThread, userBashAllowed } from "../threads.ts";
 import { resume } from "./interrupted.ts";
 import { callingThread } from "./manage.ts";
 
@@ -30,12 +30,16 @@ export function installAgentMethods(k: KernelContext): void {
     const images = promptImages(params);
     const onlyWhileRunning = behavior === "steer" && params.optionalBoolean("onlyWhileRunning") === true;
     if (onlyWhileRunning && thread.hostState !== "running") throw new RpcFailure("conflict", "thread is not running");
-    await thread.conversation.say({
-      text,
-      ...(images === undefined ? {} : { images }),
-      when: onlyWhileRunning ? "into-turn" : behavior === "steer" ? "soon" : "after",
-    });
-    admitMessage(k, thread, text, call);
+    await promptThread(
+      k,
+      thread,
+      {
+        text,
+        ...(images === undefined ? {} : { images }),
+        when: onlyWhileRunning ? "into-turn" : behavior === "steer" ? "soon" : "after",
+      },
+      call,
+    );
     return {};
   };
   k.methods.define("thread.steer", queue("steer"));

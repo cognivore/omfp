@@ -3,7 +3,7 @@
  * is done once it settled with no prompt in flight: a prompt the thread accepted (its `updatedAt` moved) after its last
  * `agent_settled` is still on its way, so a wait right after `thread.prompt` answered does not end on the previous
  * turn. With a `promptId` that `thread.prompt` (or `threads.create`'s first message) answered, the wait ends once the
- * first `agent_settled` after that prompt was accepted closed its run, whatever came after it; a `promptId` this daemon
+ * settlement closed its own run, excluding earlier native turns while the prompt is queued (DMN-1813). A `promptId` this daemon
  * does not know waits as without one. It ends early when the thread needs the user (a pending dialog or a waiting
  * card, DMN-911), failed or stopped, and after its timeout.
  */
@@ -63,13 +63,13 @@ export class SettledTimes {
       if (activity(event)?.type === "agent_settled") {
         this.#at.set(thread.id, Date.now());
         this.#interrupted.delete(thread.id);
-        this.#end(thread.id, "done");
+        this.#end(thread, "done");
       } else if (event.kind === "process" && event.state.state === "stopped") {
         if (this.inFlight(thread)) this.#interrupted.add(thread.id);
         this.#at.set(thread.id, Date.now());
-        this.#end(thread.id, "stopped");
+        this.#end(thread, "stopped");
       } else if (event.kind === "process" && event.state.state === "failed") {
-        this.#end(thread.id, "failed");
+        this.#end(thread, "failed");
       } else if (event.kind === "process" && event.state.state === "starting") {
         this.#interrupted.delete(thread.id);
       }
@@ -83,7 +83,7 @@ export class SettledTimes {
    * has nothing on its way.
    */
   inFlight(thread: ThreadRuntime): boolean {
-    if ((this.#prompts.get(thread.id)?.running.size ?? 0) > 0) return true;
+    if (thread.continues() || (this.#prompts.get(thread.id)?.running.size ?? 0) > 0) return true;
     const { updatedAt, createdAt } = thread.row;
     return updatedAt > createdAt && updatedAt > (this.#at.get(thread.id) ?? this.#start);
   }
@@ -100,12 +100,15 @@ export class SettledTimes {
     return prompts?.running.has(promptId) ? "running" : prompts?.ended.get(promptId);
   }
 
-  /** The thread's run ended: so did every prompt it accepted until now. */
-  #end(threadId: string, end: PromptEnd): void {
-    const prompts = this.#prompts.get(threadId);
+  /** A native worker reports all queued IDs before settling the previous turn. A lost host ends them all. */
+  #end(thread: ThreadRuntime, end: PromptEnd): void {
+    const prompts = this.#prompts.get(thread.id);
     if (prompts === undefined) return;
-    for (const promptId of prompts.running) prompts.ended.set(promptId, end);
-    prompts.running.clear();
+    for (const promptId of prompts.running) {
+      if (end === "done" && thread.continues(promptId)) continue;
+      prompts.ended.set(promptId, end);
+      prompts.running.delete(promptId);
+    }
     for (const oldest of prompts.ended.keys()) {
       if (prompts.ended.size <= ENDED_PROMPTS) break;
       prompts.ended.delete(oldest);

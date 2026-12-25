@@ -8,6 +8,7 @@ import { decode, type ThreadEvent, type ThreadState } from "@omfp/core";
 import type { AgentQueueMode, JobDefinition, ThreadSummary, WorkspaceBinding } from "@omfp/protocol";
 import type { ChildAgent } from "./agent/subagents.ts";
 import { request } from "./capability.ts";
+import { RpcFailure } from "./rpc.ts";
 import type { DeclaredSettings } from "./workspace/settings.ts";
 
 // ── Thread host: one pi session ──────────────────────────────────────────────────────────────────────────────────
@@ -109,9 +110,38 @@ export interface VoiceLogTurn {
 export const ThreadNotices = {
   /** `ThreadEvent`: one input of the thread reducer, in order. */
   event: "thread.event",
-  /** `null`: the host is taking another queued turn immediately after this one (DMN-1750). */
+  /** The prompt IDs that remain after this turn, including the next one (DMN-1750, DMN-1813). */
   continuing: "thread.continuing",
 } as const;
+
+export const MAX_WAITING = 64;
+
+/** Snapshot on a private worker port. Only this worker generation can supply a continuation (DMN-1813). */
+export class Continuation {
+  readonly #pending = new Set<string>();
+
+  constructor(raw: unknown) {
+    const invalid = (why: string) =>
+      new RpcFailure(
+        "internal",
+        `Invalid native continuation. ${why} The worker must stop because the remaining turns cannot be identified.`,
+      );
+    if (!Array.isArray(raw) || !raw.length || raw.length > MAX_WAITING)
+      throw invalid(
+        `Expected 1 to ${MAX_WAITING} pending prompts, received ${Array.isArray(raw) ? raw.length : "no list"}.`,
+      );
+    for (const id of raw as readonly unknown[]) {
+      if (typeof id !== "string" || !id.length || id.length > 128)
+        throw invalid("A pending prompt ID was missing or outside the 1 to 128 character limit.");
+      if (this.#pending.has(id)) throw invalid("Two pending prompts had the same ID.");
+      this.#pending.add(id);
+    }
+  }
+
+  has(promptId: string): boolean {
+    return this.#pending.has(promptId);
+  }
+}
 
 /** The payload of `thread.event`. */
 export type ThreadEventNotice = ThreadEvent;

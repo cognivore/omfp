@@ -36,7 +36,7 @@ import { complete, managed, offered } from "../agent/offer.ts";
 import { Operations } from "../agent/operations.ts";
 import type { Permit } from "../agent/tasks.ts";
 import { asking, readNotice } from "../capability.ts";
-import { ThreadNotices } from "../contracts.ts";
+import { Continuation, ThreadNotices } from "../contracts.ts";
 import { startFailure } from "../refusal.ts";
 import { RpcFailure } from "../rpc.ts";
 import { Host } from "../supervisor.ts";
@@ -125,7 +125,7 @@ export class ThreadRuntime {
   #calls = 0;
   #prompts = 0;
   #setup: PromptSetup | undefined;
-  #continuing = false;
+  #continuing: Continuation | undefined;
   readonly #onReply = new Set<() => void>();
   /** Resolved once {@link calls} is back to 0. */
   #callsDone: { promise: Promise<void>; resolve: () => void } | undefined;
@@ -201,7 +201,12 @@ export class ThreadRuntime {
    * need not emit any agent event, so wake interested schedulers on reply. */
   sending(onReply?: () => void): boolean {
     if (this.#prompts && onReply) this.#onReply.add(onReply);
-    return this.#prompts > 0 || this.#continuing;
+    return this.#prompts > 0 || this.#continuing !== undefined;
+  }
+
+  /** A settlement does not end prompts the native host will still run (DMN-1813). */
+  continues(promptId?: string): boolean {
+    return this.#continuing !== undefined && (promptId === undefined || this.#continuing.has(promptId));
   }
 
   /** Resolves once no call of the thread's host is in flight (a test moving a manual clock waits on it). */
@@ -340,7 +345,7 @@ export class ThreadRuntime {
 
   /** Applies one event to the thread's topic, its images by reference (DMN-1697); listeners get it as it came. */
   push(event: ThreadEvent): void {
-    if (event.kind === "process" || activity(event)?.type === "agent_start") this.#continuing = false;
+    if (event.kind === "process" || activity(event)?.type === "agent_start") this.#continuing = undefined;
     this.context.harness.tools?.observe?.(event);
     this.#log.push(this.#images.externalize(event));
     this.#images.retain(this.#log, event.kind);
@@ -581,7 +586,7 @@ export class ThreadRuntime {
         attach: (endpoint) => {
           endpoint.onNotice(ThreadNotices.event, (payload) => this.push(readNotice(payload)));
           endpoint.onNotice(ThreadNotices.continuing, (payload) => {
-            if (payload === null) this.#continuing = true;
+            this.#continuing = new Continuation(payload);
           });
           harness.tools?.attach(endpoint, this);
         },

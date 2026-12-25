@@ -33,6 +33,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | One job name has at most one running instance in a workspace. A stale service timer cannot start a replacement manual job. Interrupted runs stay visible. | DMN-324, DMN-326, DMN-330, DMN-1452. `features/jobs/declared.ts` apply, start and afterEnd, `features/jobs/store.ts` RunStore |
 | A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
 | A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1812, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
+| A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1813. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
 | A job that reuses a thread must leave a user's turn alone once the agent has begun preparing it. If the run is due, record a busy skip. If started by hand, return a conflict without recording a failed run. | DMN-324, DMN-992. `features/jobs/declared.ts` startPrompt, follow and isBusy, `kernel/threads.ts` callHost, `hosts/thread.ts` say and `pi/features/conventions.ts` before_agent_start |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
@@ -306,6 +307,46 @@ misses a service changed to manual and back. Omitting the reservation
 admits two starts. The last two checks establish that restored services
 and manual clients can still run. The model omits cron time, command
 lifetimes and backoff. It permits two updates before a microtask drains.
+
+## Which native reply ends a wait?
+
+[followups.qnt](followups.qnt) has a running turn and two queued
+messages. Promotion permits either order. The caller either has
+all three prompt IDs or issued both follow-ups without an ID.
+After each settlement there can be a gap before the provider accepts
+the next turn. The worker can stop during that gap.
+
+```text
+quint verify followups.qnt --backend tlc --step endAll --invariants safe # trace
+quint verify followups.qnt --backend tlc --step keepNext --invariants safe # trace
+quint verify followups.qnt --backend tlc --step ignoreGap --invariants safe # trace
+quint verify followups.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify followups.qnt --backend tlc --step guarded --invariants noPromotion # trace
+quint verify followups.qnt --backend tlc --step guarded --invariants noGapStop # trace
+quint verify followups.qnt --backend tlc --step guarded --invariants noLast # trace
+quint verify followups.qnt --backend tlc --step holdAll --temporal stranded # trace
+quint verify followups.qnt --backend tlc --step guarded --temporal progress # complete
+```
+
+TLC exhausted 30 states at depth 6. Ending all waits on the first
+settlement returns the wrong reply. Saving only the next ID loses
+the other queued turn. Ignoring the gap allows a thread with more work
+to look idle. Holding every wait open instead can strand callers.
+The covers require promotion, interruption and a final reply.
+The progress check assumes queued turns eventually start and settle
+or the worker stops. Removal, abort and a lost provider receipt are
+outside this model.
+
+The replay uses a real worker and a scripted Codex app-server on
+loopback. It promotes the second queued draft, holds the next receipt
+and checks waits with and without IDs. The worker sends at most 64
+pending IDs before settlement. They stay on the private port and
+disappear at the next start or process change. A kernel and its
+workers use the same build. No port survives a daemon restart.
+
+```text
+bun test --cwd ui packages/daemon/test/kernel/harnesses.test.ts -t 'native follow-up waits'
+```
 
 ## Who owns the thread until the first message arrives?
 

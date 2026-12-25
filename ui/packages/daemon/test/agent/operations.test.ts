@@ -2,7 +2,20 @@
 import { expect, test } from "bun:test";
 import { Operations, Sessions } from "../../src/agent/operations.ts";
 import { asking, type Capability, readNotice, serve } from "../../src/capability.ts";
+import { Continuation } from "../../src/contracts.ts";
 import { Endpoint } from "../../src/rpc.ts";
+
+// spec: DMN-1813, DMN-1724
+test("native continuations own a bounded set of unique pending IDs", () => {
+  const source = Array.from({ length: 64 }, (_, i) => `prompt-${i}`);
+  const pending = new Continuation(source);
+  source[0] = "changed";
+  expect(pending.has("prompt-0")).toBe(true);
+  expect(pending.has("changed")).toBe(false);
+  for (const invalid of [null, [], [""], [42], ["a", "a"], ["x".repeat(129)], [...source, "extra"]]) {
+    expect(() => new Continuation(invalid)).toThrow(/invalid.*continuation/i);
+  }
+});
 
 // spec: ARC-013
 test("only the supervisor can publish a process change, including when a worker sends plausible state", () => {

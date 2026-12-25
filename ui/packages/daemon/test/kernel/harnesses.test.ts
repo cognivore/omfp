@@ -4,8 +4,10 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { INDEX_TOPIC, threadTopic } from "@omfp/protocol";
+import { SettledTimes, threadWait, WaitCancels } from "../../src/features/agents/wait.ts";
+import type { KernelContext } from "../../src/kernel/context.ts";
 import { configured } from "./profiles.ts";
-import { client, RawSocket, removeDir, until } from "./support.ts";
+import { client, RawSocket, removeDir, until, within } from "./support.ts";
 
 // spec: DMN-1783, PRT-652
 test("only the chosen workspace suggests unattended swarms and the suggestion changes no grants", async () => {
@@ -158,6 +160,90 @@ test.each([
     }
   },
   20000,
+);
+
+// spec: AGT-345, DMN-1750, DMN-1813
+test.each(["ids", "anonymous", "stop", "stop anonymous"] as const)(
+  "native follow-up waits end on their own turns even after a promotion (%s)",
+  async (mode) => {
+    const f = configured();
+    const finish = Promise.withResolvers<void>();
+    const asked = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const gate = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(request) {
+        if (new URL(request.url).pathname === "/end") await finish.promise;
+        else {
+          asked.resolve();
+          await release.promise;
+        }
+        return new Response(null);
+      },
+    });
+    f.write([{ ...f.codex, command: [...f.codex.command, `gate-${gate.port}`] }]);
+    const installed = Promise.withResolvers<KernelContext>();
+    const t = await f.launch(false, { features: [{ install: (k) => installed.resolve(k) }] });
+    const k = await installed.promise;
+    const times = new SettledTimes(k);
+    const c = client(t.daemon);
+    try {
+      const workspaceId = (await c.call("workspaces.list", {})).workspaces[0]?.id;
+      if (!workspaceId) throw new Error("The queued turns need a workspace.");
+      const { profiles } = await c.call("harnesses.list", { workspaceId });
+      const offer = profiles[0]?.offer;
+      if (!offer) throw new Error("The queued turns need the scripted account.");
+      const { id: threadId } = await c.call("harnesses.create", { workspaceId, offer, access: "full" });
+      const thread = k.threads.require(threadId);
+      const first = await c.call("thread.prompt", { threadId, text: "before follow-up" });
+      const anonymous = mode === "anonymous" || mode === "stop anonymous";
+      const stopping = mode === "stop" || mode === "stop anonymous";
+      const queue = async (text: string) => {
+        if (anonymous) {
+          await c.call("thread.follow_up", { threadId, text });
+          return undefined;
+        }
+        return (await c.call("thread.prompt", { threadId, text, behavior: "followUp" })).promptId;
+      };
+      const last = await queue("last");
+      const next = await queue("await receipt");
+      await c.call("thread.queue.promote", { threadId, message: "await receipt" });
+      const cancels = new WaitCancels();
+      const wait = (promptId?: string) =>
+        threadWait(k, times, cancels, "observer", { threadId, promptId, timeoutSeconds: 5 });
+      const all = wait();
+      const second = wait(next);
+      const third = wait(last);
+      finish.resolve();
+      await within("the promoted turn to ask for its receipt", asked.promise);
+      const atGap = [first.promptId, next, last].flatMap((id) => (id ? [times.prompt(thread, id)] : []));
+      const busy = times.inFlight(thread);
+      if (stopping) await c.call("thread.stop", { threadId });
+      release.resolve();
+      const replies = await Promise.all([second, third, all]);
+      expect(atGap).toEqual(anonymous ? ["done"] : ["done", "running", "running"]);
+      expect(busy).toBe(true);
+      if (stopping) {
+        expect(replies.map((reply) => reply.status)).toEqual(["stopped", "stopped", "stopped"]);
+      } else {
+        expect(replies.map((reply) => [reply.status, reply.lastAssistantText])).toEqual([
+          ["done", anonymous ? "reply last" : "reply await receipt"],
+          ["done", "reply last"],
+          ["done", "reply last"],
+        ]);
+      }
+      expect(times.inFlight(thread)).toBe(false);
+    } finally {
+      finish.resolve();
+      release.resolve();
+      c.close();
+      await t.stop();
+      await gate.stop(true);
+      removeDir(t);
+    }
+  },
+  20_000,
 );
 
 // spec: DMN-1068, DMN-1251, DMN-1772, PRT-649

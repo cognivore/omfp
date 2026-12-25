@@ -1,16 +1,19 @@
 /**
  * One native conversation per supervised worker (DMN-1723, DMN-1729). Only the harness knows its receipt
- * and terminal condition. No waiting draft is replayed after an uncertain dispatch.
+ * and terminal condition. No waiting draft is replayed after an uncertain dispatch. Pending IDs follow the
+ * drafts through queue edits and stay on the private port (DMN-1813).
  */
 import { type AgentEvent, type ThreadEvent, wireEvent } from "@omfp/core";
 import { EFFECT_UNKNOWN } from "@omfp/protocol";
 import type { Conversation, InteractionAnswer, Said, Taken, Withdrawn } from "../agent/conversation.ts";
 import type { Queue, QueueEdit } from "../agent/operations.ts";
 import type { Does } from "../capability.ts";
+import { MAX_WAITING } from "../contracts.ts";
 import { refusedBeforeSend } from "../refusal.ts";
 import { RpcFailure } from "../rpc.ts";
 
 type Waiting = Withdrawn["soon"][number];
+type Queued = { readonly message: Waiting; readonly promptId: string };
 type Output = Exclude<AgentEvent, { type: "agent_start" | "agent_settled" | "queue_update" }>;
 export interface Turn {
   readonly signal: AbortSignal;
@@ -25,7 +28,6 @@ export interface Session {
   answer?(answer: InteractionAnswer): Promise<void>;
 }
 
-const MAX_WAITING = 64;
 function draft(input: Said): Waiting {
   const images = input.images?.map((image) => Object.freeze({ ...image }));
   if (images) Object.freeze(images);
@@ -42,7 +44,7 @@ function user(input: Waiting, steering = false): Output {
     },
   };
 }
-const empty = (): Withdrawn => ({ soon: [], after: [] });
+const empty = <T = Waiting>(): { soon: T[]; after: T[] } => ({ soon: [], after: [] });
 function failed(errorMessage: string): Output {
   return {
     type: "message_end",
@@ -61,7 +63,7 @@ type Flight = {
 
 export class NativeConversation implements Does<typeof Conversation> {
   #active: Flight | undefined;
-  #waiting = empty();
+  #waiting = empty<Queued>();
   #stopping: Promise<Withdrawn> | undefined;
   #lost: RpcFailure | undefined;
 
@@ -69,7 +71,7 @@ export class NativeConversation implements Does<typeof Conversation> {
     private readonly session: Session,
     private readonly publish: (event: ThreadEvent) => void,
     private readonly during: DuringTurn = (_, send) => send(),
-    private readonly continuing?: () => void,
+    private readonly continuing?: (pending: readonly string[]) => void,
   ) {}
 
   readonly say = async (input: Said): Promise<Taken> => {
@@ -100,7 +102,7 @@ export class NativeConversation implements Does<typeof Conversation> {
           "limit_reached",
           "This thread has 64 waiting messages. Keep the draft and try again after a turn finishes.",
         );
-      this.#waiting[input.when].push(message);
+      this.#waiting[input.when].push({ message, promptId: taken.promptId });
       this.#queue();
     } else {
       const receipt = Promise.withResolvers<void>();
@@ -129,7 +131,7 @@ export class NativeConversation implements Does<typeof Conversation> {
     if (this.#stopping)
       throw new RpcFailure("conflict", "The turn is stopping. The queue stays with the drafts returned by Stop.");
     const group = queue === "steering" ? this.#waiting.soon : this.#waiting.after;
-    const at = group.findIndex((item) => item.text === message);
+    const at = group.findIndex((item) => item.message.text === message);
     const draft = group[at];
     if (!draft)
       throw new RpcFailure("not_found", "That message is not queued. The queue is unchanged. Check the latest drafts.");
@@ -171,16 +173,16 @@ export class NativeConversation implements Does<typeof Conversation> {
     await active.done.promise;
     if (this.#lost) throw this.#lost;
     const waiting = this.#waiting;
-    this.#waiting = empty();
+    this.#waiting = empty<Queued>();
     if (waiting.soon.length || waiting.after.length) this.#queue();
-    return waiting;
+    return { soon: waiting.soon.map((q) => q.message), after: waiting.after.map((q) => q.message) };
   }
 
   #count() {
     return this.#waiting.soon.length + this.#waiting.after.length;
   }
   #queue() {
-    const texts = (list: Waiting[]) => list.map((x) => x.text);
+    const texts = (list: readonly Queued[]) => list.map((q) => q.message.text);
     this.publish(
       wireEvent({ type: "queue_update", steering: texts(this.#waiting.soon), followUp: texts(this.#waiting.after) }),
     );
@@ -234,12 +236,15 @@ export class NativeConversation implements Does<typeof Conversation> {
       // next turn has no pending client call while it waits for acceptance.
       const next =
         !turn.signal.aborted && !this.#lost ? (this.#waiting.soon.shift() ?? this.#waiting.after.shift()) : undefined;
-      if (next) this.continuing?.();
+      if (next) {
+        const remaining = [next, ...this.#waiting.soon, ...this.#waiting.after];
+        this.continuing?.(Object.freeze(remaining.map((q) => q.promptId)));
+      }
       if (flight.accepted) this.publish(wireEvent({ type: "agent_settled", aborted: turn.signal.aborted }));
       flight.done.resolve();
       if (next) {
         this.#queue();
-        this.#start(next);
+        this.#start(next.message);
       }
     }
   }

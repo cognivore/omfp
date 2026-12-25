@@ -85,7 +85,7 @@ serveHost<NativeInit>(async (endpoint, init) => {
             leave?.();
           }
         }),
-      () => endpoint.notify(ThreadNotices.continuing, null),
+      (pending) => endpoint.notify(ThreadNotices.continuing, pending),
     );
     resources.defer("turn", () => conversation.stop(null));
     serve(endpoint, Conversation, conversation);
