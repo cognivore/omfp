@@ -6,6 +6,7 @@
  *
  * - `crash`: the host throws at its top level right after accepting, as a crashing worker does;
  * - `refuse`: the host refuses the prompt with `omp_error`;
+ * - `/handled`: a local command answers without an agent turn (DMN-1812);
  * - `hang`: the run starts (`agent_start`, the user message) and never settles, as a turn under way: until a `stop`,
  *   what is said `alone` is refused and what is said for the turn waits, as the conversation's rules have it;
  * - `fail silently`: the reply is an empty assistant message that failed (`stopReason: "error"`), as a provider error
@@ -23,7 +24,7 @@
  */
 
 import type { PiEvent, ThreadEvent } from "@omfp/core";
-import { Conversation, type Said } from "../../src/agent/conversation.ts";
+import { Conversation, type Said, type Taken } from "../../src/agent/conversation.ts";
 import { readyWithOperations } from "../../src/agent/offer.ts";
 import { Jobs, Sessions, Voice } from "../../src/agent/operations.ts";
 import { serve } from "../../src/capability.ts";
@@ -171,12 +172,13 @@ let running = false;
 const waiting: Record<"soon" | "after", { text: string }[]> = { soon: [], after: [] };
 
 /** The fake agent's turn of the conversation: what it says to `text`, or the failure `text` asks for. */
-async function say({ text, when }: Said) {
+async function say({ text, when }: Said): Promise<Taken> {
   if (when === "into-turn" && !running) throw new RpcFailure("conflict", "thread is not running");
   if (running && when === "alone") throw new RpcFailure("omp_error", "the fake is in a turn");
   prompts++;
   const promptId = `prompt-${prompts}`;
   if (!running && text === "refuse") throw new RpcFailure("omp_error", "the fake refuses this prompt");
+  if (!running && text === "/handled") return { promptId, handled: true };
   endpoint.notify(ThreadNotices.taken, promptId);
   if (running) {
     waiting[when === "after" ? "after" : "soon"].push({ text });

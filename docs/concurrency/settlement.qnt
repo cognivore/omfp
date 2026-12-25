@@ -1,7 +1,7 @@
 // DMN-992, DMN-1723, DMN-1812. The prompt receipt and turn settlement
 // are separate observations. A handled command produces only a receipt.
 module settlement {
-  type Rule = AlwaysWait | ListenLate | AssumeSuccess | Guarded
+  type Rule = AlwaysWait | ListenLate | AssumeSuccess | PreferStop | Guarded
   type Work = Command | GoodTurn | BadTurn
   type Result = Pending | Succeeded | Failed
   type State = { work: Work, received: bool, settled: bool, early: bool,
@@ -22,21 +22,27 @@ module settlement {
         result: if (s.received and s.result == Pending) outcome else s.result } },
     all { not(s.received),
       val handled = s.work == Command and rule != AlwaysWait
+        and (rule != PreferStop or not(s.stopped))
       s' = { ...s, received: true,
         result: if (handled or rule == AssumeSuccess) Succeeded else s.saved } },
-    // A later stop is unrelated to completed work. A listener still
-    // waiting for an event would instead record it as a failure.
-    all { s.willStop, not(s.stopped), s.received, s.work == Command or s.settled,
-      s' = { ...s, stopped: true, result: if (s.result == Pending) Failed else s.result } },
+    // Stop can overtake a command receipt. Until that receipt says
+    // no turn started, the listener has saved a possible failure.
+    all { s.willStop, not(s.stopped), s.work == Command or s.settled,
+      val before = s.work == Command and not(s.received)
+      s' = { ...s, stopped: true, early: s.early or before,
+        saved: if (before) Failed else s.saved,
+        result: if (s.received and s.result == Pending) Failed else s.result } },
     s' = s,
   }
   action alwaysWait = runWith(AlwaysWait)
   action listenLate = runWith(ListenLate)
   action assumeSuccess = runWith(AssumeSuccess)
+  action preferStop = runWith(PreferStop)
   action guarded = runWith(Guarded)
   val safe = s.result != Pending implies
     (s.received and (s.work == Command or s.settled) and s.result == outcome)
-  val noCommand = not(s.stopped and s.work == Command and s.result == Succeeded)
+  val noCommand = not(s.stopped and not(s.early) and s.work == Command and s.result == Succeeded)
+  val noEarlyStop = not(s.stopped and s.early and s.work == Command and s.result == Succeeded)
   val noEarly = not(s.early and s.result == Failed)
   val noWait = not(s.received and not(s.settled) and s.work == GoodTurn and s.result == Pending)
   // The host replies and a turn, if started, eventually settles.

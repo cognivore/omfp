@@ -452,13 +452,16 @@ bun test --cwd ui packages/daemon/test/threads/manage.test.ts packages/daemon/te
 and an optional later stop. An ordinary turn succeeds or fails. Its
 settlement may reach the listener before or after the job registers
 the receipt. A handled command has no turn and no settlement event.
+Its receipt may reach the kernel after the worker stops.
 
 ```text
 quint verify settlement.qnt --backend tlc --step alwaysWait --invariants safe # trace
 quint verify settlement.qnt --backend tlc --step listenLate --invariants safe # trace
 quint verify settlement.qnt --backend tlc --step assumeSuccess --invariants safe # trace
+quint verify settlement.qnt --backend tlc --step preferStop --invariants safe # trace
 quint verify settlement.qnt --backend tlc --step guarded --invariants safe # complete
 quint verify settlement.qnt --backend tlc --step guarded --invariants noCommand # trace
+quint verify settlement.qnt --backend tlc --step guarded --invariants noEarlyStop # trace
 quint verify settlement.qnt --backend tlc --step guarded --invariants noEarly # trace
 quint verify settlement.qnt --backend tlc --step guarded --invariants noWait # trace
 quint verify settlement.qnt --backend tlc --step alwaysWait --temporal missingTurn # trace
@@ -466,20 +469,24 @@ quint verify settlement.qnt --backend tlc --step listenLate --temporal missedEve
 quint verify settlement.qnt --backend tlc --step guarded --temporal progress # complete
 ```
 
-TLC exhausted 29 states at depth 4. Waiting for every command to
+TLC exhausted 33 states at depth 4. Waiting for every command to
 settle or listening only after admission can leave a job waiting
 forever. A later stop can then turn successful work into a failure.
 Treating every admission as success loses the result of a failed
-turn. The covers reach a command followed by a stop, a turn that
-fails early and a turn still running after admission.
+turn. Taking the first stop as final loses the result of a command
+whose receipt is still on its way. The covers reach both orders of
+stop and receipt, an early failure and a turn still running after
+admission.
 
 The progress check assumes weak fairness, a host that answers, and
 settlement of every ordinary turn. A command needs no later events.
 These assumptions exclude an indefinitely stalled provider.
 
-The replays run `/mcp` through Pi 1.11.0 and hold a scripted worker's
-receipt until the failure event reaches the kernel. Pi describes the
-handled input path in `docs/extensions.md` under `input`.
+One replay runs `/mcp` through Pi 1.11.0. The others hold a scripted
+worker's receipt through a provider failure, abort or host stop.
+Stopping an active turn and stopping after a command give different
+results even though the kernel sees the stop before either receipt.
+Pi describes the handled input path in `docs/extensions.md` under `input`.
 
 ```text
 bun test --cwd ui packages/daemon/test/jobs/declared.test.ts packages/daemon/test/jobs/protocol.test.ts -t 'before registration|handled by Pi without'

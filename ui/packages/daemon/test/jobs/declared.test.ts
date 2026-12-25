@@ -194,37 +194,60 @@ test("a prompt job makes a thread per run, or reuses its own thread", async () =
 });
 
 // spec: DMN-992, DMN-1812
-test("a prompt job keeps a failed turn that settles before registration", async () => {
-  const s = await setup();
-  const apply = (text: string) =>
-    s.declared.apply(s.workspaceId, registry({ daily: job({ prompt: { text, thread: "reuse" } }) }));
-  const run = () => s.declared.run(s.workspaceId, "daily", { kind: "user" });
-  apply("first");
-  const first = await run();
-  await untilLog(s.log, "the first run", (state) => view(state, "daily").lastRun?.id === first.id);
-  const thread = s.k.threads.require(first.threadId ?? "");
-  const host = await thread.start();
-  apply("fail silently");
-  const settled = Promise.withResolvers<void>();
-  const unsubscribe = s.k.threads.onThreadEvent(thread.id, (event) => {
-    if (event.kind === "pi" && event.event.type === "agent_settled") settled.resolve();
-  });
-  const send = host.call.bind(host);
-  host.call = async (method, params, deadline) => {
-    const reply = await send(method, params, deadline);
-    if (method === "thread.prompt") await within("the early turn result", settled.promise);
-    return reply;
-  };
-  try {
-    const second = await run();
-    expect(second.threadId).toBe(first.threadId);
-    await untilLog(s.log, "the failed run", (state) => view(state, "daily").lastRun?.id === second.id);
-    expect(view(s.log.state, "daily").lastRun).toMatchObject({ status: "failed", reason: "provider exploded" });
-  } finally {
-    unsubscribe();
-    host.call = send;
-  }
-});
+test.each(["failure", "abort", "worker stop", "command then stop"] as const)(
+  "a prompt job keeps its result before registration (%s)",
+  async (ending) => {
+    const s = await setup();
+    const apply = (text: string) =>
+      s.declared.apply(s.workspaceId, registry({ daily: job({ prompt: { text, thread: "reuse" } }) }));
+    const run = () => s.declared.run(s.workspaceId, "daily", { kind: "user" });
+    apply("first");
+    const first = await run();
+    await untilLog(s.log, "the first run", (state) => view(state, "daily").lastRun?.id === first.id);
+    const thread = s.k.threads.require(first.threadId ?? "");
+    const host = await thread.start();
+    const cases = {
+      failure: { text: "fail silently", reason: "provider exploded" },
+      abort: { text: "hang", reason: "aborted" },
+      "worker stop": { text: "hang", reason: "the thread's agent stopped before the prompt ended" },
+      "command then stop": { text: "/handled", reason: null },
+    };
+    const { text, reason } = cases[ending];
+    apply(text);
+    const started = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const unsubscribe = s.k.threads.onThreadEvent(thread.id, (event) => {
+      if (event.kind !== "pi") return;
+      if (event.event.type === "agent_start") started.resolve();
+      if (event.event.type === "agent_settled") settled.resolve();
+    });
+    const send = host.call.bind(host);
+    host.call = async (method, params, deadline) => {
+      const reply = await send(method, params, deadline);
+      if (method === "thread.prompt") {
+        if (ending === "abort" || ending === "worker stop") await within("the new turn to start", started.promise);
+        if (ending === "worker stop" || ending === "command then stop") await thread.stop();
+        else {
+          if (ending === "abort") await thread.conversation.stop(null);
+          await within("the early turn result", settled.promise);
+        }
+      }
+      return reply;
+    };
+    try {
+      const second = await run();
+      expect(second.threadId).toBe(first.threadId);
+      await untilLog(s.log, "the second result", (state) => view(state, "daily").lastRun?.id === second.id);
+      expect(view(s.log.state, "daily").lastRun).toMatchObject({
+        status: reason === null ? "succeeded" : "failed",
+        reason,
+      });
+    } finally {
+      unsubscribe();
+      host.call = send;
+    }
+  },
+);
 
 // spec: DMN-992, DMN-1811
 test("a stopped job does not restart its worker to deliver a stale first prompt", async () => {
