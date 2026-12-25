@@ -1,9 +1,22 @@
 // The operations beside the conversation (DMN-1725). Ask through the actual boundary, including a lying host.
 import { expect, test } from "bun:test";
+import { Conversation } from "../../src/agent/conversation.ts";
 import { Operations, Sessions } from "../../src/agent/operations.ts";
-import { asking, type Capability, readNotice, serve } from "../../src/capability.ts";
-import { Continuation } from "../../src/contracts.ts";
+import { asking, type Capability, readNotice, readReply, serve } from "../../src/capability.ts";
+import { Continuation, readPromptId } from "../../src/contracts.ts";
 import { Endpoint } from "../../src/rpc.ts";
+
+// spec: DMN-1814, DMN-1724
+test("the private acceptance notice and reply must identify a prompt within the same bound", () => {
+  const promptId = "x".repeat(128);
+  expect(readReply(Conversation.say, { promptId })).toEqual({ promptId });
+  expect(readPromptId(promptId)).toBe(promptId);
+  for (const invalid of [null, 3, "", " ", " padded ", "x".repeat(129), { promptId }]) {
+    expect(() => readReply(Conversation.say, { promptId: invalid })).toThrow(/invalid reply/i);
+    expect(() => readPromptId(invalid)).toThrow(/invalid.*prompt.*worker must stop/i);
+    expect(() => new Continuation([invalid])).toThrow(/invalid.*continuation/i);
+  }
+});
 
 // spec: DMN-1813, DMN-1724
 test("native continuations own a bounded set of unique pending IDs", () => {

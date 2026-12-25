@@ -6,6 +6,7 @@
 
 import { decode, type ThreadEvent, type ThreadState } from "@omfp/core";
 import type { AgentQueueMode, JobDefinition, ThreadSummary, WorkspaceBinding } from "@omfp/protocol";
+import { isPromptId } from "./agent/conversation.ts";
 import type { ChildAgent } from "./agent/subagents.ts";
 import { request } from "./capability.ts";
 import { RpcFailure } from "./rpc.ts";
@@ -110,11 +111,22 @@ export interface VoiceLogTurn {
 export const ThreadNotices = {
   /** `ThreadEvent`: one input of the thread reducer, in order. */
   event: "thread.event",
+  /** One prompt ID accepted for a turn, before its settlement (DMN-1814). */
+  taken: "thread.taken",
   /** The prompt IDs that remain after this turn, including the next one (DMN-1750, DMN-1813). */
   continuing: "thread.continuing",
 } as const;
 
 export const MAX_WAITING = 64;
+
+/** Only IDs from this worker's ordered port may start a wait (DMN-1814). */
+export function readPromptId(raw: unknown): string {
+  if (isPromptId(raw)) return raw;
+  throw new RpcFailure(
+    "internal",
+    "Invalid prompt ID. Expected 1 to 128 characters without surrounding whitespace. The worker must stop because the prompt cannot be tracked.",
+  );
+}
 
 /** Snapshot on a private worker port. Only this worker generation can supply a continuation (DMN-1813). */
 export class Continuation {
@@ -131,8 +143,8 @@ export class Continuation {
         `Expected 1 to ${MAX_WAITING} pending prompts, received ${Array.isArray(raw) ? raw.length : "no list"}.`,
       );
     for (const id of raw as readonly unknown[]) {
-      if (typeof id !== "string" || !id.length || id.length > 128)
-        throw invalid("A pending prompt ID was missing or outside the 1 to 128 character limit.");
+      if (!isPromptId(id))
+        throw invalid("Expected a pending prompt ID of 1 to 128 characters without surrounding whitespace.");
       if (this.#pending.has(id)) throw invalid("Two pending prompts had the same ID.");
       this.#pending.add(id);
     }

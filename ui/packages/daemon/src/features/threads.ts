@@ -447,7 +447,9 @@ async function prompt(k: KernelContext, raw: unknown, call: CallContext): Promis
     // It answers once the command ended, however long it runs.
     await thread.agent.bash({ command, excludeFromContext: bash[1] === "!!" });
     recordPrompt(k, call, thread, text);
-    return { agentInvoked: false, promptId: crypto.randomUUID() };
+    const promptId = crypto.randomUUID();
+    promptAccepted(k, thread, { promptId, handled: true });
+    return { agentInvoked: false, promptId };
   }
   const sent: Said = {
     text,

@@ -36,7 +36,7 @@ import { complete, managed, offered } from "../agent/offer.ts";
 import { Operations } from "../agent/operations.ts";
 import type { Permit } from "../agent/tasks.ts";
 import { asking, readNotice } from "../capability.ts";
-import { Continuation, ThreadNotices } from "../contracts.ts";
+import { Continuation, readPromptId, ThreadNotices } from "../contracts.ts";
 import { startFailure } from "../refusal.ts";
 import { RpcFailure } from "../rpc.ts";
 import { Host } from "../supervisor.ts";
@@ -89,6 +89,8 @@ export interface ThreadContext {
   changed(thread: ThreadRuntime): void;
   /** An event was pushed to the thread's topic. */
   event(thread: ThreadRuntime, event: ThreadEvent): void;
+  /** The current worker accepted a prompt for a turn (DMN-1814). */
+  taken(thread: ThreadRuntime, promptId: string): void;
   log(line: string): void;
   /** The kernel's telemetry, handed to the thread's host. */
   telemetry: TelemetryHub;
@@ -585,6 +587,7 @@ export class ThreadRuntime {
       {
         attach: (endpoint) => {
           endpoint.onNotice(ThreadNotices.event, (payload) => this.push(readNotice(payload)));
+          endpoint.onNotice(ThreadNotices.taken, (payload) => this.context.taken(this, readPromptId(payload)));
           endpoint.onNotice(ThreadNotices.continuing, (payload) => {
             this.#continuing = new Continuation(payload);
           });

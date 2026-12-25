@@ -11,6 +11,8 @@ function open() {
   const turns = new Signals<{ text: string; turn: Turn; end: () => void }>();
   const events: ThreadEvent[] = [];
   const settled = new Signals<boolean>();
+  const taken: string[] = [];
+  const continued: (readonly string[])[] = [];
   const agent = new NativeConversation(
     {
       run: async ({ text }, turn) => {
@@ -26,8 +28,10 @@ function open() {
       const step = activity(e);
       if (step?.type === "agent_settled") settled.push(step.aborted);
     },
+    undefined,
+    { taken: (id) => taken.push(id), continuing: (ids) => continued.push(ids) },
   );
-  return { agent, events, settled, turns };
+  return { agent, events, settled, turns, taken, continued };
 }
 
 // spec: DMN-1729, DMN-1772
@@ -92,15 +96,16 @@ test("two windows cannot both take a draft in any order of edits, completion and
   expect(seed).toBe(120);
 });
 
-// spec: DMN-1729
+// spec: DMN-1729, DMN-1813, DMN-1814
 test("failed admission is invisible, queued work is ordered and late output never reaches the next turn", async () => {
-  const { agent, events, turns, settled } = open();
+  const { agent, events, turns, settled, taken, continued } = open();
   await expect(agent.say({ text: "refused", when: "alone" })).rejects.toMatchObject({ code: "omp_error" });
   expect(events).toHaveLength(0);
-  await agent.say({ text: "open", when: "alone" });
+  expect(taken).toEqual([]);
+  const opening = await agent.say({ text: "open", when: "alone" });
   const first = await turns.next();
-  await agent.say({ text: "last", when: "after" });
-  await agent.say({ text: "next", when: "soon" });
+  const later = await agent.say({ text: "last", when: "after" });
+  const sooner = await agent.say({ text: "next", when: "soon" });
   await expect(agent.say({ text: "now", when: "into-turn" })).rejects.toMatchObject({ code: "unsupported" });
   first.end();
   const next = await turns.next();
@@ -115,6 +120,8 @@ test("failed admission is invisible, queued work is ordered and late output neve
   expect(await settled.next()).toBe(false);
   expect(await settled.next()).toBe(false);
   expect(settled.pending).toBe(0);
+  expect(taken).toEqual([opening.promptId, later.promptId, sooner.promptId]);
+  expect(continued).toEqual([[sooner.promptId, later.promptId], [later.promptId]]);
 });
 
 // spec: DMN-1729

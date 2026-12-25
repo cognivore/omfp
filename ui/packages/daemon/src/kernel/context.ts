@@ -264,6 +264,8 @@ export interface ThreadRegistry {
    * that watch every thread; a follower of one thread uses `onThreadEvent`, which costs nothing for the others.
    */
   onEvent(listener: (thread: ThreadRuntime, event: ThreadEvent) => void): () => void;
+  /** A worker accepted a prompt for a turn. Ordered with its events, even before the call returns (DMN-1814). */
+  onTaken(listener: (thread: ThreadRuntime, promptId: string) => void): () => void;
   /** Calls `listener` with every event pushed to thread `threadId`'s topic only; returns the function that stops it. */
   onThreadEvent(threadId: string, listener: (event: ThreadEvent, thread: ThreadRuntime) => void): () => void;
 }

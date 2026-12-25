@@ -35,6 +35,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 | A creator or job owns the first send through setup. A competing message cannot disappear in rollback or decide a reused job's result. | DMN-211, DMN-992, DMN-993, DMN-1069, DMN-1811. `kernel/threads.ts` reservePrompt, `features/jobs/declared.ts` startPrompt and follow, `features/threads.ts` firstPrompt and checkSender |
 | A job that runs a local command finishes even without a model turn. A turn's own result survives an early settlement. | DMN-992, DMN-1723, DMN-1812, AGT-345. `features/jobs/declared.ts` startPrompt, follow and promptEnded, `hosts/thread.ts` say |
 | A wait for a queued native prompt cannot finish on the previous turn's reply. A wait for the whole thread stays open through the gap between turns. | AGT-345, DMN-1750, DMN-1813. `native/conversation.ts` run, `kernel/threads.ts` continues, `features/agents/wait.ts` end and inFlight |
+| A turn can finish, fail or stop before the caller gets its prompt ID. Waiting on that ID must still give the original result, even if another turn has started. | AGT-345, DMN-1814. `hosts/thread.ts` say, `native/conversation.ts` say and start, `features/agents/wait.ts` SettledTimes |
 | A job that reuses a thread must leave a user's turn alone once the agent has begun preparing it. If the run is due, record a busy skip. If started by hand, return a conflict without recording a failed run. | DMN-324, DMN-992. `features/jobs/declared.ts` startPrompt, follow and isBusy, `kernel/threads.ts` callHost, `hosts/thread.ts` say and `pi/features/conventions.ts` before_agent_start |
 | A native turn with an unknown outcome cannot be sent again automatically. Concurrent queue edits and stops cannot take one draft twice. The idle reaper must leave active calls alone. | DMN-1729, DMN-1734, DMN-1772, DMN-034. `native/journal.ts` run and resume, `native/conversation.ts` say and stop, `features/lifecycle.ts` reap |
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
@@ -365,6 +366,42 @@ workers use the same build. No port survives a daemon restart.
 ```text
 bun test --cwd ui packages/daemon/test/kernel/harnesses.test.ts -t 'native follow-up waits'
 ```
+
+## What if a turn ends before its receipt arrives?
+
+[receipts.qnt](receipts.qnt) puts one prompt between two unrelated
+turns. The worker accepts a turn or handles a local command. A turn
+can finish, stop or lose its worker on either side of the RPC reply.
+The worker announces which ID it took on the same ordered port as its
+turn events. A command has no turn and ends on the receipt itself.
+
+```text
+quint verify receipts.qnt --backend tlc --step registerLate --invariants safe # trace
+quint verify receipts.qnt --backend tlc --step guessEarly --invariants safe # trace
+quint verify receipts.qnt --backend tlc --step forgetCommand --invariants safe # trace
+quint verify receipts.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify receipts.qnt --backend tlc --step guarded --invariants noEarlyStop # trace
+quint verify receipts.qnt --backend tlc --step guarded --invariants noEarlyFailure # trace
+quint verify receipts.qnt --backend tlc --step guarded --invariants noEarlyDone # trace
+quint verify receipts.qnt --backend tlc --step guarded --invariants noLive # trace
+quint verify receipts.qnt --backend tlc --step guarded --invariants noCommand # trace
+quint verify receipts.qnt --backend tlc --step registerLate --temporal missed # trace
+quint verify receipts.qnt --backend tlc --step guarded --temporal progress # complete
+```
+
+TLC exhausted 28 states at depth 6. Waiting for the receipt can
+lose an early end. Guessing at dispatch can claim the previous
+turn instead. Forgetting a command's ID ties
+its wait to a later turn. The progress check assumes weak fairness,
+delivery of the receipt and an eventual end of the accepted turn.
+The model covers a retained ID and excludes daemon restart.
+
+`test/threads/receipt.ts` holds the host reply while the real worker
+delivers events. `test/threads/host.test.ts` exercises Pi settlement,
+Stop, failure, a previous turn closing during dispatch, a shell
+command followed by a busy turn and the
+256-entry history limit. `test/kernel/harnesses.test.ts` repeats
+the early settlement with a scripted native provider.
 
 ## Who owns the thread until the first message arrives?
 

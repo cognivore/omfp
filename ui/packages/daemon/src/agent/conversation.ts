@@ -59,9 +59,14 @@ export function response(raw: unknown): InteractionResponse {
 const InteractionAnswer = struct({ interactionId: str, response, resolution });
 export type InteractionAnswer = decode.Of<typeof InteractionAnswer>;
 
+/** Worker-generated IDs also identify pending prompts on the ordered notice stream (DMN-1813, DMN-1814). */
+export function isPromptId(id: unknown): id is string {
+  return typeof id === "string" && id.length > 0 && id.length <= 128 && id.trim() === id;
+}
+
 /** That the agent took what was said. */
 export const Taken = struct({
-  promptId: str,
+  promptId: (raw) => (isPromptId(raw) ? raw : decode.fail()),
   /** The agent answered it without a turn, as a command of its own. */
   handled: optional<true>((value) => (value === true ? true : decode.fail())),
 });

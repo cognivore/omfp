@@ -127,6 +127,7 @@ export class Kernel implements KernelContext {
   /** Every thread of a known workspace, oldest first. */
   readonly #threads = new Map<string, ThreadRuntime>();
   readonly #threadListeners = new Set<(thread: ThreadRuntime, event: ThreadEvent) => void>();
+  readonly #takenListeners = new Set<(thread: ThreadRuntime, promptId: string) => void>();
   /** Listeners of one thread's events, by thread id: an event reaches only its own thread's. */
   readonly #threadEventListeners = new Map<string, Set<(event: ThreadEvent, thread: ThreadRuntime) => void>>();
   readonly #stoppedListeners = new Set<(thread: ThreadRuntime, how: ThreadStop) => void>();
@@ -367,6 +368,9 @@ export class Kernel implements KernelContext {
       changed: (thread) => {
         if (this.#threads.get(thread.id) === thread) this.index.upsertThread(thread.summary());
       },
+      taken: (thread, promptId) => {
+        for (const listener of this.#takenListeners) listener(thread, promptId);
+      },
       event: (thread, event) => {
         // A listener may stop itself while it runs: a `Set` iteration skips the deleted entry.
         for (const listener of this.#threadListeners) listener(thread, event);
@@ -536,6 +540,7 @@ export class Kernel implements KernelContext {
         return thread;
       },
       onEvent: (listener) => listening(this.#threadListeners, listener),
+      onTaken: (listener) => listening(this.#takenListeners, listener),
       onThreadEvent: (threadId, listener) => {
         let listeners = this.#threadEventListeners.get(threadId);
         if (listeners === undefined) {

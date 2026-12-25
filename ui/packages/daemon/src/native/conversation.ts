@@ -1,7 +1,7 @@
 /**
  * One native conversation per supervised worker (DMN-1723, DMN-1729). Only the harness knows its receipt
  * and terminal condition. No waiting draft is replayed after an uncertain dispatch. Pending IDs follow the
- * drafts through queue edits and stay on the private port (DMN-1813).
+ * drafts through queue edits and stay on the private port (DMN-1813, DMN-1814).
  */
 import { type AgentEvent, type ThreadEvent, wireEvent } from "@omfp/core";
 import { EFFECT_UNKNOWN } from "@omfp/protocol";
@@ -55,6 +55,11 @@ function failed(errorMessage: string): Output {
 type DuringTurn = (signal: AbortSignal, send: () => Promise<void>) => Promise<void>;
 type Receipt = ReturnType<typeof Promise.withResolvers<void>>;
 
+interface PromptNotices {
+  taken(promptId: string): void;
+  continuing(pending: readonly string[]): void;
+}
+
 type Flight = {
   readonly controller: AbortController;
   readonly done: Receipt;
@@ -71,7 +76,7 @@ export class NativeConversation implements Does<typeof Conversation> {
     private readonly session: Session,
     private readonly publish: (event: ThreadEvent) => void,
     private readonly during: DuringTurn = (_, send) => send(),
-    private readonly continuing?: (pending: readonly string[]) => void,
+    private readonly notices?: PromptNotices,
   ) {}
 
   readonly say = async (input: Said): Promise<Taken> => {
@@ -93,6 +98,7 @@ export class NativeConversation implements Does<typeof Conversation> {
           "The turn ended while steering. Check its history before sending again.",
           EFFECT_UNKNOWN,
         );
+      this.notices?.taken(taken.promptId);
       this.publish(wireEvent(user(message, true)));
     } else if (active) {
       if (input.when === "alone")
@@ -103,10 +109,11 @@ export class NativeConversation implements Does<typeof Conversation> {
           "This thread has 64 waiting messages. Keep the draft and try again after a turn finishes.",
         );
       this.#waiting[input.when].push({ message, promptId: taken.promptId });
+      this.notices?.taken(taken.promptId);
       this.#queue();
     } else {
       const receipt = Promise.withResolvers<void>();
-      this.#start(message, receipt);
+      this.#start(message, { promptId: taken.promptId, receipt });
       await receipt.promise;
     }
     return taken;
@@ -188,7 +195,7 @@ export class NativeConversation implements Does<typeof Conversation> {
     );
   }
 
-  #start(message: Waiting, receipt?: Receipt) {
+  #start(message: Waiting, first?: { readonly promptId: string; readonly receipt: Receipt }) {
     const flight: Flight = { controller: new AbortController(), done: Promise.withResolvers<void>(), accepted: false };
     this.#active = flight;
     const turn: Turn = {
@@ -196,15 +203,17 @@ export class NativeConversation implements Does<typeof Conversation> {
       accept: () => {
         if (this.#active !== flight || flight.accepted) return;
         flight.accepted = true;
+        // Queued IDs were already announced. Publish a fresh ID only on actual acceptance.
+        if (first) this.notices?.taken(first.promptId);
         this.publish(wireEvent({ type: "agent_start" }));
         this.publish(wireEvent(user(message)));
-        receipt?.resolve();
+        first?.receipt.resolve();
       },
       emit: (event) => {
         if (this.#active === flight && flight.accepted) this.publish(wireEvent(event));
       },
     };
-    void this.#run(message, turn, flight, receipt);
+    void this.#run(message, turn, flight, first?.receipt);
   }
 
   async #run(message: Waiting, turn: Turn, flight: Flight, receipt?: Receipt) {
@@ -238,7 +247,7 @@ export class NativeConversation implements Does<typeof Conversation> {
         !turn.signal.aborted && !this.#lost ? (this.#waiting.soon.shift() ?? this.#waiting.after.shift()) : undefined;
       if (next) {
         const remaining = [next, ...this.#waiting.soon, ...this.#waiting.after];
-        this.continuing?.(Object.freeze(remaining.map((q) => q.promptId)));
+        this.notices?.continuing(Object.freeze(remaining.map((q) => q.promptId)));
       }
       if (flight.accepted) this.publish(wireEvent({ type: "agent_settled", aborted: turn.signal.aborted }));
       flight.done.resolve();

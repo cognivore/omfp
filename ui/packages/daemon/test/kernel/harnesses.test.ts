@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { INDEX_TOPIC, threadTopic } from "@omfp/protocol";
 import { SettledTimes, threadWait, WaitCancels } from "../../src/features/agents/wait.ts";
 import type { KernelContext } from "../../src/kernel/context.ts";
+import { earlyEnd } from "../threads/receipt.ts";
 import { configured } from "./profiles.ts";
 import { client, RawSocket, removeDir, until, within } from "./support.ts";
 
@@ -161,6 +162,31 @@ test.each([
   },
   20000,
 );
+
+// spec: AGT-345, DMN-1814
+test("a native prompt ending before its receipt stays ended", async () => {
+  const f = configured();
+  f.write([f.codex]);
+  const installed = Promise.withResolvers<KernelContext>();
+  const t = await f.launch(false, { features: [{ install: (k) => installed.resolve(k) }] });
+  const user = client(t.daemon);
+  try {
+    const workspaceId = (await user.call("workspaces.list", {})).workspaces[0]?.id;
+    if (!workspaceId) throw new Error("The early native turn needs a workspace.");
+    const offer = (await user.call("harnesses.list", { workspaceId })).profiles[0]?.offer;
+    if (!offer) throw new Error("The early native turn needs the scripted account.");
+    const { id } = await user.call("harnesses.create", { workspaceId, offer, access: "full" });
+    expect(await earlyEnd(await installed.promise, user, id, "done")).toEqual({
+      status: "done",
+      inFlight: false,
+      answer: "done",
+    });
+  } finally {
+    user.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 20_000);
 
 // spec: AGT-345, DMN-1750, DMN-1813
 test.each(["ids", "anonymous", "stop", "stop anonymous"] as const)(

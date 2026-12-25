@@ -9,13 +9,16 @@ import { join } from "node:path";
 import { INDEX_TOPIC, type ThreadSummary, threadTopic } from "@omfp/protocol";
 import type { Client } from "../../../client/src/index.ts";
 import { AgentMethods } from "../../src/features/agents/contract.ts";
+import { SettledTimes, threadWait, WaitCancels } from "../../src/features/agents/wait.ts";
 import { CRASH_RESUME_NOTICE, RESUME_NOTICE } from "../../src/features/threads/interrupted.ts";
+import { promptAccepted } from "../../src/features/threads.ts";
 import type { DaemonOptions } from "../../src/index.ts";
 import { imageKey } from "../../src/kernel/thread-images.ts";
 import { captureLiveProcess, isSameLiveProcess, processesStillLive } from "../fixtures/process-identity.ts";
 import { type TestDaemon, until, within } from "../kernel/support.ts";
 import { disposal } from "./disposal.ts";
 import { SLOW_SUMMARY } from "./faux-ops.ts";
+import { earlyEnd } from "./receipt.ts";
 import { cleanup, client, started, workspaceIds } from "./support.ts";
 
 afterEach(cleanup);
@@ -28,6 +31,80 @@ const REAL: Partial<DaemonOptions> = {
   model: { faux: new URL("./faux-ops.ts", import.meta.url).pathname },
   timing: { deadlineMs: 10_000, heartbeatMs: 1_000, maxRestarts: 3, restartWindowMs: 60_000 },
 };
+
+// spec: AGT-345, DMN-1814
+test.each(["done", "stopped", "failed"] as const)(
+  "a Pi prompt ending as %s before its receipt stays ended",
+  async (end) => {
+    const { test: daemon, kernel } = await started(REAL);
+    const user = client(daemon);
+    const [workspaceId] = await workspaceIds(user);
+    if (!workspaceId) throw new Error("The early turn needs a workspace.");
+    const { id } = await user.call("threads.create", { workspace: { id: workspaceId }, title: "early" });
+    expect(await earlyEnd(kernel, user, id, end)).toEqual({ status: end, inFlight: false, answer: end });
+  },
+);
+
+// spec: AGT-345, DMN-1814
+test("a previous settlement during dispatch does not close the new Pi prompt", async () => {
+  const { test: daemon, kernel } = await started(REAL);
+  const user = client(daemon);
+  const [workspaceId] = await workspaceIds(user);
+  if (!workspaceId) throw new Error("The two turns need a workspace.");
+  const { id: threadId } = await user.call("threads.create", { workspace: { id: workspaceId }, title: "order" });
+  const times = new SettledTimes(kernel);
+  const thread = kernel.threads.require(threadId);
+  const first = await user.call("thread.prompt", { threadId, text: "hang" });
+  const host = await thread.start();
+  const send = host.call.bind(host);
+  host.call = async (method, params, deadline) => {
+    if (method === "thread.prompt") await thread.conversation.stop(null);
+    return send(method, params, deadline);
+  };
+  try {
+    const next = await user.call("thread.prompt", { threadId, text: "hang" });
+    expect(times.prompt(thread, first.promptId)).toBe("done");
+    expect(times.prompt(thread, next.promptId)).toBe("running");
+    expect(times.inFlight(thread)).toBe(true);
+  } finally {
+    host.call = send;
+  }
+});
+
+// spec: AGT-345, DMN-1814
+test("the receipt of a finished shell command stays done during the next turn", async () => {
+  const { test: daemon, kernel } = await started(REAL);
+  const user = client(daemon);
+  const [workspaceId] = await workspaceIds(user);
+  if (!workspaceId) throw new Error("The command needs a workspace.");
+  const { id: threadId } = await user.call("threads.create", { workspace: { id: workspaceId }, title: "commands" });
+  const times = new SettledTimes(kernel);
+  const { promptId } = await user.call("thread.prompt", { threadId, text: "!echo ready" });
+  const turn = await user.call("thread.prompt", { threadId, text: "hang" });
+  const thread = kernel.threads.require(threadId);
+  expect(times.prompt(thread, turn.promptId)).toBe("running");
+  expect(times.prompt(thread, promptId)).toBe("done");
+  const answer = await threadWait(kernel, times, new WaitCancels(), "observer", { threadId, promptId });
+  expect(answer.status).toBe("done");
+  expect(times.inFlight(thread)).toBe(true);
+});
+
+// spec: AGT-345, DMN-1814
+test("the last 256 ended receipts include commands and never evict a running prompt", async () => {
+  const { test: daemon, kernel } = await started();
+  const user = client(daemon);
+  const [workspaceId] = await workspaceIds(user);
+  if (!workspaceId) throw new Error("The receipt history needs a workspace.");
+  const { id: threadId } = await user.call("threads.create", { workspace: { id: workspaceId }, title: "history" });
+  const times = new SettledTimes(kernel);
+  const turn = await user.call("thread.prompt", { threadId, text: "hang" });
+  const thread = kernel.threads.require(threadId);
+  for (let n = 0; n < 257; n++) promptAccepted(kernel, thread, { promptId: String(n), handled: true });
+  expect(times.prompt(thread, "0")).toBeUndefined();
+  expect(times.prompt(thread, "1")).toBe("done");
+  expect(times.prompt(thread, "256")).toBe("done");
+  expect(times.prompt(thread, turn.promptId)).toBe("running");
+});
 
 /** The role and text of every transcript message. */
 function transcript(user: Client, threadId: string): string[] {

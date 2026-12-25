@@ -175,11 +175,13 @@ async function say({ text, when }: Said) {
   if (when === "into-turn" && !running) throw new RpcFailure("conflict", "thread is not running");
   if (running && when === "alone") throw new RpcFailure("omp_error", "the fake is in a turn");
   prompts++;
+  const promptId = `prompt-${prompts}`;
+  if (!running && text === "refuse") throw new RpcFailure("omp_error", "the fake refuses this prompt");
+  endpoint.notify(ThreadNotices.taken, promptId);
   if (running) {
     waiting[when === "after" ? "after" : "soon"].push({ text });
-    return { promptId: `prompt-${prompts}` };
+    return { promptId };
   }
-  if (text === "refuse") throw new RpcFailure("omp_error", "the fake refuses this prompt");
   if (text === "crash") {
     setTimeout(() => {
       throw new Error("the fake thread host crashed");
@@ -195,7 +197,7 @@ async function say({ text, when }: Said) {
   } else {
     setTimeout(() => void run(text), 0);
   }
-  return { promptId: `prompt-${prompts}` };
+  return { promptId };
 }
 
 serve(endpoint, Conversation, {

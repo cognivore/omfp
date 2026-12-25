@@ -46,6 +46,7 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
   // locks among them): the thread's own agent directory, the one the kernel's MCP client reads too (DMN-1275).
   process.env.PI_CODING_AGENT_DIR = init.agentDir;
   const send = (event: ThreadEventNotice) => endpoint.notify(ThreadNotices.event, event);
+  const taken = (promptId: string) => endpoint.notify(ThreadNotices.taken, promptId);
   let current: AgentSession | undefined;
   const telemetry = new AgentTelemetry(
     init,
@@ -87,7 +88,7 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
           "This thread is stopping. Nothing was sent. Wait for it to stop and try again.",
         );
       requireUsableModel(host);
-      return say(session, said, send, telemetry);
+      return say(session, said, send, telemetry, taken);
     },
     stop: async () => {
       if (stopping) {
@@ -135,13 +136,22 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
 const QUEUE = { soon: "steer", after: "followUp" } as const;
 
 /** A conversation's `say` with pi: starts what was said without waiting for its run; answers once pi accepted it. */
-function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => void, telemetry: AgentTelemetry) {
+function say(
+  session: AgentSession,
+  said: Said,
+  send: (event: ThreadEvent) => void,
+  telemetry: AgentTelemetry,
+  taken: (promptId: string) => void,
+) {
   const accepted: Taken = { promptId: crypto.randomUUID() };
   const images = said.images === undefined ? undefined : [...said.images];
   if (said.when === "into-turn") {
     // The kernel's view may lag. Check pi and enqueue without yielding, so this cannot start a turn after settlement.
     if (!session.isStreaming) throw new RpcFailure("conflict", "thread is not running");
-    return queueLiteralSteer(session, said.text, images).then(() => accepted);
+    return queueLiteralSteer(session, said.text, images).then(() => {
+      taken(accepted.promptId);
+      return accepted;
+    });
   }
   const behavior = said.when === "alone" ? undefined : QUEUE[said.when];
   const answer = Promise.withResolvers<Taken>();
@@ -155,6 +165,8 @@ function say(session: AgentSession, said: Said, send: (event: ThreadEvent) => vo
         ...(behavior === undefined ? {} : { streamingBehavior: behavior }),
         preflightResult: (disposition) => {
           started = true;
+          // A fast settlement can overtake the RPC reply. Tell the kernel which turn took this ID first (DMN-1814).
+          if (disposition !== "handled") taken(accepted.promptId);
           // DMN-1750. Pi accepts before emitting agent_start. Post that event before
           // answering so a waiting swarm never sees an idle slot between the two.
           if (disposition === "started") {

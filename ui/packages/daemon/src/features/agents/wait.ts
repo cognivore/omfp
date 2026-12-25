@@ -1,8 +1,8 @@
 /**
  * `omfp_thread_wait` (AGT-345): waits until another thread is done instead of polling it. A thread
- * is done once it settled with no prompt in flight: a prompt the thread accepted (its `updatedAt` moved) after its last
- * `agent_settled` is still on its way, so a wait right after `thread.prompt` answered does not end on the previous
- * turn. With a `promptId` that `thread.prompt` (or `threads.create`'s first message) answered, the wait ends once the
+ * is done once it settled with no prompt in flight. Track worker acceptance on the ordered stream of turn events
+ * so a delayed receipt cannot resurrect an ended turn (DMN-1814). With a `promptId` that `thread.prompt` (or
+ * `threads.create`'s first message) answered, the wait ends once the
  * settlement closed its own run, excluding earlier native turns while the prompt is queued (DMN-1813). A `promptId` this daemon
  * does not know waits as without one. It ends early when the thread needs the user (a pending dialog or a waiting
  * card, DMN-911), failed or stopped, and after its timeout.
@@ -33,85 +33,77 @@ interface Prompts {
 }
 
 /**
- * When each thread last settled (`agent_settled`), since the daemon started, which threads were stopped mid-turn
+ * Which threads were stopped mid-turn
  * (stopping a thread's host emits no `agent_settled`, so a stop ends the prompt it was working on too), and how the
  * run of each prompt they accepted ended.
  */
 export class SettledTimes {
-  readonly #at = new Map<string, number>();
-  readonly #interrupted = new Set<string>();
-  readonly #prompts = new Map<string, Prompts>();
-  /** Threads that settled before the daemon started count as settled at its start. */
-  readonly #start = Date.now();
+  readonly #interrupted = new WeakSet<ThreadRuntime>();
+  readonly #prompts = new WeakMap<ThreadRuntime, Prompts>();
 
   constructor(k: KernelContext) {
+    k.threads.onTaken((thread, id) => this.#of(thread).running.add(id));
     onPromptAccepted(k, (thread, { promptId, handled }) => {
-      let prompts = this.#prompts.get(thread.id);
-      if (prompts === undefined) {
-        prompts = { running: new Set(), ended: new Map() };
-        this.#prompts.set(thread.id, prompts);
-      }
-      if (handled !== true) {
-        prompts.running.add(promptId);
-        return;
-      }
-      // No run of the agent follows (a local command): it is done, and the thread settled with it.
-      prompts.ended.set(promptId, "done");
-      this.#at.set(thread.id, Date.now());
+      // Only a command needs the reply. A turn might already have ended on the worker's port.
+      if (handled) this.#remember(this.#of(thread), promptId, "done");
     });
     k.threads.onEvent((thread, event) => {
       if (activity(event)?.type === "agent_settled") {
-        this.#at.set(thread.id, Date.now());
-        this.#interrupted.delete(thread.id);
+        this.#interrupted.delete(thread);
         this.#end(thread, "done");
       } else if (event.kind === "process" && event.state.state === "stopped") {
-        if (this.inFlight(thread)) this.#interrupted.add(thread.id);
-        this.#at.set(thread.id, Date.now());
+        if (this.inFlight(thread)) this.#interrupted.add(thread);
         this.#end(thread, "stopped");
       } else if (event.kind === "process" && event.state.state === "failed") {
         this.#end(thread, "failed");
       } else if (event.kind === "process" && event.state.state === "starting") {
-        this.#interrupted.delete(thread.id);
+        this.#interrupted.delete(thread);
       }
     });
   }
 
-  /**
-   * Whether a prompt `thread` accepted is still on its way to settling: one heard through `onPromptAccepted` and not
-   * ended yet, or a message admitted (its `updatedAt` moved) after its last settle by a path that tells no prompt id
-   * (a steer, a job, a live call). A thread's creation moves `updatedAt` too, so a thread used only at its creation
-   * has nothing on its way.
-   */
+  #of(thread: ThreadRuntime): Prompts {
+    let prompts = this.#prompts.get(thread);
+    if (!prompts) {
+      prompts = { running: new Set(), ended: new Map() };
+      this.#prompts.set(thread, prompts);
+    }
+    return prompts;
+  }
+
+  /** Includes accepted steers, jobs and follow-ups even when the caller receives no prompt ID. */
   inFlight(thread: ThreadRuntime): boolean {
-    if (thread.continues() || (this.#prompts.get(thread.id)?.running.size ?? 0) > 0) return true;
-    const { updatedAt, createdAt } = thread.row;
-    return updatedAt > createdAt && updatedAt > (this.#at.get(thread.id) ?? this.#start);
+    return thread.continues() || (this.#prompts.get(thread)?.running.size ?? 0) > 0;
   }
 
   /** Whether `thread` was stopped while a prompt was on its way, and has not started again since. */
   interrupted(thread: ThreadRuntime): boolean {
-    return this.#interrupted.has(thread.id);
+    return this.#interrupted.has(thread);
   }
 
   /** How the run of `thread`'s prompt `promptId` ended, `running` until then; `undefined` for a prompt this daemon
    * does not know (not accepted since it started, or ended too long ago). */
   prompt(thread: ThreadRuntime, promptId: string): PromptEnd | "running" | undefined {
-    const prompts = this.#prompts.get(thread.id);
+    const prompts = this.#prompts.get(thread);
     return prompts?.running.has(promptId) ? "running" : prompts?.ended.get(promptId);
   }
 
   /** A native worker reports all queued IDs before settling the previous turn. A lost host ends them all. */
   #end(thread: ThreadRuntime, end: PromptEnd): void {
-    const prompts = this.#prompts.get(thread.id);
+    const prompts = this.#prompts.get(thread);
     if (prompts === undefined) return;
     for (const promptId of prompts.running) {
       if (end === "done" && thread.continues(promptId)) continue;
-      prompts.ended.set(promptId, end);
+      this.#remember(prompts, promptId, end);
       prompts.running.delete(promptId);
     }
-    for (const oldest of prompts.ended.keys()) {
-      if (prompts.ended.size <= ENDED_PROMPTS) break;
-      prompts.ended.delete(oldest);
+  }
+
+  #remember(prompts: Prompts, id: string, end: PromptEnd): void {
+    prompts.ended.set(id, end);
+    if (prompts.ended.size > ENDED_PROMPTS) {
+      const oldest = prompts.ended.keys().next();
+      if (!oldest.done) prompts.ended.delete(oldest.value);
     }
   }
 }
