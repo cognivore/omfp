@@ -19,7 +19,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
-| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1769. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx` and `sdk/actions.ts` |
+| Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1767 through UI-1771. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx` and `sdk/actions.ts` |
 | A refused attempt cannot later start. Repeating an admitted attempt reads the same assignment. A stop that arrives first outlasts the message. An unanswered send permits observation only. | DMN-1753, DMN-1756, AGT-532, AGT-540. `peer/inbox.ts` receive, `peer/turn.ts` remoteTurn and `swarm/book.ts` RunBook |
 | One machine's clock can be ahead. A decline or acknowledged Stop must still rule out starting that same ticket later, including a copy delivered when its deadline enters the receiving machine's 31-minute window. | DMN-1753, DMN-1756, DMN-1758. `peer/inbox.ts` receive, `peer/channel.ts` exchange, `peer/fleet.ts` halt and `swarm/book.ts` withdrawn |
 | While a receipt is retained, sending the same handoff twice gives one draft. Two reviewers can start or dismiss it only once. After a successful start, opening the same link finds that thread. Returning a note makes a separate link. | DMN-1800, DMN-1801, DMN-1806. `features/handoffs.ts` send, reviewed and start, `handoff/mailbox.ts` record, finish and reopen, `features/threads.ts` firstPrompt |
@@ -1118,4 +1118,47 @@ early. The model omits edits, message bodies and shell commands.
 
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/chat/composer.test.tsx -t 'each pair of replies|two sends stay'
+```
+
+## Where does the first message go if the window changes?
+
+[attachments.qnt](attachments.qnt) starts with one image read.
+A new thread has taken a submit and holds the message and destination.
+An existing thread waits for a new submit after the read. The user
+can leave once and return. The window can request another workspace,
+discard a draft or see the new thread listed before the reply.
+
+```text
+quint verify attachments.qnt --backend tlc --step retarget --invariants safe # trace
+quint verify attachments.qnt --backend tlc --step unlock --invariants safe # trace
+quint verify attachments.qnt --backend tlc --step forgetRead --invariants safe # trace
+quint verify attachments.qnt --backend tlc --step revive --invariants safe # trace
+quint verify attachments.qnt --backend tlc --step partial --invariants safe # trace
+quint verify attachments.qnt --backend tlc --step steal --invariants safe # trace
+quint verify attachments.qnt --backend tlc --step overwrite --invariants safe # trace
+quint verify attachments.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify attachments.qnt --backend tlc --step guarded --invariants noTransfer # trace
+quint verify attachments.qnt --backend tlc --step guarded --invariants noAway # trace
+quint verify attachments.qnt --backend tlc --step guarded --invariants noRetry # trace
+quint verify attachments.qnt --backend tlc --step guarded --invariants noDiscard # trace
+quint verify attachments.qnt --backend tlc --step guarded --invariants noReview # trace
+```
+
+The controls move the destination, forget the lock or the read on
+return, reuse a discarded submit, send text without its failed image,
+take back the selection on a reply or overwrite a later draft.
+Witnesses require each way of leaving the read and both foreground
+and background replies. A refusal with a surviving thread assumes
+the index already confirms its identity. The model omits attachment
+bytes, account validation, microphone starts and additional windows.
+
+TLC exhausted 80 states at depth 7. The replays hold a file's
+bytes, visit another chat or try to change the destination, and
+check the actual RPC parameters. A rejected read keeps the other
+image and text for explicit review. Another test publishes a thread
+to the index before the refusal and checks both messages survive
+in its composer without pulling the user away from their current chat.
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx packages/app/test/widgets/chat/composer.test.tsx -t 'submitted|cannot bypass|cannot redirect|first receipt|failed attachment|cannot overwrite|dropped with its draft'
 ```
