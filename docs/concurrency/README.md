@@ -37,8 +37,9 @@ clocks. Tests advance them explicitly where a deadline matters.
 | One question can receive one decision. Retiring a question or replacing a tool while a decision is pending makes that old decision unusable, even if the original definition returns. | DMN-1736, DMN-1770, DMN-1794. `native/approvals.ts` answer and finish, `native/access.ts` confirm and execute, `features/approvals.ts` and `workspace/tools.ts` run |
 | Stop returns every waiting Pi draft once. Another window cannot add to the cleared queue while Stop waits for the turn to settle. | DMN-1068, DMN-1251, DMN-1723, DMN-1808. `hosts/thread.ts` say and stop, `pi/features/session-ops.ts` takeQueue |
 | A prompt waiting for startup cannot move to another workspace or revive a stopped thread. The next worker must wait for the old one to drain even after a move. | DMN-070, DMN-1069, DMN-1785, DMN-1809, PRT-085. `kernel/threads.ts` start, call, stop and rebind, `features/threads/manage.ts` reorder, `supervisor.ts` start |
+| A stop from a crash listener cancels the restart. A call joins the restart or starts a fresh worker after a stop. | DMN-1717, DMN-1785, DMN-1810. `supervisor.ts` fail, schedule and stop, `kernel/threads.ts` exited |
 
-These are safety checks. They assume an intact SQLite file, one kernel
+The safety checks assume an intact SQLite file, one kernel
 owner of each data directory, and normal protocol peers. They make no
 promise of eventual progress during an outage, permanent handoff deduplication
 after the 256-receipt window, or exactly-once execution by an external
@@ -62,7 +63,9 @@ rust-script docs/concurrency/check.rs
 The runner reads the Quint commands below. Each line ends with an
 expected result. For `complete`, TLC must finish with an empty queue.
 For `trace`, TLC must actually violate the named property and print a
-sequence. Some traces show what breaks when a rule is removed. Others
+sequence. A temporal check must also report the temporal search. Its
+counterexample must show how execution can repeat or stop changing.
+Some traces show what breaks when a rule is removed. Others
 show that an outcome is reachable by checking a claim that it can
 never happen. Neither is by itself a finding about the daemon. A tool
 failure or an unrecognised result stops the run. The runner uses one
@@ -458,6 +461,48 @@ helper process that outlives that worker.
 
 ```text
 bun test --cwd ui packages/daemon/test/threads/manage.test.ts packages/daemon/test/threads/host.test.ts -t 'cold prompt waiting|keeps the previous worker'
+```
+
+## What if the crash listener calls back into the supervisor?
+
+[restart.qnt](restart.qnt) starts with one crash and room for one
+restart. One call and one stop can arrive in either order, inside the
+exit hook or before the scheduled launch. The worker starts successfully
+if launched. The model tracks which start the caller joined, the worker
+actually launched, the charge to the budget and the visible state.
+
+```text
+quint verify restart.qnt --backend tlc --step unreserved --invariants safe # trace
+quint verify restart.qnt --backend tlc --step ignoreStop --invariants safe # trace
+quint verify restart.qnt --backend tlc --step staleNotice --invariants safe # trace
+quint verify restart.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify restart.qnt --backend tlc --step guarded --invariants noJoin # trace
+quint verify restart.qnt --backend tlc --step guarded --invariants noCancel # trace
+quint verify restart.qnt --backend tlc --step guarded --invariants noFresh # trace
+quint verify restart.qnt --backend tlc --step loseWake --temporal missingWake # trace
+quint verify restart.qnt --backend tlc --step guarded --temporal progress # complete
+```
+
+Reserving after the listener returns can displace its call. An
+unconditional restart overrides a stop. A stale notice tells the
+window to expect a start even though the host has stopped. The covers
+require an automatic restart serving a call, cancellation of a waiting
+call and a fresh start after stop.
+
+The progress check assumes weak fairness of the next step. A continuously
+enabled change eventually runs. With only these two competing operations,
+every waiting call then gets an answer or a cancellation. Dropping the
+scheduled work can leave a caller waiting forever even under that
+assumption. TLC checked 14 states at depth 6 for the guarded model.
+This excludes repeated crashes, a blocked event loop and a worker that
+fails to initialise.
+
+The replays kill real workers. The supervisor tests call or stop from
+the exit hook and check the restart count. The daemon test stops from
+the thread's failure listener and checks the published process events.
+
+```text
+bun test --cwd ui packages/daemon/test/supervisor.test.ts packages/daemon/test/threads/manage.test.ts -t 'from the exit hook|from the failure listener'
 ```
 
 ## Can an inspection prevent a restart?

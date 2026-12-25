@@ -1,6 +1,6 @@
 #!/usr/bin/env rust-script
 // Check the small daemon models in README.md, including negative controls
-// and reachability witnesses. DMN-1740, DMN-1753, DMN-1800, TST-003.
+// and reachability witnesses. DMN-1740, DMN-1753, DMN-1800, DMN-1810, TST-003.
 
 use std::{
     env, fs,
@@ -15,10 +15,26 @@ enum Outcome {
     Trace,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Invariant,
+    Temporal,
+}
+
+impl Kind {
+    fn flag(self) -> &'static str {
+        match self {
+            Self::Invariant => "--invariants",
+            Self::Temporal => "--temporal",
+        }
+    }
+}
+
 struct Check<'a> {
     model: &'a str,
     step: &'a str,
-    invariant: &'a str,
+    kind: Kind,
+    property: &'a str,
     expected: Outcome,
 }
 
@@ -32,8 +48,8 @@ fn parse(line: &str) -> Option<Check<'_>> {
         "tlc",
         "--step",
         step,
-        "--invariants",
-        invariant,
+        flag,
+        property,
         "#",
         expectation,
     ] = words.as_slice()
@@ -41,11 +57,16 @@ fn parse(line: &str) -> Option<Check<'_>> {
         return None;
     };
     let model = file.strip_suffix(".qnt")?;
-    for name in [model, *step, *invariant] {
+    for name in [model, *step, *property] {
         if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
             return None;
         }
     }
+    let kind = match *flag {
+        "--invariants" => Kind::Invariant,
+        "--temporal" => Kind::Temporal,
+        _ => return None,
+    };
     let expected = match *expectation {
         "complete" => Outcome::Complete,
         "trace" => Outcome::Trace,
@@ -54,13 +75,20 @@ fn parse(line: &str) -> Option<Check<'_>> {
     Some(Check {
         model,
         step,
-        invariant,
+        kind,
+        property,
         expected,
     })
 }
 
 // Quint 0.32.0 with TLC 2.19. Unknown output needs review, even on exit 0.
-fn observed(code: Option<i32>, log: &str) -> Option<Outcome> {
+fn observed(kind: Kind, code: Option<i32>, log: &str) -> Option<Outcome> {
+    let temporal = log.contains("Checking temporal properties for the complete state space");
+    if temporal != (kind == Kind::Temporal)
+        || (temporal && !log.contains("Finished checking temporal properties"))
+    {
+        return None;
+    }
     match code {
         Some(0)
             if log.contains("[ok] No violation found")
@@ -70,11 +98,20 @@ fn observed(code: Option<i32>, log: &str) -> Option<Outcome> {
         }
         Some(1)
             if log.contains("[violation] Found an issue")
-                && log.contains("Error: Invariant q_inv is violated.")
                 && log.contains("State 1: <Initial predicate>")
                 && log.contains("State 2: <") =>
         {
-            Some(Outcome::Trace)
+            let violation = match kind {
+                Kind::Invariant => log.contains("Error: Invariant q_inv is violated."),
+                Kind::Temporal => {
+                    log.contains("Error: Temporal properties were violated.")
+                        && log.lines().any(|line| {
+                            (line.starts_with("State ") && line.ends_with(": Stuttering"))
+                                || line.starts_with("Back to state ")
+                        })
+                }
+            };
+            violation.then_some(Outcome::Trace)
         }
         _ => None,
     }
@@ -84,10 +121,11 @@ fn verify(check: &Check, root: &Path, work: &Path) -> Result<(), String> {
     let Check {
         model,
         step,
-        invariant,
+        kind,
+        property,
         expected,
     } = check;
-    let label = format!("{model}-{step}-{invariant}");
+    let label = format!("{model}-{step}-{property}");
     let port = TcpListener::bind(("127.0.0.1", 0))
         .and_then(|s| s.local_addr())
         .map_err(|e| format!("Cannot select a loopback port for {label}. {e}"))?
@@ -105,8 +143,8 @@ fn verify(check: &Check, root: &Path, work: &Path) -> Result<(), String> {
             &format!("localhost:{port}"),
             "--step",
             step,
-            "--invariants",
-            invariant,
+            kind.flag(),
+            property,
         ])
         .output()
         .map_err(|e| format!("Cannot run Quint for {label}. {e}"))?;
@@ -117,7 +155,7 @@ fn verify(check: &Check, root: &Path, work: &Path) -> Result<(), String> {
     );
     let path = work.join(format!("{label}.log"));
     fs::write(&path, &log).map_err(|e| format!("Cannot save {}. {e}", path.display()))?;
-    let actual = observed(output.status.code(), &log);
+    let actual = observed(*kind, output.status.code(), &log);
     if actual != Some(*expected) {
         return Err(format!(
             "{label} expected {expected:?}, observed {actual:?} ({}). See {}",
@@ -187,20 +225,65 @@ mod tests {
         assert!(parse(&example.replace("peer", "../peer")).is_none());
         assert!(parse(&example.replace("complete", "unknown")).is_none());
         assert!(parse(&example.replace("guarded", "--extra")).is_none());
+        assert!(parse(&example.replace("--invariants", "--temporal")).is_some());
+        assert!(parse(&example.replace("--invariants", "--unsupported")).is_none());
+    }
+
+    #[test]
+    fn temporal_checks_require_the_temporal_search_and_a_loop_for_a_violation() {
+        let temporal = "Checking temporal properties for the complete state space with 2 total distinct states at (now)\nFinished checking temporal properties in 00s at now";
+        let violation = format!(
+            "{temporal}\nError: Temporal properties were violated.\nState 1: <Initial predicate>\nState 2: <call>\nState 3: Stuttering\n[violation] Found an issue (8ms)."
+        );
+        let done = format!(
+            "{temporal}\nModel checking completed. No error has been found.\n3 states generated, 2 distinct states found, 0 states left on queue.\n[ok] No violation found (8ms)."
+        );
+        assert_eq!(
+            observed(Kind::Temporal, Some(1), &violation),
+            Some(Outcome::Trace)
+        );
+        assert_eq!(
+            observed(
+                Kind::Temporal,
+                Some(1),
+                &violation.replace("Stuttering", "missing")
+            ),
+            None
+        );
+        assert_eq!(
+            observed(Kind::Temporal, Some(0), &done),
+            Some(Outcome::Complete)
+        );
+        assert_eq!(observed(Kind::Invariant, Some(0), &done), None);
+        assert_eq!(
+            observed(Kind::Temporal, Some(0), &done.replace(temporal, "")),
+            None
+        );
     }
 
     #[test]
     fn a_tool_failure_is_never_a_counterexample() {
         let trace = "Error: Invariant q_inv is violated.\nState 1: <Initial predicate>\nState 2: <send>\n[violation] Found an issue (8ms).";
-        assert_eq!(observed(Some(1), trace), Some(Outcome::Trace));
-        assert_eq!(observed(None, trace), None);
-        assert_eq!(observed(Some(1), "syntax error"), None);
         assert_eq!(
-            observed(Some(1), &trace.replace("State 2", "missing")),
+            observed(Kind::Invariant, Some(1), trace),
+            Some(Outcome::Trace)
+        );
+        assert_eq!(observed(Kind::Invariant, None, trace), None);
+        assert_eq!(observed(Kind::Invariant, Some(1), "syntax error"), None);
+        assert_eq!(
+            observed(
+                Kind::Invariant,
+                Some(1),
+                &trace.replace("State 2", "missing")
+            ),
             None
         );
         assert_eq!(
-            observed(Some(1), &trace.replace("Invariant q_inv", "Deadlock")),
+            observed(
+                Kind::Invariant,
+                Some(1),
+                &trace.replace("Invariant q_inv", "Deadlock")
+            ),
             None
         );
     }
@@ -208,10 +291,17 @@ mod tests {
     #[test]
     fn require_a_finished_search() {
         let done = "10 states generated, 6 distinct states found, 0 states left on queue.\n[ok] No violation found (8ms).";
-        assert_eq!(observed(Some(0), done), Some(Outcome::Complete));
-        assert_eq!(observed(Some(1), done), None);
         assert_eq!(
-            observed(Some(0), &done.replace(", 0 states", ", 10 states")),
+            observed(Kind::Invariant, Some(0), done),
+            Some(Outcome::Complete)
+        );
+        assert_eq!(observed(Kind::Invariant, Some(1), done), None);
+        assert_eq!(
+            observed(
+                Kind::Invariant,
+                Some(0),
+                &done.replace(", 0 states", ", 10 states")
+            ),
             None
         );
     }
