@@ -5,7 +5,7 @@
  */
 
 import { decode, type ThreadEvent, type ThreadState } from "@omfp/core";
-import type { AgentQueueMode, JobDefinition, ThreadSummary, WorkspaceBinding } from "@omfp/protocol";
+import type { AgentQueueMode, JobDefinition, Modus, ThreadSummary, WorkspaceBinding } from "@omfp/protocol";
 import { isPromptId } from "./agent/conversation.ts";
 import type { ChildAgent } from "./agent/subagents.ts";
 import { request } from "./capability.ts";
@@ -762,6 +762,8 @@ export interface Registry {
    * that order, later values win (DMN-1203).
    */
   settings: { declared: DeclaredSettings; origin: string }[];
+  /** The ways of working `ctx.modi.define` declares, in declaration order; sent only by the user host, when any. */
+  modi?: Modus[];
   /** Chat model providers; sent only by the user host when it has any. */
   modelProviders?: DeclaredModelProvider[];
   /** The init files that failed at the last load. */

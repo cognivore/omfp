@@ -16,6 +16,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Ways of working, such as DevOps and FinOps: `ctx.modi.define` in your `init.ts` gives each its own views and keys over
+  the same threads and data. Switch in the command palette, on each device on its own, or open one with
+  `omfp desktop --modus <id>`. Agents, scripts and jobs switch a window with `windows.run`.
 - omfp can change itself. `omfp evolve` turns an edited checkout into the running version: it checks the types, builds
   the windows and tries the daemon first. Changes to the windows reach every open device at once, phones included.
   Changes to the daemon restart it when nothing is running, or on **Restart now**. **Undo** and `omfp evolve --undo` go
@@ -81,7 +84,15 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- On phones, a pinch or a double tap no longer zooms the whole app. Images still zoom.
+- On phones, Enter always makes a new line. On an iPhone it sent the message at the start of a sentence.
 - On phones, short messages no longer cover the send button and the tab bar.
+- On an iPhone, opening the keyboard no longer pushes the conversation off the screen and leaves an empty area under
+  the composer, and dragging the page no longer moves or bounces the whole app.
+- The message field of a new thread is no longer pushed out of sight when a phone's keyboard opens.
+- A conversation at its end stays at its end when a phone's keyboard opens or closes.
+- Typing on a phone held sideways: the composer stays in view above the keyboard instead of leaving the screen.
+- While you type on a phone, the bottom bar (Threads, Chat, Side, Commands) leaves its row to the conversation.
 - A window the daemon refuses for its protocol version now says that reloading it loads the app that fits the daemon.
 - The desktop shell no longer writes the access token to its log when the system cannot open the daemon's page in a
   browser.
