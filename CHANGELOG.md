@@ -25,6 +25,8 @@ The version's section is also the source of the GitHub release notes.
 
 ### Changed
 
+- On a phone or a weak network, a window notices within about half a minute that its connection died in silence, and
+  reconnects at once when it comes back to the front or the device is online again.
 - An adopted desktop popup covered by omfp's UI (a picker, a dialog) now shows a live mirror of itself instead of a
   still capture.
 - Updated Pi to 1.11.0. GPT-6.3 Astra is available through OpenAI and OpenAI Codex with thinking always on; Claude

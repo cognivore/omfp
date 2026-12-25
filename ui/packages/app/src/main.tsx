@@ -15,7 +15,7 @@ import "./styles.css";
 import "./widgets/chat/chat.css";
 import "./boring.css";
 
-import { type Client, connect, webSocketConnector } from "@omfp/client";
+import { type Client, connect, MOBILE_LIVENESS, webSocketConnector } from "@omfp/client";
 import { hasNativeWebViews } from "@omfp/kit";
 import { INDEX_TOPIC } from "@omfp/protocol";
 import { type ReactNode, useEffect, useState, useSyncExternalStore } from "react";
@@ -25,6 +25,7 @@ import { Frame } from "./frame/frame.tsx";
 import { browserNotifications } from "./frame/notifications.ts";
 import { browserPush } from "./frame/push.ts";
 import { registerServiceWorker } from "./frame/service-worker.ts";
+import { onWake } from "./frame/wake.ts";
 import { Gallery } from "./gallery/gallery.tsx";
 import { isGalleryPath } from "./gallery/params.ts";
 import { createHost, type OmfpHost, OmfpProvider } from "./sdk/index.ts";
@@ -109,7 +110,14 @@ function Connection({ token, onToken }: { token: string; onToken: (token: string
 }
 
 function openHost(token: string): { host: OmfpHost; client: Client } {
-  const client = connect({ connector: webSocketConnector(socketUrl()), token, client: CLIENT_NAME });
+  const client = connect({
+    connector: webSocketConnector(socketUrl()),
+    token,
+    client: CLIENT_NAME,
+    liveness: MOBILE_LIVENESS,
+  });
+  // For the page's life, as the client is.
+  onWake({ window, document }, () => client.wake());
   const storage = pageStorage();
   // `#thread=`, `#workspace=`, `#view=`, `#prompt=`: what the window opens on (`omfp desktop`, UI-214, UI-218); a
   // view's app (`/app/<workspace>/<view>`, `?full=1` for a full one) opens on its view at every load (UI-1008, UI-1021).
