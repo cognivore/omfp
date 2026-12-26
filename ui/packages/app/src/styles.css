@@ -530,9 +530,10 @@
    * cannot scroll the whole frame out of view (UI-967). On a phone it is as tall as the visual viewport (`--vvh`), so
    * the composer stays above the keyboard (UI-205). */
   .omfp-app {
+    --app-h: var(--vvh, 100%);
     display: flex;
     flex-direction: column;
-    block-size: var(--vvh, 100%);
+    block-size: var(--app-h);
     min-block-size: 0;
     overflow: clip;
   }
@@ -554,7 +555,7 @@
   }
 
   :root[data-keyboard~="covered"] .omfp-app {
-    block-size: calc(var(--vvh, 100%) - 58px);
+    --app-h: calc(var(--vvh, 100%) - 58px);
   }
 
   /* A phone (UI-205, UI-1984): compact peripheral bars and controls so meaningful I/O dominates the screen. */
@@ -570,6 +571,14 @@
   .omfp-app[data-layout="mobile"] .omfp-toasts {
     inset: calc(env(safe-area-inset-top, 0px) + var(--omfp-bar-h) + var(--omfp-s2)) var(--omfp-gutter) auto;
     inline-size: auto;
+    max-block-size: calc(var(--app-h) - env(safe-area-inset-top, 0px) - var(--omfp-bar-h) - var(--omfp-s4));
+    overflow-y: auto;
+  }
+
+  /* Above an open keyboard, bound the toast stack so error toasts never cover the composer or its Start/Send button
+   * (UI-1875). */
+  :root[data-keyboard] .omfp-app[data-layout="mobile"] .omfp-toasts {
+    max-block-size: max(0px, calc(var(--app-h) - env(safe-area-inset-top, 0px) - var(--omfp-bar-h) - 11rem));
   }
 
   /* Banners (UI-003, AGT-011): a tinted row above the shell in the tone's color. */

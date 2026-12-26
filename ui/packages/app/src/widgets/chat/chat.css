@@ -21,7 +21,7 @@
   .omfp-chat__empty {
     display: flex;
     flex-direction: column;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-block-size: 0;
     overflow: clip;
     padding-inline: var(--omfp-gutter);
@@ -122,7 +122,7 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-block-size: 0;
   }
 
@@ -1273,17 +1273,43 @@
 
   /* Queue chips (UI-062, UI-172) and the composer (UI-060..064, UI-172). The transcript's scrollbar gutter is kept
    * here too (`overflow: hidden` makes it a scroll container that never scrolls), so the composer's column is the
-   * transcript's (UI-485). */
+   * transcript's (UI-485). When a short viewport (as above a phone's keyboard with a connection banner or status line)
+   * squeezes the chat, the text area shrinks and scrolls before the action bar (`Start` / `Send`) can clip off screen
+   * (UI-1865, UI-1868). */
   .omfp-composer-area {
-    flex: none;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-block-size: 0;
+    max-block-size: 100%;
     overflow: hidden;
     padding: var(--omfp-s1) var(--omfp-gutter) var(--omfp-s2);
     scrollbar-gutter: stable;
   }
 
   .omfp-composer-area > * {
+    box-sizing: border-box;
+    inline-size: 100%;
     max-inline-size: var(--omfp-measure);
     margin-inline: auto;
+  }
+
+  .omfp-composer {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-block-size: 0;
+  }
+
+  .omfp-composer > .omfp-compose {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-block-size: 0;
+  }
+
+  .omfp-composer > .omfp-compose > .omfp-compose__bar {
+    flex: none;
   }
 
   /* The activity row adds a touch target above the box. Tighten only its surrounding gap so a phone keyboard still
@@ -1387,14 +1413,24 @@
 
   /* The kit's text area inside the composer box: no box of its own, prose input (UI-172), its text and caret starting
    * where the bar's first chip does (UI-337): the box's padding is the text area's alone. */
+  .omfp-compose__field {
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-block-size: 0;
+  }
+
   .omfp-compose__field .omfp-input-box,
   .omfp-compose__field .omfp-input-box:focus-within {
+    flex: 0 1 auto;
+    min-block-size: 0;
     padding: 0;
     border: 0;
     background: none;
   }
 
   .omfp-compose__field .omfp-textarea {
+    min-block-size: calc(1lh + var(--omfp-s2) + var(--omfp-s1));
     padding: var(--omfp-s2) var(--omfp-s2) var(--omfp-s1);
     font-family: var(--omfp-font-prose);
     font-size: var(--omfp-fs-prose);
@@ -1410,6 +1446,10 @@
    * text, and one too long for the line is cut at the copy's edge rather than wrapped. */
   .omfp-compose__ghost-host {
     position: relative;
+    display: flex;
+    flex-direction: column;
+    flex: 0 1 auto;
+    min-block-size: 0;
   }
 
   .omfp-compose__ghost {

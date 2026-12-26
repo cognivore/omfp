@@ -82,11 +82,15 @@ export function Toast({
       className={cx("omfp-toast", className)}
       data-tone={tone}
       onPointerEnter={(event: PointerEvent<HTMLDivElement>) => {
-        setHovered(true);
+        if (event.pointerType !== "touch") {
+          setHovered(true);
+        }
         onPointerEnter?.(event);
       }}
       onPointerLeave={(event: PointerEvent<HTMLDivElement>) => {
-        setHovered(false);
+        if (event.pointerType !== "touch") {
+          setHovered(false);
+        }
         onPointerLeave?.(event);
       }}
       onFocus={(event: FocusEvent<HTMLDivElement>) => {
