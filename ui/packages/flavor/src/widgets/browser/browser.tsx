@@ -704,6 +704,20 @@ export function BrowserWidget(): ReactNode {
             <Button
               size="sm"
               variant="quiet"
+              data-testid="browser-open-external"
+              onPress={() => {
+                if (!activeBuffer?.url || !/^https?:\/\//i.test(activeBuffer.url)) return;
+                setPanel("none");
+                const nativeOpen = (window as Window & { omfpOpenExternal?: (href: string) => void }).omfpOpenExternal;
+                if (typeof nativeOpen === "function") nativeOpen(activeBuffer.url);
+                else window.open(activeBuffer.url, "_blank", "noopener,noreferrer");
+              }}
+            >
+              Open externally ↗
+            </Button>
+            <Button
+              size="sm"
+              variant="quiet"
               onPress={() => activeBuffer && viewRefs.current.get(activeBuffer.id)?.post({ kind: "omfp:forceRefresh" })}
             >
               Re-enrich

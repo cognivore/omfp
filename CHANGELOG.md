@@ -20,7 +20,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   single-row toolbar with an auto-hiding hairline progress bar, persistent numbered tabs (`onOpenWindow` links and
   `popup` windows open as new buffers), full-text `buf` buffer search in the command palette and global search from any
   view (`:buffers`, `:bnew`, `:bd`, `Space B`), isolated tool-free Page Assist (`✨`), and a first-class
-  `omfp.browserAugmenter` extension API for pluggable page scripts and host RPCs.
+  `omfp.browserAugmenter` extension API for pluggable page scripts and host RPCs. Ordinary `http(s)` links tapped in
+  OMFP and inside embedded browser pages stay in OMFP's browser by default instead of kicking out to Safari or native
+  apps; use **Open externally ↗** in the browser menu (`:open-external`) when you explicitly want external handoff.
 - Self-registering command palette providers (`usePaletteProvider`, `registerPaletteProvider`, and
   `omfp.paletteProvider` in window modules): widgets and extensions can register searchable entities (such as browser
   buffers) with a dedicated shelf, a word prefix (e.g. `buf …`), full-text `searchText` snippet matching, optional

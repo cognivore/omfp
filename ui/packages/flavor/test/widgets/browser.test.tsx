@@ -234,7 +234,78 @@ describe("omfp:browser", () => {
         keys: "Space B",
         command: "browser.buffers",
       });
+      await base.host.init.load("user", undefined);
     } finally {
+      store.close();
+    }
+  });
+
+  // spec: UI-2090
+  test("external http(s) links open in OMFP's built-in browser by default, while explicit external handoff uses omfpOpenExternal", async () => {
+    const store = new BrowserStore(":memory:", "https://github.com");
+    store.listBuffers();
+    const externalOpened: string[] = [];
+    Reflect.set(globalThis, "omfpOpenExternal", (href: string) => externalOpened.push(href));
+    try {
+      const base = testHost(undefined, {
+        importer: () => Promise.resolve({ default: initFlavorBrowser }),
+      });
+      base.client.answers.set("user.call", (raw) => {
+        const { method, params } = raw as { method: string; params?: Record<string, unknown> };
+        if (method === "omfp.browser.buffers.list") return store.listBuffers();
+        if (method === "omfp.browser.buffers.open") return store.openBuffer(params ?? {});
+        if (method === "omfp.browser.bookmarks.list") return { bookmarks: [] };
+        if (method === "omfp.browser.cache.stats") return store.cacheStats();
+        return store.listBuffers();
+      });
+
+      await base.host.init.load("user", "/flavor-browser-links");
+
+      // Plain click on an external link opens a new buffer inside OMFP instead of external browser.
+      const link = document.createElement("a");
+      link.href = "https://github.com/cognivore/mcmonad";
+      link.target = "_blank";
+      link.textContent = "McMonad";
+      document.body.appendChild(link);
+      const clickEvent = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      link.dispatchEvent(clickEvent);
+      expect(clickEvent.defaultPrevented).toBe(true);
+      await waitFor(() => {
+        expect(store.listBuffers().buffers.some((b) => b.url === "https://github.com/cognivore/mcmonad")).toBe(true);
+      });
+      expect(externalOpened).toEqual([]);
+
+      // Explicit data-omfp-external link is NOT intercepted.
+      const optOut = document.createElement("a");
+      optOut.href = "https://example.org/auth";
+      optOut.setAttribute("data-omfp-external", "");
+      document.body.appendChild(optOut);
+      const optOutClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+      optOut.dispatchEvent(optOutClick);
+      expect(optOutClick.defaultPrevented).toBe(false);
+
+      // Explicit `browser.open-external` hands off to system browser / native app.
+      expect(base.host.commands.run("open-external")).toBe(true);
+      expect(externalOpened).toEqual(["https://github.com/cognivore/mcmonad"]);
+
+      // Browser menu's "Open externally" button also invokes omfpOpenExternal explicitly.
+      renderWithHost(
+        <WidgetScope value={{ instance: "browser", reference: "omfp:browser", workspaceId: "w1" }}>
+          <BrowserWidget />
+        </WidgetScope>,
+        base,
+      );
+      const user = userEvent.setup();
+      await waitFor(() => expect(screen.getByRole("button", { name: "Browser menu" })).toBeDefined());
+      await user.click(screen.getByRole("button", { name: "Browser menu" }));
+      await user.click(screen.getByTestId("browser-open-external"));
+      expect(externalOpened).toEqual(["https://github.com/cognivore/mcmonad", "https://github.com/cognivore/mcmonad"]);
+
+      link.remove();
+      optOut.remove();
+      await base.host.init.load("user", undefined);
+    } finally {
+      Reflect.deleteProperty(globalThis, "omfpOpenExternal");
       store.close();
     }
   });

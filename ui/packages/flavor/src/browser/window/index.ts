@@ -27,6 +27,35 @@ interface BuffersSnapshot {
 const SYNC_EVENT = "omfp:browser-buffers-sync";
 const OPEN_OMNIBAR_EVENT = "omfp:browser-open-omnibar";
 
+function openExternalUrl(url: string): void {
+  const nativeOpen = (window as Window & { omfpOpenExternal?: (href: string) => void }).omfpOpenExternal;
+  if (typeof nativeOpen === "function") {
+    nativeOpen(url);
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+function externalHttpLinkFromClick(event: MouseEvent): string | undefined {
+  if (event.defaultPrevented || event.button !== 0) return undefined;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return undefined;
+  const target = event.target;
+  if (!(target instanceof Element)) return undefined;
+  const anchor = target.closest("a[href]");
+  if (!(anchor instanceof HTMLAnchorElement)) return undefined;
+  if (anchor.hasAttribute("download") || anchor.closest("[data-omfp-external]") !== null) return undefined;
+  const rawHref = anchor.getAttribute("href")?.trim() ?? "";
+  if (!/^https?:\/\//i.test(rawHref)) return undefined;
+  try {
+    const parsed = new URL(rawHref, window.location.href);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined;
+    if (parsed.origin === window.location.origin) return undefined;
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
 function shortUrl(raw: string): string {
   try {
     const parsed = new URL(raw);
@@ -113,10 +142,18 @@ export default function initFlavorBrowser(omfp: InitApi) {
   const onVisible = () => {
     if (document.visibilityState === "visible") refresh();
   };
+  // UI-2090. Open ordinary external http(s) links tapped inside OMFP in the built-in browser by default.
+  const onDocumentClick = (event: MouseEvent) => {
+    const href = externalHttpLinkFromClick(event);
+    if (href === undefined) return;
+    event.preventDefault();
+    void openNewBuffer(href);
+  };
 
   window.addEventListener(SYNC_EVENT, onSync);
   window.addEventListener("focus", onFocus);
   document.addEventListener("visibilitychange", onVisible);
+  document.addEventListener("click", onDocumentClick, true);
   refresh();
 
   omfp.paletteProvider({
@@ -209,6 +246,22 @@ export default function initFlavorBrowser(omfp: InitApi) {
     },
   });
 
+  omfp.command({
+    id: "browser.open-external",
+    aliases: ["open-external"],
+    title: "Open current buffer in external browser or app",
+    description: "Hand off the active embedded browser buffer (or a given URL) to the system browser / native app",
+    freeArgs: true,
+    optionalArgs: true,
+    run: (args) => {
+      const explicit = args.join(" ").trim();
+      const target = explicit || snapshot.buffers.find((b) => b.id === snapshot.activeId)?.url;
+      if (target && /^https?:\/\//i.test(target)) {
+        openExternalUrl(target);
+      }
+    },
+  });
+
   omfp.bind({ keys: "Space B", command: "browser.buffers" });
 
   return () => {
@@ -216,6 +269,7 @@ export default function initFlavorBrowser(omfp: InitApi) {
     window.removeEventListener(SYNC_EVENT, onSync);
     window.removeEventListener("focus", onFocus);
     document.removeEventListener("visibilitychange", onVisible);
+    document.removeEventListener("click", onDocumentClick, true);
     listeners.clear();
   };
 }
