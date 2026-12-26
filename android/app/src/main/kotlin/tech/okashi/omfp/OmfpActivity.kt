@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
@@ -22,6 +23,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import android.webkit.WebView
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -102,6 +104,8 @@ class OmfpActivity : ComponentActivity(), WindowHost {
 
     private fun create(keptPlace: String?, keptWindow: String?) {
         WindowCompat.setDecorFitsSystemWindows(getWindow(), false)
+        // A debug build's pages can be inspected from a computer (chrome://inspect), a release's cannot.
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         settings = getSharedPreferences("omfp", MODE_PRIVATE)
         // A window opened on a place carries it; one the system brings back carries what it kept.
         place = (keptPlace ?: intent.getStringExtra(PLACE))?.let(WindowPlace::fromKept)
