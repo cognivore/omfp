@@ -167,6 +167,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- Structural search and edit, GitHub reads, and JSON filters now pass the host's current environment to their tools,
+  including variables set after startup.
 - A turn that Codex, Claude Code or Antigravity could not finish shows what the provider said, such as a used up limit
   and its reset, instead of a request to check the session and its sign-in. A used up Antigravity quota no longer looks
   like a finished answer, and Claude Code's own retries show while they wait.
