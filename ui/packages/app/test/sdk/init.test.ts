@@ -420,4 +420,26 @@ describe("init files", () => {
     await host.init.load("user", "/broken");
     expect(host.paletteProviders.list()).toEqual([]);
   });
+
+  // spec: UI-2088
+  test("window modules register browser augmenters that clean up on reload or setup failure", async () => {
+    const { host } = setup({
+      "/v1": module((omfp) => {
+        omfp.browserAugmenter({ id: "notes", title: "Notes", script: "window.__a = 1;" });
+      }),
+      "/v2": module((omfp) => {
+        omfp.browserAugmenter({ id: "notes", title: "Notes v2", script: "window.__a = 2;" });
+      }),
+      "/broken": module((omfp) => {
+        omfp.browserAugmenter({ id: "bad", title: "Bad", script: "" });
+        throw new Error("boom");
+      }),
+    });
+    await host.init.load("user", "/v1");
+    expect(host.browserAugmenters.list().map((a) => [a.id, a.title])).toEqual([["notes", "Notes"]]);
+    await host.init.load("user", "/v2");
+    expect(host.browserAugmenters.list().map((a) => [a.id, a.title])).toEqual([["notes", "Notes v2"]]);
+    await host.init.load("user", "/broken");
+    expect(host.browserAugmenters.list()).toEqual([]);
+  });
 });

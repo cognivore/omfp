@@ -19,6 +19,7 @@ import { type LayoutNode, parseLayout } from "../view/layout.ts";
 import type { ResolvedPanel, Views } from "../view/views.ts";
 import type { JobEventKind } from "../vm/jobs.ts";
 import { errorMessage } from "./actions.ts";
+import type { BrowserAugmenter } from "./browser-augmenters.ts";
 import { type Command, scopesAt } from "./commands.ts";
 import type { ComposerPart } from "./composer-parts.ts";
 import type { ContextMenu } from "./context-menu.ts";
@@ -138,6 +139,11 @@ export interface InitApi {
    * and optionally in global `All`-shelf search; returns its removal.
    */
   paletteProvider(provider: PaletteProvider): () => void;
+  /**
+   * Registers a pluggable page augmenter into OMFP's built-in multi-buffer browser (UI-2088); returns its removal
+   * and cleans up automatically when this init run ends.
+   */
+  browserAugmenter(augmenter: BrowserAugmenter): () => void;
   /** Binds keys over the defaults, the daemon's settings and the workspace's `ctx.keys.bind`; returns the removal of these bindings. */
   bind(bindings: InitBinding | readonly InitBinding[]): () => void;
   /**
@@ -586,6 +592,7 @@ export class InitFiles {
           }),
         ),
       paletteProvider: (provider) => this.#own(module, host.paletteProviders.register(provider)),
+      browserAugmenter: (augmenter) => this.#own(module, host.browserAugmenters.register(augmenter)),
       bind: (bindings) => {
         const entries: KeymapOverride[] = (Array.isArray(bindings) ? bindings : [bindings]).map(
           (binding: InitBinding) => ({

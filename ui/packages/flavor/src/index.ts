@@ -37,6 +37,7 @@
 
 import type { Context } from "@omfp/daemon/workspace";
 import { type ActivityOptions, activity } from "./activity.ts";
+import { type BrowserOptions, browserPlugin } from "./browser/index.ts";
 import { fileViewersPlugin } from "./file-viewers/index.ts";
 import { gitPlugin } from "./git.ts";
 import { type GithubOptions, github } from "./github.ts";
@@ -58,6 +59,18 @@ import { settings } from "./settings.ts";
 import { type WebOptions, web } from "./web.ts";
 import { type WidgetsOptions, widgets } from "./widgets.ts";
 
+export {
+  type BrowserBookmark,
+  type BrowserBuffer,
+  type BrowserBuffersSnapshot,
+  type BrowserCacheStats,
+  type BrowserOptions,
+  BrowserStore,
+  browserPlugin,
+  DEFAULT_BROWSER_HOME_URL,
+  DEFAULT_BROWSER_LAYOUT,
+  sanitizeBrowserUrl,
+} from "./browser/index.ts";
 export { fileViewersPlugin } from "./file-viewers/index.ts";
 export { gitPlugin } from "./git.ts";
 export { BINDINGS, type FlavorBinding } from "./keys.ts";
@@ -96,6 +109,7 @@ export interface FlavorOptions {
   longTasks?: boolean;
   predict?: boolean | PredictOptions;
   live?: boolean | LiveOptions;
+  browser?: boolean | BrowserOptions;
 }
 
 /** A part's options: `undefined` (default on) and `true` its defaults, an object those, `false` off. */
@@ -147,6 +161,8 @@ function apply(ctx: Context, options: FlavorOptions = {}): void {
   if (predictOptions !== undefined) ctx.plugin(predictPlugin, predictOptions);
   const liveOptions = optionsOf(options.live);
   if (liveOptions !== undefined) ctx.plugin(livePlugin, liveOptions);
+  const browserOptions = optionsOf(options.browser);
+  if (browserOptions !== undefined) ctx.plugin(browserPlugin, browserOptions);
 }
 
 /** The flavor: `ctx.plugin(flavor, options)`. */

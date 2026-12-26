@@ -1,0 +1,241 @@
+/**
+ * L4: built-in `omfp:browser` widget, pluggable `BrowserAugmenter` dispatch, and `buf` Command-K window module
+ * (`@omfp/flavor`, UI-2087, UI-2088, UI-2089).
+ *
+ * AI-generated text: model unavailable (not exposed by the harness); reasoning effort unavailable (not exposed by the harness).
+ */
+
+import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { act, cleanup, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { buildChoices, filterChoices, parsePaletteQuery } from "../../../app/src/frame/palette-model.ts";
+import { normalizePalettePrefix, registerBrowserAugmenter, WidgetScope } from "../../../app/src/sdk/index.ts";
+import { strings } from "../../../app/src/strings/index.ts";
+import { renderWithHost, testHost } from "../../../app/test/support/host.tsx";
+import { BrowserStore } from "../../src/browser/store.ts";
+import initFlavorBrowser from "../../src/browser/window/index.ts";
+import { BrowserWidget } from "../../src/widgets/browser/index.ts";
+import { BROWSER_RUNTIME_SCRIPT } from "../../src/widgets/browser/runtime-script.ts";
+import { widgetEntry } from "../../src/widgets.ts";
+
+const originalError = console.error.bind(console);
+const quiet = spyOn(console, "error");
+beforeAll(() => {
+  quiet.mockImplementation((...args: unknown[]) => {
+    if (!String(args[0]).includes("Iframe page loading is disabled")) {
+      originalError(...args);
+    }
+  });
+});
+afterAll(() => quiet.mockRestore());
+
+afterEach(() => {
+  cleanup();
+  Reflect.deleteProperty(globalThis, "__omfpWebViews");
+});
+
+function wireStore(store: BrowserStore) {
+  const base = testHost();
+  base.client.answers.set("user.call", (raw) => {
+    const { method, params } = raw as { method: string; params?: Record<string, unknown> };
+    switch (method) {
+      case "omfp.browser.buffers.list":
+        return store.listBuffers();
+      case "omfp.browser.buffers.open":
+        return store.openBuffer(params ?? {});
+      case "omfp.browser.buffers.update":
+        return store.updateBuffer(params as { id: string; url?: string; title?: string; searchText?: string });
+      case "omfp.browser.buffers.activate":
+        return store.activateBuffer(String(params?.id ?? ""));
+      case "omfp.browser.buffers.close":
+        return store.closeBuffer(String(params?.id ?? ""));
+      case "omfp.browser.bookmarks.list":
+        return { bookmarks: store.listBookmarks() };
+      case "omfp.browser.bookmarks.toggle":
+        return store.toggleBookmark(
+          String(params?.url ?? ""),
+          typeof params?.title === "string" ? params.title : undefined,
+        );
+      case "omfp.browser.cache.stats":
+        return store.cacheStats();
+      case "omfp.browser.cache.clear":
+        return store.clearCache(typeof params?.namespace === "string" ? params.namespace : undefined);
+      default:
+        throw new Error(`unexpected user.call ${method}`);
+    }
+  });
+  return base;
+}
+
+describe("omfp:browser", () => {
+  // spec: UI-2087, UI-2088
+  test("mounts persistent multi-buffer native WebViews, opens new windows as buffers, and routes augmenter RPCs", async () => {
+    expect((await import(widgetEntry("browser"))).default).toBe(BrowserWidget);
+    expect(strings.shell.frame.widgetTitles["omfp:browser"]).toBe("Browser");
+    // Guest runtime script parses cleanly as JS.
+    expect(() => new Function(BROWSER_RUNTIME_SCRIPT)).not.toThrow();
+
+    const posted: Array<{ id: string; payload: unknown }> = [];
+    Reflect.set(globalThis, "__omfpWebViews", {
+      command: () => {},
+      close: () => {},
+      post: (id: string, json: string) => {
+        posted.push({ id, payload: JSON.parse(json) as unknown });
+      },
+    });
+
+    const store = new BrowserStore(":memory:", "https://github.com/aciceri/omfp");
+    store.listBuffers();
+    const b2 = store.openBuffer({ url: "https://developer.mozilla.org/", title: "MDN Docs", activate: false });
+    try {
+      const base = wireStore(store);
+      const rpcCalls: Array<{ action: string; payload: unknown; url: string }> = [];
+      registerBrowserAugmenter(base.host, {
+        id: "demo-aug",
+        title: "Demo Augmenter",
+        script: "window.__demoAug = true;",
+        onRpc: (action, payload, ctx) => {
+          rpcCalls.push({ action, payload, url: ctx.url });
+          return { ok: true, echoed: payload };
+        },
+      });
+
+      const openedPalette: (readonly string[])[] = [];
+      base.host.commands.register({
+        id: "palette.open",
+        title: "Command palette",
+        run: (args) => {
+          openedPalette.push(args);
+        },
+      });
+
+      renderWithHost(
+        <WidgetScope value={{ instance: "browser", reference: "omfp:browser", workspaceId: "w1" }}>
+          <BrowserWidget />
+        </WidgetScope>,
+        base,
+      );
+
+      await waitFor(() => {
+        expect(screen.getAllByTestId("web-view-native").length).toBe(2);
+      });
+
+      const slots = screen.getAllByTestId("web-view-native");
+      const firstSlot = slots[0];
+      expect(firstSlot?.dataset.instanceKey).toMatch(/^omfp:browser:b_/);
+      const setup = JSON.parse(firstSlot?.dataset.setup ?? "{}") as { scripts?: string[]; windows?: boolean };
+      expect(setup.windows).toBe(true);
+      expect(setup.scripts?.some((s) => s.includes("window.__demoAug = true;"))).toBe(true);
+
+      // Clicking the buffer count button drops directly into Command-K `buf ` search.
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId("browser-buffers-btn"));
+      expect(openedPalette).toEqual([["buf "]]);
+
+      // Opening a new window from inside the guest creates buffer #3 under the same session.
+      act(() => {
+        firstSlot?.dispatchEvent(
+          new CustomEvent("omfp-web-view-open", {
+            detail: { url: "https://example.org/new-tab", userGesture: true },
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(screen.getAllByTestId("web-view-native").length).toBe(3);
+      });
+      expect(store.listBuffers().buffers.some((b) => b.url === "https://example.org/new-tab")).toBe(true);
+
+      // Guest RPC message dispatches to the registered BrowserAugmenter and posts `omfp:rpcResult` back.
+      act(() => {
+        firstSlot?.dispatchEvent(
+          new CustomEvent("omfp-web-view-message", {
+            detail: {
+              data: { kind: "omfp:rpc", id: 7, augmenterId: "demo-aug", action: "ping", payload: { n: 42 } },
+            },
+          }),
+        );
+      });
+      await waitFor(() => {
+        expect(posted.length).toBe(1);
+      });
+      expect(rpcCalls[0]?.action).toBe("ping");
+      expect(posted[0]?.payload).toEqual({ kind: "omfp:rpcResult", id: 7, result: { ok: true, echoed: { n: 42 } } });
+      expect(b2.buffer.num).toBe(2);
+    } finally {
+      store.close();
+    }
+  });
+
+  // spec: UI-2089
+  test("browser window module self-registers full-text searchable Buffers under `buf` and in global search", async () => {
+    const store = new BrowserStore(":memory:", "https://github.com/aciceri/omfp/pull/515");
+    const firstId = store.listBuffers().buffers[0]?.id ?? "";
+    store.updateBuffer({
+      id: firstId,
+      title: "OMFP Pull Request #515",
+      searchText: "Compact mobile chrome and self-registering palette providers for Vimperator buffers",
+    });
+    const second = store.openBuffer({ url: "https://developer.mozilla.org/ResizeObserver", title: "ResizeObserver" });
+    store.updateBuffer({
+      id: second.buffer.id,
+      searchText: "ResizeObserver reports changes to the dimensions of an Element content box",
+    });
+    try {
+      const base = testHost(undefined, {
+        importer: () => Promise.resolve({ default: initFlavorBrowser }),
+      });
+      base.client.answers.set("user.call", (raw) => {
+        const { method, params } = raw as { method: string; params?: Record<string, unknown> };
+        if (method === "omfp.browser.buffers.list") return store.listBuffers();
+        if (method === "omfp.browser.buffers.activate") return store.activateBuffer(String(params?.id ?? ""));
+        return store.listBuffers();
+      });
+
+      await base.host.init.load("user", "/flavor-browser-window");
+      await waitFor(() => {
+        const provider = base.host.paletteProviders.list().find((p) => p.id === "omfp-browser-buffers");
+        expect(provider).toBeDefined();
+        const items = typeof provider?.items === "function" ? provider.items() : (provider?.items ?? []);
+        expect(items.length).toBe(3); // 2 open buffers + "New browser buffer"
+      });
+
+      const providers = base.host.paletteProviders.list();
+      const prefixes = providers.flatMap((p) => {
+        const prefix = normalizePalettePrefix(p.prefix);
+        return prefix === undefined ? [] : [{ id: p.id, prefix }];
+      });
+      const choices = buildChoices({
+        commands: [],
+        scopes: [],
+        bindings: [],
+        threads: [],
+        workspaces: new Map(),
+        views: [],
+        providers,
+        recent: [],
+        phone: false,
+      });
+
+      // `buf` prefix searches open buffers by full page text and returns a snippet.
+      const bufHits = filterChoices(choices, parsePaletteQuery("buf Vimperator buffers", "all", prefixes), new Map());
+      expect(bufHits.map((h) => h.id)).toEqual([firstId]);
+      expect(bufHits[0]?.detail).toContain("Vimperator buffers");
+
+      // Global `All` search also finds buffers by full page text.
+      const globalHits = filterChoices(choices, parsePaletteQuery("Element content box", "all", prefixes), new Map());
+      expect(globalHits.map((h) => h.id)).toEqual([second.buffer.id]);
+
+      // Built-in Vimperator commands & Space B binding are registered.
+      expect(base.host.commands.resolve("buffers")?.id).toBe("browser.buffers");
+      expect(base.host.commands.resolve("bnew")?.id).toBe("browser.new-buffer");
+      expect(base.host.commands.resolve("bd")?.id).toBe("browser.close-buffer");
+      expect(base.host.init.getSnapshot().bindings.user).toContainEqual({
+        mode: "normal",
+        keys: "Space B",
+        command: "browser.buffers",
+      });
+    } finally {
+      store.close();
+    }
+  });
+});

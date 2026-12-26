@@ -39,7 +39,7 @@ ctx.plugin(flavor, {
 | `keys` | Vim-style moves (`j`/`k`, `g g`, `Ctrl-d`…), the `Space` leader and its groups, `] v`/`[ v`, `Alt-…` chords, readline keys in the composer: the "Flavor bindings" of omfp://keymap. | |
 | `settings` | omfp's own look: `ui.skin: "crush"`, `ui.theme: "synth"` (the core's are `boring` and `graphite`); `threads.autoResume: true`: interrupted turns resume by themselves (the core's is `false`, omfp://docs/settings); `threads.prewarm: 1`: one spare thread worker kept loaded (the core's is off). | |
 | `fileViewers` | Read-only previews in opened text files: Markdown, CSV/TSV tables and JSON/JSONC/YAML trees. With `false` these files open as source, with editing and diffs unchanged. | |
-| `widgets` | The ready widgets as `omfp:<name>` (omfp://docs/builtins): activity, background, canvas, changes, debug, jobs, mcp, rail, terminal, todos, tree, web, workspace. | `exclude` (names) |
+| `widgets` | The ready widgets as `omfp:<name>` (omfp://docs/builtins): activity, background, browser, canvas, changes, debug, jobs, mcp, rail, terminal, todos, tree, web, workspace. | `exclude` (names) |
 | `web` | `https://` and `http://` for agents' `read`: a page as Markdown (omfp://docs/uris). | `private`, `timeoutMs`, `maxBytes`, `maxRedirects`, `cacheSize`, `cacheTtlMs`, `userAgent`, `readability` |
 | `git` | A Git provider for file search, base diffs against HEAD, and path completion, plus the `git.roots` workspace method for `omfp:changes`. | |
 | `github` | `pr://` and `issue://` for agents' `read`, through the user's `gh`. | `gh`, `git`, `remotes`, `hosts`, `timeoutMs`, `listLimit` |
@@ -47,6 +47,7 @@ ctx.plugin(flavor, {
 | `activity` | The log of what agents did through omfp (`omfp:activity`), as the workspace method `activity.list` (`workspace.call`). | `keep` (entries kept, 10000) |
 | `predict` | The composer's word completion from the user's sent prompts, as the workspace methods `prompts.predict_word` and `prompts.predict_word_feedback`. | `learnChars` (characters learned per request, 64000) |
 | `live` | Live voice: the composer's mic, the live panel, `:live`, `:mute` and `:voice <voice>`; a call with Codex realtime (your `openai-codex` login) that hands what you ask to the thread's agent. It runs daemon-wide in the user's own host and ends with its window, its thread or the daemon. | `voice` (the calls' voice, `sol`), `endpoint` (`{ baseUrl, apiKey? }`: an OpenAI Realtime compatible server instead of Codex; default from `OMFP_LIVE_ENDPOINT`, `OMFP_LIVE_API_KEY`) |
+| `browser` | Built-in Vimperator-style multi-buffer browser (`omfp:browser` and `browser` view) with daemon-wide SQLite buffer & bookmark persistence, full-text `buf` Command-K search across every view, `:buffers`/`:bnew`/`:bd`, `Space B`, isolated Page Assist (`omfp.browser.pageAssist`), and pluggable `omfp.browserAugmenter` support. | `homeUrl` (initial URL, default `https://github.com`), `view` (layout or `false`), `title` (`"Browser"`) |
 
 Your own declarations after `ctx.plugin(flavor)` win: `ctx.settings({ ui: { theme: "nord" } })`, `ctx.keys.bind(…)` of
 the same keys, `ctx.views.define("default", …)`, `ctx.shell.slot("left", "./widgets/my-column")`. A workspace's init
@@ -56,7 +57,7 @@ is chosen. So does a slot it fills with a module path (`ctx.shell.slot("left", "
 widget `shell.left`.
 
 Each part is also a plugin of its own, for a fork that picks some: `layoutPlugin`, `keysPlugin`, `settingsPlugin`,
-`widgetsPlugin`, `fileViewersPlugin`, `webPlugin`, `gitPlugin`, `githubPlugin`, `readersPlugin`, `activityPlugin`, `predictPlugin`, `livePlugin` and
+`widgetsPlugin`, `fileViewersPlugin`, `webPlugin`, `gitPlugin`, `githubPlugin`, `readersPlugin`, `activityPlugin`, `predictPlugin`, `livePlugin`, `browserPlugin` and
 `longTasksPlugin` (`ctx.plugin(webPlugin, { private: false })`). `web`, `github`, `readers`, `activity`, `predict` and
 `longTasks` load in workspace hosts only (`inject: ["omfp"]`), `live` in the user's own host only (`inject: ["auth"]`); `activity` and
 `predict` keep their data in their `ctx.dataDir` (`<data>/workspaces/<id>/plugins/flavor-activity|flavor-predict/`). The exports `BINDINGS`,

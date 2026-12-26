@@ -25,6 +25,7 @@ import {
   type Workspace,
 } from "@omfp/protocol";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { BrowserAugmenter } from "./browser-augmenters.ts";
 import type { Command } from "./commands.ts";
 import type { ContextMenu } from "./context-menu.ts";
 import type { Snapshot } from "./frame-store.ts";
@@ -351,6 +352,17 @@ export function usePaletteProvider(provider: PaletteProvider): void {
 /** Registers `provider` in `host`'s palette provider registry until the returned function is called (UI-2085). */
 export function registerPaletteProvider(host: OmfpHost, provider: PaletteProvider): () => void {
   return host.paletteProviders.register(provider);
+}
+
+/** The browser augmenters currently registered in this window (UI-2088). */
+export function useBrowserAugmenters(): readonly BrowserAugmenter[] {
+  const { browserAugmenters } = useHost();
+  return useSyncExternalStore(browserAugmenters.subscribe, () => browserAugmenters.list());
+}
+
+/** Registers a pluggable page augmenter in `host`'s browser augmenter registry until disposed (UI-2088). */
+export function registerBrowserAugmenter(host: OmfpHost, augmenter: BrowserAugmenter): () => void {
+  return host.browserAugmenters.register(augmenter);
 }
 
 /**

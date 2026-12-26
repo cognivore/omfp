@@ -926,6 +926,7 @@ export const shell = {
       "omfp:mcp": "MCP servers",
       "omfp:terminal": "Terminal",
       "omfp:web": "Web",
+      "omfp:browser": "Browser",
     } as Readonly<Record<string, string>>,
   },
   /** The narrow and mobile frame (UI-200..UI-205). */

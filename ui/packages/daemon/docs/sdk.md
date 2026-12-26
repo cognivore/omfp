@@ -15,6 +15,8 @@ AI-assisted updates to draft state by OpenAI Codex (GPT-6). Reasoning effort una
 | `useCommand(command)` | Registers a `:` command while mounted (omfp://docs/keys). |
 | `usePaletteProvider(provider)` | Self-registers a searchable entity provider in the command palette (`id`, `title`, optional `prefix`, `includeInGlobal`, `icon`, `emptyHint`, `items`, `subscribe`) while mounted; typing `<prefix>` drops into its search, and `includeInGlobal: true` also searches its items (including full-text `searchText`) on the `All` shelf. |
 | `registerPaletteProvider(host, provider)` | Outside React, registers a palette provider on `host` until the returned disposer is called. |
+| `useBrowserAugmenters()` | The pluggable page augmenters currently registered into `omfp:browser` in this window. |
+| `registerBrowserAugmenter(host, augmenter)` | Outside React, registers a browser augmenter (`id`, `title`, `script`, optional `onRpc`, `onEvent`) on `host` until disposed. |
 | `useContextMenu({ on, items })` | Adds context menu items while mounted (omfp://docs/keys). |
 | `SCOPE_ATTRIBUTE` | `"data-omfp-scope"`: put it on your root to own the commands registered with that `scope`. |
 

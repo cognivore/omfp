@@ -394,6 +394,11 @@ export {
 export { chooseView, useActiveView, useViewChoicesUpkeep } from "./active-view.ts";
 export { type Answer, type CardInfoScope, CardScope, useAnswer } from "./answer.ts";
 export { type Background, useBackground, useBackgroundBadge, useRunningInBackground } from "./background.ts";
+export {
+  type BrowserAugmenter,
+  type BrowserAugmenterContext,
+  BrowserAugmenters,
+} from "./browser-augmenters.ts";
 export { CardWidget, type CardWidgetProps, CardWidgetScope } from "./card.tsx";
 export { changeRunsKey, useChangeRuns } from "./change-runs.ts";
 export { type Clock, ClockContext, useClock, useTickingClock } from "./clock.ts";
@@ -453,10 +458,12 @@ export {
 export type { FrameScheduler, ModelSource, Snapshot } from "./frame-store.ts";
 export {
   type CallState,
+  registerBrowserAugmenter,
   registerCommand,
   registerPaletteProvider,
   supports,
   useAnnounce,
+  useBrowserAugmenters,
   useCall,
   useCommand,
   useConnection,
