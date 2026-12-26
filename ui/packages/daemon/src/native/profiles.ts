@@ -164,16 +164,14 @@ export function machine(configDir: string | undefined, cwd: string): Machine {
             "Cannot use harnesses.json. No profile was selected. Set claudeConfigDir to an existing directory owned by the daemon user with mode 0700. Use the directory itself, without a symlink.",
           );
       }
-      const privateStorage = installations[kind].privateStorage;
+      const environment = installations[kind].environment;
       if (
-        privateStorage &&
-        (owner.uid !== process.getuid?.() ||
-          (owner.mode & 0o077) !== 0 ||
-          (entryInfo && (!entryInfo.isDirectory() || entryInfo.uid !== owner.uid)))
+        environment &&
+        (owner.uid !== process.getuid?.() || (entryInfo && (!entryInfo.isDirectory() || entryInfo.uid !== owner.uid)))
       )
         throw new RpcFailure(
           "conflict",
-          "Cannot use harnesses.json. Antigravity needs a private file store. No profile was selected. Use a home owned by the daemon user with mode 0700 and a local .gemini directory owned by that user.",
+          "Cannot use harnesses.json. Antigravity needs a local home owned by the daemon user and a local .gemini directory owned by that user. No profile was selected.",
         );
       const store = entryInfo ? realpathSync(selected) : selected;
       const key = `${kind}:${store}`;
@@ -212,7 +210,7 @@ export function machine(configDir: string | undefined, cwd: string): Machine {
             node: config.node,
           });
           const revision = createHash("sha256")
-            .update(JSON.stringify([identity, project, { ...launch, privateStorage }]))
+            .update(JSON.stringify([identity, project, { ...launch, environment }]))
             .digest("hex");
           return Object.freeze({ version: 1, identity, revision });
         };

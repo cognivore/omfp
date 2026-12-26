@@ -12,6 +12,7 @@ import type { AvailableModel } from "@omfp/protocol";
 import {
   type AcpSelect,
   acpChoices,
+  allCodexModels,
   antigravityModel,
   claudeModels,
   claudeSettings,
@@ -49,9 +50,12 @@ async function claude({ sdk, command, cwd, env, model }: Request): Promise<Avail
   });
   if (!isObject(query) || typeof query.initializationResult !== "function") throw new Error("no session");
   const init: unknown = await query.initializationResult();
+  let listed: unknown = isObject(init) ? init.models : undefined;
+  if ((!Array.isArray(listed) || listed.length === 0) && typeof query.supportedModels === "function")
+    listed = await query.supportedModels().catch(() => undefined);
   const settings: unknown = typeof query.getSettings === "function" ? await query.getSettings() : undefined;
   done.resolve();
-  return claudeModels(isObject(init) ? init.models : undefined, claudeSettings(settings));
+  return claudeModels(listed, claudeSettings(settings));
 }
 
 async function codex({ command, cwd, env, model }: Request): Promise<AvailableModel[]> {
@@ -63,13 +67,13 @@ async function codex({ command, cwd, env, model }: Request): Promise<AvailableMo
     });
     rpc.send({ method: "initialized" });
     const [listed, read] = await Promise.all([
-      rpc.ask("model/list", {}, 20_000),
+      allCodexModels((params) => rpc.ask("model/list", params, 20_000)),
       rpc.ask("config/read", { cwd }).catch(() => undefined),
     ]);
     const config = isObject(read?.config) ? read.config : {};
     const chosen = model ?? text(config.model);
     const effort = text(config.model_reasoning_effort);
-    return codexModels(listed.data, { ...(chosen && { model: chosen }), ...(effort && { effort }) });
+    return codexModels(listed, { ...(chosen && { model: chosen }), ...(effort && { effort }) });
   } finally {
     await rpc.close();
   }
