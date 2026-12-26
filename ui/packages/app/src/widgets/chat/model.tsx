@@ -385,6 +385,15 @@ export function DraftSwitcher({ draft }: { draft: DraftThread }): ReactNode {
 
   const offered = useSupports("harnesses.models");
   const answered = useCall("harnesses.models", harness && offered ? { workspaceId, offer: harness.offer } : null);
+  const connected = useSnapshot((s) => s.connection.kind === "connected");
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const recovered = !wasConnected.current && connected;
+    wasConnected.current = connected;
+    if (!recovered) return;
+    if (native && listed.error !== undefined && !listed.refreshing) listed.refresh();
+    if (harness !== undefined && offered && answered.error !== undefined && !answered.refreshing) answered.refresh();
+  }, [connected, native, listed, harness, offered, answered]);
   const piDetails = useThreadDetails(undefined, pi && harness === undefined);
   const models = harness
     ? decodeModels(answered.data).map(modelOption).map(nativeOption)

@@ -137,6 +137,62 @@ describe("the app in the visual viewport", () => {
     }
   });
 
+  // spec: UI-1863
+  test("a late pan on the next paint and returning to the page both reset the scroll", async () => {
+    viewport.height = 363;
+    viewport.dispatchEvent(new Event("resize"));
+    // iOS WebKit can pan the visual viewport on the next frame after layout shifts around a focused field.
+    viewport.offsetTop = 64;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    expect(viewport.offsetTop).toBe(0);
+    viewport.offsetTop = 48;
+    window.dispatchEvent(new Event("pageshow"));
+    expect(viewport.offsetTop).toBe(0);
+    viewport.offsetTop = 32;
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(viewport.offsetTop).toBe(0);
+  });
+
+  // spec: UI-1864
+  test("small vertical jitter on a button stays a tap; a real drag still holds the page", () => {
+    const button = document.createElement("button");
+    document.body.append(button);
+    const send = (type: string, dy: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperties(event, {
+        touches: { value: [{ clientX: 200, clientY: 200 + dy }] },
+        timeStamp: { value: 1000 },
+      });
+      button.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    send("touchstart", 0);
+    expect(send("touchmove", 3)).toBe(false);
+    expect(send("touchmove", 40)).toBe(true);
+  });
+
+  // spec: UI-1867
+  test("refocusing a field within the close window cancels the pending keyboard clear", async () => {
+    const root = document.documentElement;
+    Object.defineProperty(root, "clientHeight", { configurable: true, value: 654 });
+    const app = Object.assign(document.createElement("div"), { className: "omfp-app" });
+    const field = document.createElement("textarea");
+    app.append(field);
+    document.body.append(app);
+    try {
+      field.focus();
+      viewport.height = 363;
+      viewport.dispatchEvent(new Event("resize"));
+      expect(root.getAttribute("data-keyboard")).toBe("open");
+      field.blur();
+      field.focus();
+      await Bun.sleep(550);
+      expect(root.getAttribute("data-keyboard")).toBe("open");
+    } finally {
+      Reflect.deleteProperty(root, "clientHeight");
+    }
+  });
+
   test("following ends: the height and the listeners go", () => {
     stop();
     viewport.offsetTop = 291;
@@ -192,5 +248,7 @@ describe("the keyboard's state", () => {
     const ios = { screen: 402, held: "landscape" } as const;
     expect(keyboardState({ ...reading, height: 126, full: 382, ios })).toEqual(["open", "tight"]);
     expect(keyboardState({ ...reading, height: 195, full: 382, ios })).toEqual(["open", "tight", "covered"]);
+    // With iOS's 58 px bar of field arrows uncounted, 225 px leaves only 167 px (< 200 px) for the app.
+    expect(keyboardState({ ...reading, height: 225, full: 382, ios })).toEqual(["open", "tight", "covered"]);
   });
 });

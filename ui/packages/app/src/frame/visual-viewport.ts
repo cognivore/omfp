@@ -10,6 +10,8 @@
 const KEYBOARD_MIN = 150;
 /** Under this height (px) the app has room for the composer, but not for the bars around the conversation. */
 const TIGHT_BELOW = 200;
+/** Height (px) reserved above iOS's uncounted bar of field arrows (matches `:root[data-keyboard~="covered"]`). */
+const ACCESSORY_BAR = 58;
 /** Zoomed in further than this, the user pans the page on purpose. */
 const ZOOMED = 1.01;
 /**
@@ -24,6 +26,8 @@ const IPAD_FROM = 700;
 const KEYBOARD_CLOSES = 500;
 /** A drag on a text field that begins this long (ms) after the press moves the caret. */
 const LONG_PRESS = 350;
+/** Finger movement (px) tolerated on a button before a vertical move counts as a page drag instead of tap jitter. */
+const TAP_SLOP = 6;
 
 export interface ViewportReading {
   /** The height the user sees (px), as if the page was not zoomed. */
@@ -61,10 +65,11 @@ export function keyboardState({ height, full, editing, ios }: ViewportReading): 
   if (!editing || full - height < KEYBOARD_MIN) {
     return [];
   }
+  const covered = ios !== undefined && ios.screen - height < COUNTED_OVER[ios.held];
   return [
     "open",
-    ...(height < TIGHT_BELOW ? ["tight"] : []),
-    ...(ios !== undefined && ios.screen - height < COUNTED_OVER[ios.held] ? ["covered"] : []),
+    ...((covered ? height - ACCESSORY_BAR : height) < TIGHT_BELOW ? ["tight"] : []),
+    ...(covered ? ["covered"] : []),
   ];
 }
 
@@ -106,9 +111,13 @@ function holdPage(zoomed: () => boolean, signal: AbortSignal): void {
     (event) => {
       const [touch] = event.touches;
       if (start !== undefined && touch !== undefined && event.target instanceof Element) {
-        // The browser takes a drag for good at its first move: so is this decided there.
+        // The browser takes a drag for good at its first move: so is this decided there. On a button, small thumb
+        // jitter stays a tap so `preventDefault()` on `touchmove` does not drop the click on iOS.
         const dx = touch.clientX - start.x;
         const dy = touch.clientY - start.y;
+        if (event.target.closest("button, a, [role=button]") !== null && Math.hypot(dx, dy) < TAP_SLOP) {
+          return;
+        }
         const caret = isField(event.target) && event.timeStamp - start.at > LONG_PRESS;
         held =
           Math.abs(dy) > Math.abs(dx) &&
@@ -154,19 +163,45 @@ export function followVisualViewport(viewport: VisualViewport): () => void {
     settle();
   };
   /** The app is no taller than what is seen: whatever iOS panned to show the field hides a part of it. */
-  const settle = () => {
+  let settleFrame: number | undefined;
+  const settleNow = () => {
     if (!zoomed() && (window.scrollY !== 0 || viewport.offsetTop > 0)) {
       window.scrollTo(0, 0);
     }
+  };
+  const settle = () => {
+    settleNow();
+    if (settleFrame !== undefined) {
+      cancelAnimationFrame(settleFrame);
+    }
+    settleFrame = requestAnimationFrame(() => {
+      settleFrame = undefined;
+      settleNow();
+    });
   };
   let closing: ReturnType<typeof setTimeout> | undefined;
   update();
   viewport.addEventListener("resize", update, { signal });
   viewport.addEventListener("scroll", settle, { signal });
   window.addEventListener("scroll", settle, { signal });
+  window.addEventListener("pageshow", update, { signal });
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.visibilityState === "visible") {
+        update();
+      }
+    },
+    { signal },
+  );
   document.addEventListener(
     "focusin",
-    (event) => event.target instanceof Element && isField(event.target) && update(),
+    (event) => {
+      if (event.target instanceof Element && isField(event.target)) {
+        clearTimeout(closing);
+        update();
+      }
+    },
     {
       signal,
     },
@@ -184,6 +219,9 @@ export function followVisualViewport(viewport: VisualViewport): () => void {
   return () => {
     done.abort();
     clearTimeout(closing);
+    if (settleFrame !== undefined) {
+      cancelAnimationFrame(settleFrame);
+    }
     root.removeAttribute("data-keyboard");
     root.style.removeProperty("--vvh");
   };
