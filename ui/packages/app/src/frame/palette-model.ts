@@ -233,7 +233,9 @@ function tagged(item: Choice): Choice {
 }
 /** Prefer contiguous matches. Short fuzzy matches only apply to names, never a long description. */
 function score(item: Choice, query: Query, fuzzy: boolean) {
-  let sum = 0;
+  // UI-2081. A whole tag goes before one that only starts so.
+  const own = item.kind === "thread" ? item.tags : none;
+  let sum = query.tags.filter((tag) => tag !== "" && !own.includes(tag)).length;
   for (const { word, literal } of query.terms) {
     if (item.names.includes(word)) continue;
     if (item.names.some((n) => n.startsWith(word))) sum += 1;

@@ -115,6 +115,22 @@ test("only a search that starts with # finds threads by tag, archived ones inclu
   expect(find("#work")).toEqual(["a", "c"]);
   expect(find("#")).toEqual(["a", "b", "c"]);
   expect(find("#none")).toEqual([]);
+  const similar = buildChoices({
+    commands: [],
+    scopes: [],
+    bindings: [],
+    threads: [
+      thread("newer", "Fair", "w", { tags: ["workshop"], updatedAt: 2 }),
+      thread("older", "Tax", "w", { tags: ["work"], updatedAt: 1 }),
+    ],
+    workspaces: new Map(),
+    views: [],
+    recent: [],
+    phone: false,
+  });
+  const ranked = (text: string) => filterChoices(similar, parsePaletteQuery(text, "all"), new Map()).map((i) => i.id);
+  expect(ranked("#work")).toEqual(["older", "newer"]);
+  expect(ranked("#wor")).toEqual(["newer", "older"]);
   // The words beside the tags also search the conversations, and only those of tagged threads.
   expect(parsePaletteQuery("#fav rounding error", "all").words).toBe("rounding error");
   expect(parsePaletteQuery("#fav", "all").words).toBe("");
