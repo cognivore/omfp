@@ -92,14 +92,21 @@ class OmfpActivity : ComponentActivity(), WindowHost {
 
     private val addressChanged = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> if (key == ADDRESS) show() }
 
+    /** What the system kept across a restart of the device, when it has any: Android then starts the window here. */
+    private var acrossRestart: PersistableBundle? = null
+
     override fun onCreate(savedInstanceState: Bundle?, persistentState: PersistableBundle?) {
+        acrossRestart = persistentState
+        // Android's own goes on to the other `onCreate`, which makes the window, once.
         super.onCreate(savedInstanceState, persistentState)
-        create(savedInstanceState?.getString(PLACE) ?: persistentState?.getString(PLACE), savedInstanceState?.getString(WINDOW) ?: persistentState?.getString(WINDOW))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (!::root.isInitialized) create(savedInstanceState?.getString(PLACE), savedInstanceState?.getString(WINDOW))
+        create(
+            savedInstanceState?.getString(PLACE) ?: acrossRestart?.getString(PLACE),
+            savedInstanceState?.getString(WINDOW) ?: acrossRestart?.getString(WINDOW),
+        )
     }
 
     private fun create(keptPlace: String?, keptWindow: String?) {
