@@ -109,6 +109,8 @@ test.each([
       });
       expect(saved.harness).toEqual(profile.identity);
       expect(saved.agentMethods).toEqual([
+        "thread.models",
+        "thread.set_model",
         "thread.thinking_levels",
         "thread.set_thinking",
         "thread.queue.remove",
@@ -151,7 +153,7 @@ test.each([
       expect(c.model.thread(threadId)?.state.transcript.map((t) => t.message)).toEqual(transcript);
       expect(c.model.index.threads.get(threadId)?.harness).toEqual(profile.identity);
       expect(c.model.thread(threadId)?.state.session?.session_id).toBe(id);
-      await expect(c.call("thread.models", { threadId })).rejects.toThrow(/does not offer/);
+      await expect(c.call("thread.tree", { threadId })).rejects.toThrow(/does not offer/);
       await expect(c.call("thread.queue.promote", { threadId, message: "stale" })).rejects.toMatchObject({
         failure: { error: { code: "conflict" } },
       });
