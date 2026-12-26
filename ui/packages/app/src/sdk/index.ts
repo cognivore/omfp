@@ -57,11 +57,13 @@ export {
   interruptAction,
   isBlank,
   isBusy,
+  isShellWithFiles,
   keyAction,
   type Modifiers,
   preferredNewlineKey,
   preferredQueueKey,
   preferredSendKey,
+  promptText,
   queueKeys,
   queueModifier,
   restoreCleared,
@@ -447,6 +449,7 @@ export {
   OPEN_FILES,
   openFile,
   type SaveResult,
+  uploadFile,
   useFile,
   useFileTabs,
   useFileUrl,
@@ -509,6 +512,7 @@ export type {
 export { Layout, type ViewEntry, type ViewOrigin, type ViewSpec } from "./init-views.ts";
 export { type JobActions, type Jobs, jobActions, useJobs } from "./jobs.ts";
 export {
+  type AttachedFile,
   AUTH_REVISION,
   CLOSE_THREAD,
   type CloseRequest,

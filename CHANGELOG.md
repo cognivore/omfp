@@ -16,6 +16,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Attach any file to a message, such as a zip, a PDF or a log: pick it with the plus button, paste it or drop it. omfp
+  keeps a copy of up to 2 GiB on the daemon's machine, in `uploads` of its data directory, and tells the agent where it
+  is. Only images could be attached before. Copies stay until you delete them.
 - User-served custom fonts (`ui.fonts.faces` and `ui.fonts.sans` in `init.ts`): declare `.woff2`, `.woff`, `.ttf` or
   `.otf` font files (under `~/.config/omfp/fonts/`, `~/…` or `/…`) to serve them immutably at `/user-fonts/<id>` with
   `/user-fonts.css` and live `<style data-omfp-fonts>` updates across every theme, skin, desktop window and phone.
