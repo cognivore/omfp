@@ -27,7 +27,7 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 }
 
 /// A native guest `WKWebView` supporting focus tracking (UI-688) and reserved hardware keyboard shortcuts (UI-1611).
-final class GuestWebView: WKWebView {
+final class GuestWebView: BarlessWebView {
     var onFocusChange: ((Bool) -> Void)?
     var onShortcutCheck: ((UIKey) -> Bool)?
     private var heldKeys: Set<String> = []
