@@ -9,7 +9,7 @@ import { RpcFailure } from "../rpc.ts";
 import { admission, type NativeOptions } from "./account.ts";
 import { Approvals, type Decision } from "./approvals.ts";
 import { Cards } from "./cards.ts";
-import { codexModels, inUse, levelFor } from "./catalog.ts";
+import { allCodexModels, codexModels, inUse, levelFor } from "./catalog.ts";
 import { type NativeChoices, type Session, type Turn, unknownLevel } from "./conversation.ts";
 import { requireTools } from "./readiness.ts";
 import { type Incoming, lost, requests } from "./requests.ts";
@@ -279,8 +279,11 @@ export async function openCodex(options: NativeOptions, resume: string | undefin
       activeEffort = info.reasoningEffort.trim();
     else if (typeof thread.reasoningEffort === "string" && thread.reasoningEffort.trim())
       activeEffort = thread.reasoningEffort.trim();
-    const listed = await rpc.ask("model/list", {}).catch(() => undefined);
-    models = codexModels(listed?.data, activeModel === undefined ? {} : { model: activeModel });
+    const listed = await allCodexModels((params) => rpc.ask("model/list", params)).catch(() => undefined);
+    models = codexModels(listed, {
+      ...(activeModel !== undefined && { model: activeModel }),
+      ...(activeEffort !== undefined && { effort: activeEffort }),
+    });
     activeModel ??= models.find((model) => model.isDefault)?.id;
   } catch (error) {
     const resources = new NativeResources();

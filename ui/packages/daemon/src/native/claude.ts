@@ -219,7 +219,11 @@ export async function openClaude(
     );
     models = claudeModels(listed, settled);
     activeModelId = claudeModelId(listed, activeModelId ?? settled.model);
-    currentLevel = settled.effort;
+    currentLevel =
+      options.thinkingLevel ??
+      (activeModelId ? settled.modelEfforts?.[activeModelId] : undefined) ??
+      settled.appliedEffort ??
+      settled.effort;
     // Ask the installed CLI to apply this mode before releasing any input.
     await query.setPermissionMode(mode);
     await check(() => undefined);

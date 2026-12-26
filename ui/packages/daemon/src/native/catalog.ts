@@ -45,16 +45,32 @@ function entry(
 export interface Settled {
   readonly model?: string;
   readonly effort?: string;
+  readonly appliedEffort?: string;
+  readonly modelEfforts?: Readonly<Record<string, string>>;
 }
 
-/** What Claude Code's settings resolve to: the model and effort a session without a choice runs with. */
+/** What Claude Code's settings resolve to: the model, global effort, and per-model effort defaults. */
 export function claudeSettings(raw: unknown): Settled {
   if (!isObject(raw)) return {};
   const applied = isObject(raw.applied) ? raw.applied : undefined;
   const effective = isObject(raw.effective) ? raw.effective : undefined;
-  const effort = said(applied?.effort) ?? said(effective?.effortLevel);
+  const appliedEffort = said(applied?.effort);
+  const effort = said(effective?.effortLevel) ?? appliedEffort;
   const model = said(applied?.model) ?? said(effective?.model);
-  return { ...(effort === undefined ? {} : { effort }), ...(model === undefined ? {} : { model }) };
+  const rawModelSettings = isObject(effective?.modelSettings) ? effective.modelSettings : undefined;
+  const modelEfforts: Record<string, string> = {};
+  if (rawModelSettings) {
+    for (const [id, value] of Object.entries(rawModelSettings)) {
+      const level = isObject(value) ? said(value.effortLevel) : undefined;
+      if (level !== undefined) modelEfforts[id] = level;
+    }
+  }
+  return {
+    ...(effort === undefined ? {} : { effort }),
+    ...(appliedEffort === undefined ? {} : { appliedEffort }),
+    ...(model === undefined ? {} : { model }),
+    ...(Object.keys(modelEfforts).length > 0 ? { modelEfforts } : {}),
+  };
 }
 
 /**
@@ -78,7 +94,13 @@ export function claudeModels(raw: unknown, settled: Settled = {}): AvailableMode
       item.supportsEffort === false || !Array.isArray(item.supportedEffortLevels)
         ? []
         : distinct(item.supportedEffortLevels);
-    const fallback = settled.effort !== undefined && levels.includes(settled.effort) ? settled.effort : "high";
+    const candidates = [
+      settled.modelEfforts?.[id],
+      id === standard ? settled.appliedEffort : undefined,
+      settled.effort,
+      "high",
+    ];
+    const fallback = candidates.find((level): level is string => level !== undefined && levels.includes(level));
     models.set(
       id,
       entry("claude", id, said(item.displayName) ?? value, levels, fallback, {
@@ -89,6 +111,26 @@ export function claudeModels(raw: unknown, settled: Settled = {}): AvailableMode
     );
   }
   return [...models.values()];
+}
+
+const MAX_CODEX_MODEL_PAGES = 16;
+
+/** Reads every page of Codex's `model/list`, bounded against a cursor loop. */
+export async function allCodexModels(
+  ask: (params: Record<string, unknown>) => Promise<Record<string, unknown>>,
+): Promise<unknown[]> {
+  const items: unknown[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_CODEX_MODEL_PAGES; page++) {
+    const reply = await ask(cursor === undefined ? {} : { cursor });
+    if (Array.isArray(reply.data)) items.push(...reply.data);
+    const next = said(reply.nextCursor);
+    if (next === undefined || seen.has(next)) break;
+    seen.add(next);
+    cursor = next;
+  }
+  return items;
 }
 
 /** Codex's `model/list`; hidden models are its own to use. `settled` is the account's configuration. */

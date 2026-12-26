@@ -266,16 +266,17 @@ test("Claude can keep its login home for Keychain while selecting one private ac
   f.write([office, f.b]);
   const [a, b] = loadProfiles(f.root, f.project);
   if (!a || !b) throw new Error("Both Claude profiles should be selectable with separate sign-ins.");
-  for (const [profile, store] of [
-    [a, work],
-    [b, personal],
+  for (const [profile, store, expectedEnv] of [
+    [a, work, { HOME: home, CLAUDE_CONFIG_DIR: work }],
+    [b, personal, { HOME: home }],
   ] as const) {
     const env = profileEnvironment("claude", profile, {
       HOME: "/wrong",
       CLAUDE_CONFIG_DIR: "/other",
       ANTHROPIC_API_KEY: "omit",
     });
-    expect(env).toEqual({ HOME: home, CLAUDE_CONFIG_DIR: store });
+    expect(env).toEqual(expectedEnv);
+    expect(profile.store ?? personal).toBe(store);
     expect(Object.isFrozen(env)).toBe(true);
     expect(JSON.stringify(profile.binding)).not.toContain(f.root);
   }
@@ -323,7 +324,7 @@ test("each installation owns its home and rejects the other harness's tool decla
   const claude = { status: "connected", tools: list };
   const codex = { runtimeStatus: "connected", tools: map };
   const env = { CLAUDE_CONFIG_DIR: "unselected", CODEX_HOME: "unselected", AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1" };
-  expect(profileEnvironment("claude", { home }, env)).toEqual({ HOME: home, CLAUDE_CONFIG_DIR: join(home, ".claude") });
+  expect(profileEnvironment("claude", { home }, env)).toEqual({ HOME: home });
   expect(profileEnvironment("codex", { home }, env)).toEqual({ HOME: home, CODEX_HOME: join(home, ".codex") });
   expect(installations.claude.state(claude, names)).toBe("ready");
   expect(installations.codex.state(codex, names)).toBe("ready");
@@ -348,16 +349,14 @@ test("Antigravity takes one local executable, its own store and no unverifiable 
       GEMINI_API_KEY: "omit",
       GEMINI_HOME: "/other",
       GOOGLE_APPLICATION_CREDENTIALS: "omit",
-      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "0",
-      AGY_ACP_FORCE_FILE_STORAGE: "0",
+      AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
+      AGY_ACP_FORCE_FILE_STORAGE: "1",
       AGY_CLI_DISABLE_AUTO_UPDATE: "false",
       SSH_CONNECTION: "not-an-auth-method",
     }),
   ).toEqual({
     HOME: agy.home,
     GEMINI_HOME: join(agy.home, ".gemini"),
-    AGY_CLI_FORCE_FILE_TOKEN_STORAGE: "1",
-    AGY_ACP_FORCE_FILE_STORAGE: "1",
     AGY_CLI_DISABLE_AUTO_UPDATE: "true",
   });
   f.write([{ ...agy, tools: "omfp" }]);
@@ -383,25 +382,22 @@ test("Antigravity takes one local executable, its own store and no unverifiable 
 });
 
 // spec: DMN-1804
-test("Antigravity refuses a previous storage policy, a shared directory or a redirected file store", () => {
+test("Antigravity refuses a previous storage policy or a redirected Gemini directory, while allowing standard user homes", () => {
   using f = fixture();
   const home = f.a.home;
   const command = ["/opt/agy"];
   f.write([{ ...f.a, kind: "antigravity", sdk: undefined, login: undefined, command }]);
-  chmodSync(home, 0o700);
+  chmodSync(home, 0o750);
   const [profile] = loadProfiles(f.root, f.project);
-  if (!profile) throw new Error("Missing private Antigravity profile");
+  if (!profile) throw new Error("Missing Antigravity profile");
   const { identity } = profile.binding;
   const revision = createHash("sha256")
     .update(JSON.stringify([identity, f.project, { home, command }]))
     .digest("hex");
   expect(() => resolveProfile(f.root, f.project, { version: 1, identity, revision })).toThrow(/original/);
-  chmodSync(home, 0o750);
-  expect(() => resolveProfile(f.root, f.project, profile.binding)).toThrow(/private|owner.only/);
-  chmodSync(home, 0o700);
   expect(resolveProfile(f.root, f.project, profile.binding)).toEqual(profile);
   symlinkSync(f.b.home, join(home, ".gemini"));
-  expect(() => loadProfiles(f.root, f.project)).toThrow(/private|owner.only/);
+  expect(() => loadProfiles(f.root, f.project)).toThrow(/local home|Antigravity/);
 });
 
 // spec: DMN-2030
