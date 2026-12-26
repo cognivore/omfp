@@ -620,6 +620,24 @@ final class GuestWebViewManager: NSObject {
         server.allowsGuest(url)
     }
 
+    fileprivate func decideGuestNavigation(
+        url: URL,
+        currentURL: URL?,
+        targetIsMainFrame: Bool?,
+        isLinkActivated: Bool,
+        httpMethod: String?,
+        handlesWindows: Bool
+    ) -> GuestNavigationDecision {
+        server.decideGuestNavigation(
+            url: url,
+            currentURL: currentURL,
+            targetIsMainFrame: targetIsMainFrame,
+            isLinkActivated: isLinkActivated,
+            httpMethod: httpMethod,
+            handlesWindows: handlesWindows
+        )
+    }
+
     fileprivate func reportNavigated(id: String, url: String, canGoBack: Bool, canGoForward: Bool) {
         let js = "window.__omfpWebViews?.navigated(\(GuestScripts.jsString(id)), \(GuestScripts.jsString(url)), \(canGoBack), \(canGoForward))"
         hostWebView?.evaluateJavaScript(js, completionHandler: nil)
@@ -879,15 +897,33 @@ private final class GuestEntry: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     // MARK: - WKNavigationDelegate
 
-    func webView(_: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-        guard let url = action.request.url else { return .cancel }
-        if action.targetFrame?.isMainFrame == true {
-            guard manager?.allowsGuest(url) == true else {
-                guestLog.notice("refused guest navigation to \(url.scheme ?? "none", privacy: .public)")
-                return .cancel
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = action.request.url, let manager else { return .cancel }
+        let decision = manager.decideGuestNavigation(
+            url: url,
+            currentURL: webView.url,
+            targetIsMainFrame: action.targetFrame?.isMainFrame,
+            isLinkActivated: action.navigationType == .linkActivated,
+            httpMethod: action.request.httpMethod,
+            handlesWindows: setup.windows
+        )
+        switch decision {
+        case .allow:
+            return .allow
+        case .loadInPlace:
+            webView.load(action.request)
+            return .cancel
+        case .openNewBuffer:
+            if let id = placeholderID {
+                manager.reportOpened(id: id, url: url.absoluteString, userGesture: true, popup: nil)
+            } else {
+                webView.load(action.request)
             }
+            return .cancel
+        case .cancel:
+            guestLog.notice("refused guest navigation to \(url.scheme ?? "none", privacy: .public)")
+            return .cancel
         }
-        return .allow
     }
 
     func webView(_: WKWebView, didFinish _: WKNavigation!) {

@@ -132,3 +132,72 @@ private func url(_ text: String) throws -> URL { try #require(URL(string: text))
     #expect(script.contains("const maxBytes = \(GuestLimits.maxMessageBytes);"))
     #expect(GuestScripts.jsString("a\"b\\c\nd") == #""a\"b\\c\nd""#)
 }
+
+// spec: UI-2090
+@Test func guestLinkClicksStayInEmbeddedBrowserInsteadOfUniversalLinks() throws {
+    let remote = try server("https://omfp.example.com")
+    let ddg = try url("https://duckduckgo.com/?q=mcmonad")
+    let gh = try url("https://github.com/cognivore/mcmonad")
+
+    // Tapping a same-frame http(s) link reloads programmatically to suppress iOS Universal Links.
+    #expect(
+        remote.decideGuestNavigation(
+            url: gh, currentURL: ddg, targetIsMainFrame: true,
+            isLinkActivated: true, httpMethod: "GET", handlesWindows: true
+        ) == .loadInPlace
+    )
+
+    // Tapping a target="_blank" link opens a new OMFP buffer before iOS Universal Links can hijack it.
+    #expect(
+        remote.decideGuestNavigation(
+            url: gh, currentURL: ddg, targetIsMainFrame: nil,
+            isLinkActivated: true, httpMethod: "GET", handlesWindows: true
+        ) == .openNewBuffer
+    )
+    #expect(
+        remote.decideGuestNavigation(
+            url: gh, currentURL: ddg, targetIsMainFrame: nil,
+            isLinkActivated: true, httpMethod: "GET", handlesWindows: false
+        ) == .loadInPlace
+    )
+
+    // Programmatic loads (from loadInPlace), POST forms, subframes, and same-document #fragment anchors allow as-is.
+    #expect(
+        remote.decideGuestNavigation(
+            url: gh, currentURL: ddg, targetIsMainFrame: true,
+            isLinkActivated: false, httpMethod: "GET", handlesWindows: true
+        ) == .allow
+    )
+    #expect(
+        remote.decideGuestNavigation(
+            url: try url("https://github.com/cognivore/mcmonad#readme"), currentURL: gh, targetIsMainFrame: true,
+            isLinkActivated: true, httpMethod: "GET", handlesWindows: true
+        ) == .allow
+    )
+    #expect(
+        remote.decideGuestNavigation(
+            url: gh, currentURL: ddg, targetIsMainFrame: true,
+            isLinkActivated: true, httpMethod: "POST", handlesWindows: true
+        ) == .allow
+    )
+    #expect(
+        remote.decideGuestNavigation(
+            url: gh, currentURL: ddg, targetIsMainFrame: false,
+            isLinkActivated: true, httpMethod: "GET", handlesWindows: true
+        ) == .allow
+    )
+
+    // Own daemon origin and disallowed schemes remain refused.
+    #expect(
+        remote.decideGuestNavigation(
+            url: try url("https://omfp.example.com/chat"), currentURL: ddg, targetIsMainFrame: true,
+            isLinkActivated: true, httpMethod: "GET", handlesWindows: true
+        ) == .cancel
+    )
+    #expect(
+        remote.decideGuestNavigation(
+            url: try url("github://repo"), currentURL: ddg, targetIsMainFrame: true,
+            isLinkActivated: true, httpMethod: "GET", handlesWindows: true
+        ) == .cancel
+    )
+}
