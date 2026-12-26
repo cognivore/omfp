@@ -26,7 +26,8 @@ object Scripts {
     private const val RECORDED_EVENTS = 50
 
     private val hostBridge: String by lazy {
-        val name = "host-bridge.js"
+        // By its whole path: a release build renames this class, and a path beside it would move along.
+        val name = "/tech/okashi/omfp/core/host-bridge.js"
         checkNotNull(Scripts::class.java.getResourceAsStream(name)) {
             "The app is built without $name, the script that connects omfp's page with the app. Without it no window " +
                 "could keep its place or show an embedded page, so the build is broken and must be made again."
