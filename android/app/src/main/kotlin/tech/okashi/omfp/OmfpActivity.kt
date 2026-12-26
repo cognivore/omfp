@@ -114,8 +114,10 @@ class OmfpActivity : ComponentActivity(), WindowHost {
         // A debug build's pages can be inspected from a computer (chrome://inspect), a release's cannot.
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         settings = getSharedPreferences("omfp", MODE_PRIVATE)
-        // A window opened on a place carries it; one the system brings back carries what it kept.
+        // A window the system brings back carries what it kept; one this app just opened carries its place. Any app
+        // can start this activity with a place of its choosing, so only a window this app asked for is believed.
         place = (keptPlace ?: intent.getStringExtra(PLACE))?.let(WindowPlace::fromKept)
+            ?.takeIf { keptPlace != null || expected.remove(it.window) }
         id = place?.window ?: keptWindow?.let(WindowId::of) ?: freshWindow()
 
         root = FrameLayout(this)
@@ -253,6 +255,7 @@ class OmfpActivity : ComponentActivity(), WindowHost {
     private fun openWindowAt(place: Place) {
         val server = server ?: return
         val another = server.at(place, freshWindow())
+        expected += another.window
         startActivity(
             Intent(this, OmfpActivity::class.java)
                 // Each window is a document of its own, beside this one where the screen has room.
@@ -389,6 +392,9 @@ class OmfpActivity : ComponentActivity(), WindowHost {
     }
 
     private companion object {
+        /** The windows this app asked Android to open, until each has opened. */
+        val expected = HashSet<WindowId>()
+
         const val ADDRESS = "address"
         const val CHANGE_ADDRESS = "tech.okashi.omfp.CHANGE_ADDRESS"
         const val PLACE = "tech.okashi.omfp.place"
