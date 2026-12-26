@@ -575,6 +575,11 @@ export class ThreadRuntime {
     const prepare = harness.prepare();
     const sessionDir = this.sessionDir;
     mkdirSync(sessionDir, { recursive: true });
+    const { nativeInitDeadlineMs, ...baseTiming } = this.context.timing;
+    const initTimeout =
+      this.row.harness !== undefined && nativeInitDeadlineMs !== undefined
+        ? nativeInitDeadlineMs
+        : baseTiming.deadlineMs;
     const init = async () => {
       await this.context.readyForHost();
       if (!this.authorized) throw this.#reserved();
@@ -585,7 +590,7 @@ export class ThreadRuntime {
           cwd: this.#permit?.directory ?? this.#workspace.path,
           sessionDir,
           depth: this.row.depth,
-          initDeadlineAt: Date.now() + this.context.timing.deadlineMs,
+          initDeadlineAt: Date.now() + initTimeout,
         },
         this,
       );
@@ -595,7 +600,10 @@ export class ThreadRuntime {
         name: `thread/${this.id}`,
         entry: harness.entry,
         init,
-        ...this.context.timing,
+        ...baseTiming,
+        ...(this.row.harness !== undefined && nativeInitDeadlineMs !== undefined
+          ? { initDeadlineMs: nativeInitDeadlineMs }
+          : {}),
         ...(harness.standby === undefined ? {} : { standby: harness.standby }),
         telemetry: this.context.telemetry,
       },

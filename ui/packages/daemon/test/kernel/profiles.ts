@@ -64,7 +64,10 @@ export function configured() {
       }`,
       );
     },
-    launch: (pi = false, options: Pick<DaemonOptions, "clock" | "idleTimeoutMs" | "features"> = {}) =>
+    launch: (
+      pi = false,
+      options: Pick<DaemonOptions, "clock" | "idleTimeoutMs" | "features" | "userInit" | "pi" | "log"> = {},
+    ) =>
       testDaemon(
         {
           configDir: paths.dir,
