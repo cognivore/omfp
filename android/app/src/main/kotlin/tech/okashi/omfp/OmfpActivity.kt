@@ -134,6 +134,7 @@ class OmfpActivity : ComponentActivity(), WindowHost {
         }
         onBackPressedDispatcher.addCallback(this, back)
         settings.registerOnSharedPreferenceChangeListener(addressChanged)
+        night = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         asked(intent)
         show()
     }
@@ -198,9 +199,19 @@ class OmfpActivity : ComponentActivity(), WindowHost {
     /** A tablet, an unfolded phone or a desktop puts windows side by side; a phone has one. */
     private fun manyWindows(): Boolean = resources.configuration.smallestScreenWidthDp >= 600 || isInMultiWindowMode
 
+    private var night = false
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         window?.tell(word())
+        val now = newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        if (now != night && window == null) {
+            // Day turned to night or back: a page follows by itself, the address screen is drawn again.
+            screen?.let(root::removeView)
+            screen = null
+            show()
+        }
+        night = now
     }
 
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {

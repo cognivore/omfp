@@ -48,7 +48,7 @@ internal fun addressScreen(context: Context, choose: (ServerAddress) -> Unit): V
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         imeOptions = EditorInfo.IME_ACTION_GO
         isSingleLine = true
-        setAutofillHints(View.AUTOFILL_HINT_NAME)
+        // A server's address is nothing a password manager should offer to fill in.
         importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
     }
     val note = context.text(14f).apply {
