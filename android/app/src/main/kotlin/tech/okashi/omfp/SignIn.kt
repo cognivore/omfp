@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.os.SystemClock
 import android.util.Log
 import androidx.browser.customtabs.CustomTabsClient
 import tech.okashi.omfp.core.ServerAddress
@@ -15,6 +14,9 @@ import tech.okashi.omfp.core.WindowId
  * The sign-in that a window began, for as long as it runs. The system's sign-in window answers its own window alone; a
  * browser without one sends the person back through [ReturnActivity], which any app on the device can call too. So an
  * address that comes that way counts only while a sign-in runs, and once.
+ *
+ * That a sign-in runs is written down, not just remembered: Android may end the app while the person is in the
+ * browser, and the answer must still find it.
  */
 internal object SignIn {
     /** The action of the intent that carries the address the sign-in ended on to its window. */
@@ -23,21 +25,27 @@ internal object SignIn {
     /** How long a sign-in may take before an answer to it is no longer taken. */
     private const val PATIENCE_MS = 15 * 60 * 1000L
 
-    private var running: Pair<WindowId, Long>? = null
+    private const val WINDOW = "signIn.window"
+    private const val SINCE = "signIn.since"
 
-    fun began(window: WindowId) {
-        running = window to SystemClock.elapsedRealtime()
+    private fun notes(context: Context) = context.getSharedPreferences("omfp.sign-in", Context.MODE_PRIVATE)
+
+    fun began(context: Context, window: WindowId) {
+        notes(context).edit().putString(WINDOW, window.text).putLong(SINCE, System.currentTimeMillis()).apply()
     }
 
-    fun ended(window: WindowId) {
-        if (running?.first == window) running = null
+    fun ended(context: Context, window: WindowId) {
+        val notes = notes(context)
+        if (notes.getString(WINDOW, null) == window.text) notes.edit().clear().apply()
     }
 
     /** Whether an answer is awaited; asking takes the wait away, so a second answer finds none. */
-    fun takeAwaited(): Boolean {
-        val (_, since) = running ?: return false
-        running = null
-        return SystemClock.elapsedRealtime() - since <= PATIENCE_MS
+    fun takeAwaited(context: Context): Boolean {
+        val notes = notes(context)
+        if (notes.getString(WINDOW, null) == null) return false
+        val waited = System.currentTimeMillis() - notes.getLong(SINCE, 0)
+        notes.edit().clear().apply()
+        return waited in 0..PATIENCE_MS
     }
 
     /**
@@ -63,7 +71,7 @@ class ReturnActivity : Activity() {
         val returned = intent.data
         if (returned?.scheme != ServerAddress.RETURN_SCHEME) {
             Log.w(TAG, "something that is no end of a sign-in was sent to the app; nothing was opened")
-        } else if (!SignIn.takeAwaited()) {
+        } else if (!SignIn.takeAwaited(this)) {
             // The address holds a one-time code, so it is not logged.
             Log.w(TAG, "a sign-in was answered while none was running; nothing was opened")
         } else {

@@ -74,7 +74,7 @@ class OmfpActivity : ComponentActivity(), WindowHost {
     }
 
     private val signInWindow = AuthTabIntent.registerActivityResultLauncher(this) { result ->
-        SignIn.ended(id)
+        SignIn.ended(this, id)
         when (result.resultCode) {
             AuthTabIntent.RESULT_OK -> window?.returned(result.resultUri?.toString()?.let(Url::parse))
             // A browser without a sign-in window of its own answers through ReturnActivity, which closes the browser's
@@ -249,7 +249,8 @@ class OmfpActivity : ComponentActivity(), WindowHost {
 
     override fun onDestroy() {
         settings.unregisterOnSharedPreferenceChangeListener(addressChanged)
-        SignIn.ended(id)
+        // A window that goes for good ends its sign-in; one that Android only puts away for a while does not.
+        if (isFinishing) SignIn.ended(this, id)
         closeWindow()
         super.onDestroy()
     }
@@ -317,12 +318,12 @@ class OmfpActivity : ComponentActivity(), WindowHost {
     override fun signIn(url: Url): Boolean {
         val tab = AuthTabIntent.Builder().setEphemeralBrowsingEnabled(true).build()
         SignIn.browser(this)?.let(tab.intent::setPackage)
-        SignIn.began(id)
+        SignIn.began(this, id)
         return try {
             tab.launch(signInWindow, Uri.parse(url.text), ServerAddress.RETURN_SCHEME)
             true
         } catch (_: ActivityNotFoundException) {
-            SignIn.ended(id)
+            SignIn.ended(this, id)
             false
         }
     }
