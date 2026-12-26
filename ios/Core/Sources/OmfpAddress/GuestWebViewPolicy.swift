@@ -67,6 +67,66 @@ extension ServerAddress {
             return false
         }
     }
+
+    /// Whether `target` and `current` point to the exact same document and differ only by `#fragment`.
+    private static func isSameDocumentFragment(_ target: URL, current: URL?) -> Bool {
+        guard let current, target.fragment != nil else { return false }
+        guard var a = URLComponents(url: target, resolvingAgainstBaseURL: true),
+              var b = URLComponents(url: current, resolvingAgainstBaseURL: true)
+        else { return false }
+        a.fragment = nil
+        b.fragment = nil
+        return a.url == b.url
+    }
+
+    /// Pure navigation policy for a guest `WKWebView` (UI-671, UI-682, UI-696, UI-2090).
+    /// Keeps `http(s)` links inside OMFP's embedded browser instead of letting iOS Universal Links launch
+    /// native apps (GitHub, YouTube, X, Linear, etc.) by default.
+    public func decideGuestNavigation(
+        url: URL,
+        currentURL: URL?,
+        targetIsMainFrame: Bool?,
+        isLinkActivated: Bool,
+        httpMethod: String?,
+        handlesWindows: Bool
+    ) -> GuestNavigationDecision {
+        let scheme = url.scheme?.lowercased() ?? ""
+        let isHTTP = scheme == "http" || scheme == "https"
+        let isGET = (httpMethod ?? "GET").uppercased() == "GET"
+
+        switch targetIsMainFrame {
+        case nil:
+            guard allowsGuest(url) else { return .cancel }
+            if isLinkActivated && isHTTP {
+                if handlesWindows { return .openNewBuffer }
+                if isGET { return .loadInPlace }
+            }
+            return .allow
+        case true:
+            guard allowsGuest(url) else { return .cancel }
+            if isLinkActivated && isHTTP && isGET {
+                if Self.isSameDocumentFragment(url, current: currentURL) {
+                    return .allow
+                }
+                return .loadInPlace
+            }
+            return .allow
+        case false:
+            return .allow
+        }
+    }
+}
+
+/// How the iOS guest `WKWebView` delegate acts on a navigation action (UI-2090).
+public enum GuestNavigationDecision: Equatable, Sendable {
+    /// Allow WebKit to handle the navigation normally (programmatic loads, subframes, forms, `#fragment` jumps).
+    case allow
+    /// Cancel the user-activated action and reload via `webView.load(request)` so iOS skips Universal Links.
+    case loadInPlace
+    /// Cancel a `target="_blank"` link before Universal Links can intercept it and open a new buffer in OMFP.
+    case openNewBuffer
+    /// Refuse the navigation (daemon's own origin or disallowed scheme).
+    case cancel
 }
 
 /// What a `WebView` placeholder asks of its native guest (`data-setup`, UI-687, UI-696).
