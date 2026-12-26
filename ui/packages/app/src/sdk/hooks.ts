@@ -29,6 +29,7 @@ import type { Command } from "./commands.ts";
 import type { ContextMenu } from "./context-menu.ts";
 import type { Snapshot } from "./frame-store.ts";
 import { type OmfpHost, type SdkClient, useHost } from "./host.tsx";
+import { type PaletteProvider, type PaletteProviderItem, resolveProviderItems } from "./palette-providers.ts";
 import { useSlotReport } from "./reports.ts";
 import { type ResultCache, resultKey } from "./results.ts";
 import { WidgetScope } from "./widget.ts";
@@ -266,6 +267,90 @@ export function useCommand(command: Command): void {
  * for init files (UI-261) and frame-level code. */
 export function registerCommand(host: OmfpHost, command: Command): () => void {
   return host.commands.register(command);
+}
+
+function providerItemsEqual(
+  prev: readonly PaletteProviderItem[] | undefined,
+  next: readonly PaletteProviderItem[],
+): boolean {
+  if (prev === next) return true;
+  if (prev === undefined || prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i];
+    const b = next[i];
+    if (
+      a === undefined ||
+      b === undefined ||
+      a.id !== b.id ||
+      a.title !== b.title ||
+      a.detail !== b.detail ||
+      a.searchText !== b.searchText ||
+      a.icon !== b.icon ||
+      a.rank !== b.rank ||
+      (a.keywords?.join("\u0000") ?? "") !== (b.keywords?.join("\u0000") ?? "")
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Self-registers a searchable entity provider into the command palette while mounted (UI-2085).
+ * The latest `provider` object is read on updates, so item `run()` handlers may close over fresh state without
+ * tearing down the registration on every render. Outside React, use {@link registerPaletteProvider} or
+ * `omfp.paletteProvider(...)` in a window module.
+ */
+export function usePaletteProvider(provider: PaletteProvider): void {
+  const { paletteProviders } = useHost();
+  const latest = useRef(provider);
+  latest.current = provider;
+  const listeners = useRef(new Set<() => void>());
+  const lastItems = useRef<readonly PaletteProviderItem[] | undefined>(undefined);
+  const { id, title, prefix, includeInGlobal, icon, emptyHint, subscribe } = provider;
+
+  useEffect(() => {
+    const notify = () => {
+      for (const listener of [...listeners.current]) {
+        listener();
+      }
+    };
+    const unsubscribeInner = subscribe?.(notify);
+    const unregister = paletteProviders.register({
+      id,
+      title,
+      ...(prefix === undefined ? {} : { prefix }),
+      ...(includeInGlobal === undefined ? {} : { includeInGlobal }),
+      ...(icon === undefined ? {} : { icon }),
+      ...(emptyHint === undefined ? {} : { emptyHint }),
+      items: () => resolveProviderItems(latest.current),
+      subscribe: (listener) => {
+        listeners.current.add(listener);
+        return () => {
+          listeners.current.delete(listener);
+        };
+      },
+    });
+    lastItems.current = resolveProviderItems(latest.current);
+    return () => {
+      unsubscribeInner?.();
+      unregister();
+    };
+  }, [paletteProviders, id, title, prefix, includeInGlobal, icon, emptyHint, subscribe]);
+
+  const currentItems = resolveProviderItems(provider);
+  useEffect(() => {
+    if (providerItemsEqual(lastItems.current, currentItems)) return;
+    lastItems.current = currentItems;
+    for (const listener of [...listeners.current]) {
+      listener();
+    }
+  }, [currentItems]);
+}
+
+/** Registers `provider` in `host`'s palette provider registry until the returned function is called (UI-2085). */
+export function registerPaletteProvider(host: OmfpHost, provider: PaletteProvider): () => void {
+  return host.paletteProviders.register(provider);
 }
 
 /**

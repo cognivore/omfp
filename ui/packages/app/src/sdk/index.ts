@@ -454,6 +454,7 @@ export type { FrameScheduler, ModelSource, Snapshot } from "./frame-store.ts";
 export {
   type CallState,
   registerCommand,
+  registerPaletteProvider,
   supports,
   useAnnounce,
   useCall,
@@ -461,6 +462,7 @@ export {
   useConnection,
   useContextMenu,
   useIndex,
+  usePaletteProvider,
   useSnapshot,
   useSupports,
   useThread,
@@ -563,6 +565,13 @@ export {
   sendNotify,
   useNotify,
 } from "./notify.ts";
+export {
+  normalizePalettePrefix,
+  type PaletteProvider,
+  type PaletteProviderItem,
+  PaletteProviderRegistry,
+  resolveProviderItems,
+} from "./palette-providers.ts";
 export { type PathSources, usePathSources } from "./paths.ts";
 export {
   type ReportSink,

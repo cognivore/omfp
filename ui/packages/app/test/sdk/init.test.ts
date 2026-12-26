@@ -383,4 +383,41 @@ describe("init files", () => {
       'A context menu item is a command\'s id or alias, or { command, title? }, not {"command":""}',
     );
   });
+
+  // spec: UI-2085
+  test("window modules register palette providers that clean up on reload or setup failure", async () => {
+    const { host } = setup({
+      "/v1": module((omfp) => {
+        omfp.paletteProvider({
+          id: "buffers",
+          title: "Buffers",
+          prefix: "buf",
+          includeInGlobal: true,
+          items: [{ id: "b1", title: "Docs", run: () => {} }],
+        });
+      }),
+      "/v2": module((omfp) => {
+        omfp.paletteProvider({
+          id: "buffers",
+          title: "Open tabs",
+          prefix: "buf",
+          items: [{ id: "b2", title: "Home", run: () => {} }],
+        });
+      }),
+      "/broken": module((omfp) => {
+        omfp.paletteProvider({
+          id: "broken",
+          title: "Broken",
+          items: [{ id: "x", title: "Nope", run: () => {} }],
+        });
+        throw new Error("init failed");
+      }),
+    });
+    await host.init.load("user", "/v1");
+    expect(host.paletteProviders.list().map((p) => p.title)).toEqual(["Buffers"]);
+    await host.init.load("user", "/v2");
+    expect(host.paletteProviders.list().map((p) => p.title)).toEqual(["Open tabs"]);
+    await host.init.load("user", "/broken");
+    expect(host.paletteProviders.list()).toEqual([]);
+  });
 });

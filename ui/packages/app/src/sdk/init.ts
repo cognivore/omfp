@@ -29,6 +29,7 @@ import { type JobActions, jobActions } from "./jobs.ts";
 import { callUser, callWorkspace } from "./methods.ts";
 import { classifyModule, type Importer, retryModuleUrl, type WidgetLoadError } from "./modules.ts";
 import { type NotifyRequest, sendNotify } from "./notify.ts";
+import type { PaletteProvider } from "./palette-providers.ts";
 
 const text = strings.init;
 
@@ -132,6 +133,11 @@ export interface InitApi {
   fileViewer(viewer: FileViewer): () => void;
   /** Registers a command for the keymap and the `:` line; returns its removal. */
   command(command: InitCommand): () => void;
+  /**
+   * Registers a searchable entity provider in the command palette (UI-2085), e.g. under a word prefix (`buf …`)
+   * and optionally in global `All`-shelf search; returns its removal.
+   */
+  paletteProvider(provider: PaletteProvider): () => void;
   /** Binds keys over the defaults, the daemon's settings and the workspace's `ctx.keys.bind`; returns the removal of these bindings. */
   bind(bindings: InitBinding | readonly InitBinding[]): () => void;
   /**
@@ -579,6 +585,7 @@ export class InitFiles {
               ),
           }),
         ),
+      paletteProvider: (provider) => this.#own(module, host.paletteProviders.register(provider)),
       bind: (bindings) => {
         const entries: KeymapOverride[] = (Array.isArray(bindings) ? bindings : [bindings]).map(
           (binding: InitBinding) => ({

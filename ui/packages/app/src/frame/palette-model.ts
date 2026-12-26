@@ -1,14 +1,32 @@
 /** UI-1775, UI-1777. Index the active window once. Ranking never executes a command or fetches a preview. */
+import type { IconName } from "@omfp/kit";
 import type { ThreadSummary } from "@omfp/protocol";
 import { type Binding, keyLabel, MAC } from "../keymap/keymap.ts";
 import { commandGroup } from "../keymap/which-key.ts";
 import { type Command, presetOf } from "../sdk/commands.ts";
+import { type PaletteProvider, resolveProviderItems } from "../sdk/palette-providers.ts";
 import { strings } from "../strings/index.ts";
 import { hasTags, parseTagQuery, tagLabel } from "../vm/tags.ts";
 import { displayTitle, isArchived } from "../vm/threads.ts";
 import { builtinDescription } from "./help.ts";
 
-export type Shelf = "all" | "commands" | "threads" | "views" | "archive";
+export type BuiltinShelf = "all" | "commands" | "threads" | "views" | "archive";
+export type ProviderShelf = `provider:${string}`;
+export type Shelf = BuiltinShelf | ProviderShelf;
+
+export function providerShelf(id: string): ProviderShelf {
+  return `provider:${id}`;
+}
+
+export function providerIdOfShelf(shelf: string): string | undefined {
+  return shelf.startsWith("provider:") ? shelf.slice("provider:".length) : undefined;
+}
+
+export interface PaletteProviderPrefix {
+  readonly id: string;
+  readonly prefix: string;
+}
+
 type Intent =
   | {
       readonly kind: "command";
@@ -18,7 +36,17 @@ type Intent =
       readonly takesArgs: boolean;
     }
   | { readonly kind: "view" }
-  | { readonly kind: "thread"; readonly archived: boolean; readonly tags: readonly string[] };
+  | { readonly kind: "thread"; readonly archived: boolean; readonly tags: readonly string[] }
+  | {
+      readonly kind: "provider";
+      readonly providerId: string;
+      readonly providerTitle: string;
+      readonly includeInGlobal: boolean;
+      readonly icon: IconName;
+      readonly searchText: string;
+      readonly searchTextNormal: string;
+      readonly run: () => void | Promise<void>;
+    };
 export type Choice = Intent & {
   readonly id: string;
   readonly title: string;
@@ -35,6 +63,7 @@ interface Index {
   readonly threads: readonly ThreadSummary[];
   readonly workspaces: ReadonlyMap<string, { readonly name: string }>;
   readonly views: readonly { readonly id: string; readonly title: string }[];
+  readonly providers?: readonly PaletteProvider[];
   readonly recent: readonly string[];
   readonly phone: boolean;
 }
@@ -170,6 +199,37 @@ export function buildChoices(index: Index): readonly Choice[] {
     const names = words([title, id]);
     result.push(Object.freeze({ kind: "view", id, title, detail: id, rank: 60, keys: none, names, search: names }));
   }
+  for (const provider of index.providers ?? []) {
+    const defaultIcon: IconName = provider.icon ?? "search";
+    const includeInGlobal = provider.includeInGlobal === true;
+    for (const item of resolveProviderItems(provider)) {
+      const detail = item.detail ?? "";
+      const searchText = (item.searchText ?? "").slice(0, 65_536).replace(/\s+/g, " ").trim();
+      const searchTextNormal = searchText ? normal(searchText) : "";
+      const names = words([item.title, item.id]);
+      const search = words([...names, detail, ...(item.keywords ?? [])]);
+      const itemRank = Math.max(-20, Math.min(1000, item.rank ?? 0));
+      result.push(
+        Object.freeze({
+          kind: "provider",
+          providerId: provider.id,
+          providerTitle: provider.title,
+          includeInGlobal,
+          icon: item.icon ?? defaultIcon,
+          id: item.id,
+          title: item.title,
+          detail,
+          keys: none,
+          rank: 55 + itemRank,
+          names,
+          search,
+          searchText,
+          searchTextNormal,
+          run: item.run,
+        }),
+      );
+    }
+  }
   const sorted = [...index.threads].sort((a, b) => b.updatedAt - a.updatedAt);
   for (const [i, t] of sorted.entries()) {
     const title = displayTitle(t);
@@ -199,17 +259,32 @@ const filters = new Map<string, Shelf>([
   [":", "commands"],
   ["@", "threads"],
 ]);
-export function parsePaletteQuery(text: string, shelf: Shelf) {
+export function parsePaletteQuery(text: string, shelf: Shelf, prefixes: readonly PaletteProviderPrefix[] = []) {
   const trimmed = text.slice(0, 256).trim();
   const filter = filters.get(trimmed.charAt(0));
   // UI-2081. Only a search that starts with `#` looks at tags.
   const byTag = parseTagQuery(trimmed);
-  const query = byTag ? byTag.words : filter ? trimmed.slice(1).trim() : trimmed;
+  let matchedProvider: PaletteProviderPrefix | undefined;
+  let query = byTag ? byTag.words : filter ? trimmed.slice(1).trim() : trimmed;
+  // UI-2085. On the `all` shelf, a registered provider word prefix (alone or followed by space) drops into that provider.
+  if (!filter && !byTag && shelf === "all" && prefixes.length > 0 && trimmed.length > 0) {
+    const space = trimmed.search(/\s/);
+    const head = (space < 0 ? trimmed : trimmed.slice(0, space)).toLowerCase();
+    for (let i = prefixes.length - 1; i >= 0; i -= 1) {
+      const candidate = prefixes[i];
+      if (candidate !== undefined && candidate.prefix === head) {
+        matchedProvider = candidate;
+        query = space < 0 ? "" : trimmed.slice(space).trim();
+        break;
+      }
+    }
+  }
   const tokens = Array.from(query.matchAll(/"([^"]*)"?|([^\s"]+)/g), (m) =>
     Object.freeze({ word: normal(m[1] ?? m[2] ?? ""), literal: m[1] !== undefined }),
   ).filter((t) => t.word);
   return Object.freeze({
-    shelf: byTag ? ("tags" as const) : (filter ?? shelf),
+    shelf: byTag ? ("tags" as const) : (filter ?? (matchedProvider ? providerShelf(matchedProvider.id) : shelf)),
+    matchedPrefix: matchedProvider?.prefix,
     tags: byTag?.tags ?? none,
     terms: Object.freeze(tokens),
     /** What the conversations are searched for: the words without the tags. */
@@ -221,6 +296,8 @@ export function parsePaletteQuery(text: string, shelf: Shelf) {
 type Query = ReturnType<typeof parsePaletteQuery>;
 
 function accepts(item: Choice, { shelf, tags }: Query) {
+  const providerId = providerIdOfShelf(shelf);
+  if (providerId !== undefined) return item.kind === "provider" && item.providerId === providerId;
   if (shelf === "tags") return item.kind === "thread" && hasTags(item, tags);
   switch (item.kind) {
     case "command":
@@ -229,6 +306,8 @@ function accepts(item: Choice, { shelf, tags }: Query) {
       return shelf === "views" || shelf === "all";
     case "thread":
       return item.archived ? shelf === "archive" : shelf === "threads" || shelf === "all";
+    case "provider":
+      return shelf === "all" && item.includeInGlobal;
   }
 }
 /** A search by tag shows which tags each thread has. */
@@ -236,20 +315,56 @@ function tagged(item: Choice): Choice {
   if (item.kind !== "thread") return item;
   return Object.freeze({ ...item, detail: [item.detail, tagLabel(item.tags)].filter(Boolean).join(" · ") });
 }
+/** Extracts a compact snippet around the first body-matched word for full-text provider hits (UI-2085). */
+function bodySnippet(raw: string, normalized: string, terms: readonly string[]): string | undefined {
+  if (!raw || terms.length === 0) return undefined;
+  const lower = raw.toLowerCase();
+  let at = -1;
+  let matchLen = 0;
+  let source = raw;
+  for (const term of terms) {
+    const idx = lower.indexOf(term);
+    if (idx >= 0) {
+      at = idx;
+      matchLen = term.length;
+      break;
+    }
+  }
+  if (at < 0) {
+    for (const term of terms) {
+      const idx = normalized.indexOf(term);
+      if (idx >= 0) {
+        at = idx;
+        matchLen = term.length;
+        source = normalized;
+        break;
+      }
+    }
+  }
+  if (at < 0) return undefined;
+  const radius = 48;
+  const start = Math.max(0, at - radius);
+  const end = Math.min(source.length, at + matchLen + radius);
+  return `${start > 0 ? "…" : ""}${source.slice(start, end).trim()}${end < source.length ? "…" : ""}`;
+}
 /** Prefer contiguous matches. Short fuzzy matches only apply to names, never a long description. */
-function score(item: Choice, query: Query, fuzzy: boolean) {
+function score(item: Choice, query: Query, fuzzy: boolean): { order: number; bodyTerms: string[] } | undefined {
   // UI-2081. A whole tag goes before one that only starts so.
   const own = item.kind === "thread" ? item.tags : none;
   let sum = query.tags.filter((tag) => tag !== "" && !own.includes(tag)).length;
+  const bodyTerms: string[] = [];
   for (const { word, literal } of query.terms) {
     if (item.names.includes(word)) continue;
     if (item.names.some((n) => n.startsWith(word))) sum += 1;
     else if (item.names.some((n) => n.includes(word))) sum += 2;
     else if (item.search.some((n) => n.includes(word))) sum += 4;
-    else if (fuzzy && !literal && word.length >= 2 && item.names.some((n) => subsequence(n, word))) sum += 8;
+    else if (item.kind === "provider" && item.searchTextNormal.includes(word)) {
+      sum += 6;
+      bodyTerms.push(word);
+    } else if (fuzzy && !literal && word.length >= 2 && item.names.some((n) => subsequence(n, word))) sum += 8;
     else return undefined;
   }
-  return sum;
+  return { order: sum, bodyTerms };
 }
 function subsequence(text: string, word: string) {
   let at = 0;
@@ -271,17 +386,26 @@ export function filterChoices(
     .map((item) => (query.shelf === "tags" ? tagged(item) : item));
   for (const item of offered) {
     if (item.kind === "thread" && query.shelf === "all" && !query.search && item.rank >= 90) continue;
-    const order = score(item, query, false);
-    if (order !== undefined) scored.push({ order, value: item });
-    else if (item.kind === "thread" && query.words) {
+    if (item.kind === "provider" && query.shelf === "all" && !query.search) continue;
+    const hit = score(item, query, false);
+    if (hit !== undefined) {
+      const snippet =
+        item.kind === "provider" && hit.bodyTerms.length > 0
+          ? bodySnippet(item.searchText, item.searchTextNormal, hit.bodyTerms)
+          : undefined;
+      scored.push({
+        order: hit.order,
+        value: snippet === undefined ? item : Object.freeze({ ...item, detail: snippet }),
+      });
+    } else if (item.kind === "thread" && query.words) {
       const snippet = snippets.get(item.id);
       if (snippet !== undefined) scored.push({ order: 6, value: Object.freeze({ ...item, detail: snippet }) });
     }
   }
   if (!scored.length && query.terms.length) {
     for (const item of offered) {
-      const order = score(item, query, true);
-      if (order !== undefined) scored.push({ order, value: item });
+      const hit = score(item, query, true);
+      if (hit !== undefined) scored.push({ order: hit.order, value: item });
     }
   }
   scored.sort(

@@ -13,6 +13,8 @@ AI-assisted updates to draft state by OpenAI Codex (GPT-6). Reasoning effort una
 | `useStored(key, initial)` | `[value, set, loaded]`: JSON state per workspace, instance and key, shared live by every window, kept across restarts. `set(next \| (prev) => next)`; `set(null)` deletes the key; `loaded` is `false` until it arrived (`value` is then `initial`). |
 | `useAnswer()` | The chat card's answer: `{ state, value, submit(value), cancel() }` (omfp://docs/cards). |
 | `useCommand(command)` | Registers a `:` command while mounted (omfp://docs/keys). |
+| `usePaletteProvider(provider)` | Self-registers a searchable entity provider in the command palette (`id`, `title`, optional `prefix`, `includeInGlobal`, `icon`, `emptyHint`, `items`, `subscribe`) while mounted; typing `<prefix>` drops into its search, and `includeInGlobal: true` also searches its items (including full-text `searchText`) on the `All` shelf. |
+| `registerPaletteProvider(host, provider)` | Outside React, registers a palette provider on `host` until the returned disposer is called. |
 | `useContextMenu({ on, items })` | Adds context menu items while mounted (omfp://docs/keys). |
 | `SCOPE_ATTRIBUTE` | `"data-omfp-scope"`: put it on your root to own the commands registered with that `scope`. |
 

@@ -10,6 +10,7 @@ import {
   SCOPE_ATTRIBUTE,
   SELECTED_THREAD,
   useCommand,
+  usePaletteProvider,
   type WidgetComponent,
 } from "../../src/sdk/index.ts";
 import type { WidgetRegistry } from "../../src/view/resolve.ts";
@@ -424,4 +425,100 @@ test("phone palette dismisses on a pull from its handle, leaving the chat untouc
   fireEvent.pointerUp(handle, { clientY: 130, clientX: 14, pointerId: 1, pointerType: "touch" });
   expect(screen.queryByTestId("commands-sheet")).toBeNull();
   expect(host.window.get(SELECTED_THREAD)).toBe("t1");
+});
+
+const providerOpened: string[] = [];
+function BrowserDemo() {
+  usePaletteProvider({
+    id: "browser-buffers",
+    title: "Buffers",
+    prefix: "buf",
+    includeInGlobal: true,
+    icon: "globe",
+    items: [
+      {
+        id: "tab-1",
+        title: "OMFP PR #515",
+        detail: "github.com/aciceri/omfp/pull/515",
+        searchText: "Progressive commit matching and compact mobile chrome",
+        rank: 0,
+        run: () => {
+          providerOpened.push("tab-1");
+        },
+      },
+      {
+        id: "tab-2",
+        title: "Vimperator Reference",
+        detail: "vimperator.org/buffers",
+        searchText: "Search open tabs by full page text",
+        rank: 1,
+        run: () => {
+          providerOpened.push("tab-2");
+        },
+      },
+    ],
+  });
+  return (
+    <div className="omfp-transcript">
+      <textarea aria-label="Draft" defaultValue="ready" />
+    </div>
+  );
+}
+
+// spec: UI-2085, UI-2086
+test("widgets and host self-register palette providers with prefix drop-in, global search and initial query open", async () => {
+  providerOpened.length = 0;
+  const opened = providerOpened;
+  const registry: WidgetRegistry = new Map<string, WidgetComponent>([
+    ["omfp:chat", BrowserDemo],
+    ["omfp:header", () => null],
+    ["omfp:workspace", () => null],
+  ]);
+  const host = testHost(undefined, { importer: () => new Promise<unknown>(() => {}) });
+  host.client.answers.set("widgets.report", () => ({}));
+  host.client.answers.set("settings.set", () => ({}));
+  const t = renderWithHost(<Frame registry={registry} now={() => 0} />, host);
+  t.client.connected();
+  t.client.index({
+    workspaces: [{ ...workspace("w1"), name: "Maple" }],
+    threads: [thread("t1", "First thread", "w1")],
+  });
+  act(() => t.host.window.set(SELECTED_THREAD, "t1"));
+  t.client.thread("t1", []);
+  t.client.views("w1", {});
+  t.flush();
+  resize(screen.getByTestId("app"), 1360);
+  const user = userEvent.setup();
+
+  // Typing `buf ` drops into the Buffers shelf and full-text query picks tab-1 on Enter.
+  const draft = screen.getByLabelText("Draft") as HTMLTextAreaElement;
+  act(() => draft.focus());
+  open();
+  expect(within(dialog()).getByRole("button", { name: "Buffers" })).toBeDefined();
+  type("buf compact mobile");
+  expect(within(dialog()).getByRole("button", { name: "Buffers" }).getAttribute("aria-pressed")).toBe("true");
+  expect(dialog().textContent).toContain("OMFP PR #515");
+  expect(dialog().textContent).toContain("compact mobile chrome");
+  expect(dialog().textContent).not.toContain("Vimperator Reference");
+  enter();
+  expect(screen.queryByTestId("commands-sheet")).toBeNull();
+  expect(opened).toEqual(["tab-1"]);
+  await waitFor(() => expect(document.activeElement === draft).toBe(true));
+
+  // Global search on All finds includeInGlobal provider items by full text too.
+  open();
+  type("full page text");
+  expect(dialog().textContent).toContain("Vimperator Reference");
+  await user.click(within(dialog()).getByText("Vimperator Reference"));
+  expect(opened).toEqual(["tab-1", "tab-2"]);
+
+  // palette.open with initial query opens directly into the provider prefix.
+  act(() => {
+    expect(t.host.commands.run("palette.open", ["buf "])).toBe(true);
+  });
+  expect(input().value).toBe("buf ");
+  expect(within(dialog()).getByRole("button", { name: "Buffers" }).getAttribute("aria-pressed")).toBe("true");
+  expect(dialog().textContent).toContain("OMFP PR #515");
+  expect(dialog().textContent).toContain("Vimperator Reference");
+  await user.keyboard("{Escape}");
 });

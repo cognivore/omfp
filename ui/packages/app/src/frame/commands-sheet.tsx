@@ -18,6 +18,7 @@ import { type Binding, bindingsIn, keyLabel, MAC, type WindowMode } from "../key
 import type { usePalette } from "../keymap/palette.ts";
 import {
   currentWorkspaceId,
+  normalizePalettePrefix,
   SELECTED_THREAD,
   scopesAt,
   useCall,
@@ -36,10 +37,14 @@ import { SEARCH_DELAY_MS } from "../vm/threads.ts";
 import { grouped } from "./commands-sheet.ts";
 import {
   asksForArgs,
+  type BuiltinShelf,
   buildChoices,
   type Choice,
   filterChoices,
+  type PaletteProviderPrefix,
   parsePaletteQuery,
+  providerIdOfShelf,
+  providerShelf,
   type Shelf,
 } from "./palette-model.ts";
 import { PaletteSettings } from "./palette-settings.tsx";
@@ -65,9 +70,14 @@ const icons = new Map<string, IconName>([
   ["cmdline.open", "terminal"],
 ]);
 function choiceIcon(row: Choice): IconName {
+  if (row.kind === "provider") return row.icon;
   if (row.kind === "thread") return row.archived ? "archive" : "message-square";
   if (row.kind === "view") return "panel-right";
   return icons.get(row.id) ?? (row.custom ? "settings-2" : "command");
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 export interface PaletteProps {
@@ -117,6 +127,7 @@ interface Origin {
   readonly scopes: readonly string[];
   readonly touch: boolean;
   readonly manage: false | "customize" | "changes";
+  readonly initialQuery: string;
 }
 export function PaletteWindow(props: PaletteProps) {
   const [thread] = useWindowState(SELECTED_THREAD);
@@ -127,17 +138,21 @@ export function PaletteWindow(props: PaletteProps) {
   }, [session, thread, view]);
   const [recent, setRecent] = useState<readonly string[]>([]);
   const canInspect = useSupports("overlay.inspect");
-  const open = (manage: Origin["manage"], touch: boolean) => {
+  const open = (manage: Origin["manage"], touch: boolean, initialQuery = "") => {
     if (session) return;
     const element = document.activeElement;
-    setSession({ element, scopes: scopesAt(element), touch, manage, thread, view });
+    setSession({ element, scopes: scopesAt(element), touch, manage, thread, view, initialQuery });
   };
   useCommand({
     id: "palette.open",
     aliases: ["palette"],
     title: text.title,
-    enabled: (args) => !args?.length || (args.length === 1 && args[0] === "touch"),
-    run: (args) => open(false, args[0] === "touch"),
+    enabled: (args) => !args?.length || args.length === 1 || (args.length === 2 && args[0] === "touch"),
+    run: (args) => {
+      const touch = args[0] === "touch";
+      const initialQuery = touch ? (args[1] ?? "") : (args[0] ?? "");
+      open(false, touch, initialQuery);
+    },
   });
   useCommand({
     id: "palette.customize",
@@ -198,7 +213,7 @@ function useConversationSearch(search: string) {
     : { snippets: none, status: wanted ? text.conversation : "" };
 }
 function rowId(item: Choice) {
-  return `${item.kind}/${item.id}`;
+  return item.kind === "provider" ? `provider/${item.providerId}/${item.id}` : `${item.kind}/${item.id}`;
 }
 
 interface SheetProps extends PaletteProps {
@@ -219,14 +234,16 @@ function CommandsSheet({
   onClose,
 }: SheetProps) {
   const host = useHost();
-  const { commands } = host;
+  const { commands, paletteProviders } = host;
   const report = useReportError();
   const index = useThreads();
   const workspaces = useWorkspaces();
   const actions = useThreadActions();
   const subscribe = useCallback((f: () => void) => commands.subscribe(f), [commands]);
   const registered = useSyncExternalStore(subscribe, () => commands.list());
-  const [value, setValue] = useState("");
+  const subscribeProviders = useCallback((f: () => void) => paletteProviders.subscribe(f), [paletteProviders]);
+  const registeredProviders = useSyncExternalStore(subscribeProviders, () => paletteProviders.list());
+  const [value, setValue] = useState(origin.initialQuery);
   const [shelf, setShelf] = useState<Shelf>("all");
   const [showing, show] = useState(STEP);
   const revision = state.palette?.revision;
@@ -236,8 +253,27 @@ function CommandsSheet({
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const listId = useId();
-  const query = useMemo(() => parsePaletteQuery(value, shelf), [value, shelf]);
-  const threaded = !standalone && query.shelf !== "views" && query.shelf !== "commands";
+  const providerPrefixes = useMemo<readonly PaletteProviderPrefix[]>(
+    () =>
+      registeredProviders.flatMap((provider) => {
+        const prefix = normalizePalettePrefix(provider.prefix);
+        return prefix === undefined ? [] : [{ id: provider.id, prefix }];
+      }),
+    [registeredProviders],
+  );
+  const activeShelfId = providerIdOfShelf(shelf);
+  const effectiveShelf: Shelf =
+    activeShelfId !== undefined && !registeredProviders.some((p) => p.id === activeShelfId) ? "all" : shelf;
+  const query = useMemo(
+    () => parsePaletteQuery(value, effectiveShelf, providerPrefixes),
+    [value, effectiveShelf, providerPrefixes],
+  );
+  const queryProviderId = providerIdOfShelf(query.shelf);
+  const activeProvider =
+    queryProviderId === undefined ? undefined : registeredProviders.find((p) => p.id === queryProviderId);
+  const threaded =
+    !standalone &&
+    (query.shelf === "all" || query.shelf === "threads" || query.shelf === "archive" || query.shelf === "tags");
   const { snippets, status } = useConversationSearch(threaded && !manage ? query.words : "");
   const items = useMemo(
     () =>
@@ -248,10 +284,11 @@ function CommandsSheet({
         threads: standalone ? [] : [...index.values()],
         workspaces,
         views: standalone ? [] : views.views,
+        providers: registeredProviders,
         recent,
         phone,
       }),
-    [registered, origin, state.bindings, standalone, index, workspaces, views, recent, phone],
+    [registered, registeredProviders, origin, state.bindings, standalone, index, workspaces, views, recent, phone],
   );
   const found = useMemo(() => filterChoices(items, query, snippets), [items, query, snippets]);
   const groups = useMemo(() => grouped(found, phone, query), [found, phone, query]);
@@ -276,6 +313,10 @@ function CommandsSheet({
     }
     chosen.current = () => {
       if (currentWorkspaceId(host) !== workspaceId || host.window.get(SELECTED_THREAD) !== origin.thread) return;
+      if (row.kind === "provider") {
+        Promise.resolve(row.run()).catch(report);
+        return;
+      }
       if (row.kind === "thread") {
         if (host.frames.getSnapshot().index.threads.has(row.id)) actions.select(row.id);
         return;
@@ -305,7 +346,14 @@ function CommandsSheet({
     [origin],
   );
   useLayoutEffect(() => {
-    if (!manage && !origin.touch) search.current?.focus();
+    if (!manage && !origin.touch) {
+      const input = search.current;
+      if (input) {
+        input.focus();
+        const len = input.value.length;
+        if (len > 0) input.setSelectionRange(len, len);
+      }
+    }
   }, [manage, origin]);
   useLayoutEffect(() => {
     if (rendered) document.getElementById(rendered)?.scrollIntoView?.({ block: "nearest" });
@@ -348,11 +396,23 @@ function CommandsSheet({
   const changeShelf = (next: Shelf) => {
     reset();
     setShelf(next);
-    setValue((old) => old.replace(/^\s*[>:@#]\s*/, ""));
+    setValue((old) => {
+      const stripped = old.replace(/^\s*[>:@#]\s*/, "");
+      if (query.matchedPrefix) {
+        return stripped.replace(new RegExp(`^\\s*${escapeRegExp(query.matchedPrefix)}(?:\\s+|$)`, "i"), "");
+      }
+      return stripped;
+    });
     if (!phone) search.current?.focus();
   };
   let position = 0;
-  const shelves: readonly Shelf[] = standalone ? ["commands"] : ["all", "commands", "threads", "views", "archive"];
+  const builtinShelves: readonly BuiltinShelf[] = standalone
+    ? ["commands"]
+    : ["all", "commands", "threads", "views", "archive"];
+  const shelves: readonly { readonly key: Shelf; readonly label: string }[] = [
+    ...builtinShelves.map((key) => ({ key, label: text.shelves[key] })),
+    ...registeredProviders.map((provider) => ({ key: providerShelf(provider.id), label: provider.title })),
+  ];
   const title = phone ? mobile.title : text.title;
   return (
     <Dialog
@@ -430,7 +490,7 @@ function CommandsSheet({
         ) : (
           <>
             <div className="omfp-palette__filters">
-              {shelves.map((key) => (
+              {shelves.map(({ key, label }) => (
                 <Button
                   variant="quiet"
                   size="sm"
@@ -438,7 +498,7 @@ function CommandsSheet({
                   aria-pressed={query.shelf === key}
                   onPress={() => changeShelf(key)}
                 >
-                  {text.shelves[key]}
+                  {label}
                 </Button>
               ))}
               <span className="omfp-palette__workspace" title={workspace?.name}>
@@ -450,7 +510,7 @@ function CommandsSheet({
                 <div data-testid="commands-empty" className="omfp-palette__empty">
                   <Icon name="search" />
                   <strong>{text.empty}</strong>
-                  <span>{query.shelf === "tags" ? text.tryTag : text.try}</span>
+                  <span>{activeProvider?.emptyHint ?? (query.shelf === "tags" ? text.tryTag : text.try)}</span>
                 </div>
               )}
               {groups.map((group) => {
@@ -482,6 +542,8 @@ function CommandsSheet({
                           }
                           data-testid="commands-row"
                           data-command={row.kind === "command" ? row.id : undefined}
+                          data-provider={row.kind === "provider" ? row.providerId : undefined}
+                          data-provider-item={row.kind === "provider" ? row.id : undefined}
                           data-highlight={highlighted || undefined}
                           data-more={takesArgs || undefined}
                           tabIndex={-1}

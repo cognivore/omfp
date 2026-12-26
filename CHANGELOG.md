@@ -16,6 +16,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Self-registering command palette providers (`usePaletteProvider`, `registerPaletteProvider`, and
+  `omfp.paletteProvider` in window modules): widgets and extensions can register searchable entities (such as browser
+  buffers) with a dedicated shelf, a word prefix (e.g. `buf …`), full-text `searchText` snippet matching, optional
+  global `All`-shelf search participation, and `palette.open` initial-query support.
 - Zen mode (`window.zen`, `:zen`, `Space Z`, `Alt-z`, and in the command palette): hides peripheral chrome (left
   column, mode line, phone area bar, headers, side panes, tab strips and composer hints) so meaningful I/O fills the
   window, persisted per browser, with sideways palette swipe anywhere in the main area and a subtle floating `⋯`

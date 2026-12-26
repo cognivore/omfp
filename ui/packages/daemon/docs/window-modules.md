@@ -31,6 +31,7 @@ export default function init(omfp: InitApi) {
 | --- | --- |
 | `file`, `workspaceId` | `"user"` or `"workspace"`; the workspace whose file this is (`undefined` for the user's). |
 | `command(command)` | Registers a command, `useCommand`'s shape (omfp://docs/keys). |
+| `paletteProvider(provider)` | Self-registers a searchable entity provider in the command palette (`id`, `title`, optional `prefix`, `includeInGlobal`, `icon`, `emptyHint`, `items`, `subscribe`), removed automatically when the module reloads or goes away. |
 | `bind(binding \| bindings)` | `{ keys, command, args?, mode? }`, applied after the defaults, the user's daemon-wide bindings and the init files' `ctx.keys`. |
 | `contextMenu({ on, items })` | Context menu items (omfp://docs/keys). |
 | `views.load("views.json")` | The workspace's declared views, to change in this window only (`"views.json"` is the only name). |
