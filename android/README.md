@@ -20,6 +20,8 @@ let a page and its app talk to each other; an older one is named on the screen, 
   keyboard begin, and its own colour continues behind them.
 - **Back.** Android's back closes what the page itself opened last, such as the sheet of commands.
 
+To change the address, touch and hold the app's icon and choose **Change address**. Every window then asks for it.
+
 The page and the app tell each other what neither can see alone, in the words the iOS app uses, so a server that knows
 that one knows this one: the app sets `window.omfpIos` and answers `webkit.messageHandlers.omfpPlace`
 (`ui/packages/app/src/sdk/ios-app.ts`, UI-2110 and UI-2112 in `docs/specs/04-ui.md`). An older server ignores the first

@@ -4,7 +4,7 @@
 
     <string name="address_title">Address of your omfp</string>
     <string name="address_hint" translatable="false">omfp.example.com</string>
-    <string name="address_note">Your server asks you to sign in. You can change the address later.</string>
+    <string name="address_note">Your server asks you to sign in. To change the address later, touch and hold the app\'s icon.</string>
     <string name="address_connect">Connect</string>
     <string name="address_empty">Enter the address first.</string>
     <string name="address_not_an_address">That is not a web address. It looks like omfp.example.com.</string>

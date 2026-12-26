@@ -121,7 +121,16 @@ class OmfpActivity : ComponentActivity(), WindowHost {
         }
         onBackPressedDispatcher.addCallback(this, back)
         settings.registerOnSharedPreferenceChangeListener(addressChanged)
+        asked(intent)
         show()
+    }
+
+    /** What the app's icon offers when it is touched and held (res/xml/shortcuts.xml). */
+    private fun asked(intent: Intent) {
+        if (intent.action != CHANGE_ADDRESS) return
+        // Once: the system hands the same intent to the window again when it brings the window back.
+        setIntent(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setClass(this, OmfpActivity::class.java))
+        changeAddress()
     }
 
     /** The address screen, or the server the address names. */
@@ -199,7 +208,7 @@ class OmfpActivity : ComponentActivity(), WindowHost {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.action == SignIn.RETURNED) window?.returned(intent.dataString?.let(Url::parse))
+        if (intent.action == SignIn.RETURNED) window?.returned(intent.dataString?.let(Url::parse)) else asked(intent)
     }
 
     override fun onSaveInstanceState(outState: Bundle, outPersistentState: PersistableBundle) {
@@ -370,6 +379,7 @@ class OmfpActivity : ComponentActivity(), WindowHost {
 
     private companion object {
         const val ADDRESS = "address"
+        const val CHANGE_ADDRESS = "tech.okashi.omfp.CHANGE_ADDRESS"
         const val PLACE = "tech.okashi.omfp.place"
         const val WINDOW = "tech.okashi.omfp.window"
     }
