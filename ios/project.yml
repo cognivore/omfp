@@ -15,7 +15,7 @@ targets:
     entitlements:
       path: OMFP.entitlements
       properties:
-        com.apple.developer.associated-domains: ["webcredentials:login.okashi.tech"]
+        com.apple.developer.associated-domains: ["webcredentials:login.okashi.tech", "webcredentials:login.fere.me"]
     info:
       path: Info.plist
       properties:
