@@ -35,6 +35,7 @@ import {
   hostSettings,
   mergeSettings,
 } from "../workspace/settings.ts";
+import { FontRegistry, userFontsCss } from "./fonts.ts";
 import { installReload } from "./threads/reload.ts";
 import { slotReference } from "./views/hub.ts";
 
@@ -51,6 +52,8 @@ interface State {
   overrides: DeclaredSettings;
   /** Bindings set at runtime, by mode and keys, after the declared ones. */
   keymap: Map<string, KeymapEntry>;
+  /** Validated user font files declared by `init.ts` (`ui.fonts.faces`, DMN-2092). */
+  fonts: FontRegistry;
   /** Publishes the effective settings unless they did not change. */
   publish(): void;
 }
@@ -59,9 +62,11 @@ const states = new WeakMap<KernelContext, State>();
 
 export function install(k: KernelContext): void {
   let published = "";
+  const fonts = new FontRegistry(k.paths.configDir, (line) => k.log(line));
   const state: State = {
     overrides: {},
     keymap: new Map(),
+    fonts,
     publish: () => {
       const settings = effective(k, state);
       const key = JSON.stringify(settings);
@@ -71,10 +76,19 @@ export function install(k: KernelContext): void {
     },
   };
   states.set(k, state);
-  k.user.onChange(() => state.publish());
+  const syncFonts = async () => {
+    const changed = await fonts.sync(declaredUiFonts(k)?.faces);
+    if (changed) state.publish();
+  };
+  k.user.onChange(() => {
+    state.publish();
+    void syncFonts();
+  });
+  void k.user.ready().then(syncFonts);
 
   k.methods.define("settings.get", async (): Promise<Settings> => {
     await k.user.ready();
+    await syncFonts();
     return effective(k, state);
   });
   k.methods.define("settings.set", async (raw): Promise<Settings> => {
@@ -85,6 +99,9 @@ export function install(k: KernelContext): void {
       patch = checkSettings({ ui: update.ui ?? undefined, daemon: update.daemon ?? undefined });
     } catch (error) {
       throw params.invalid(message(error));
+    }
+    if (patch.ui?.fonts?.faces !== undefined) {
+      throw params.invalid("declare `ui.fonts.faces` in init.ts");
     }
     const keymap: unknown = params.raw("keymap") ?? [];
     if (!Array.isArray(keymap)) throw params.invalid("`keymap` must be a list of `{ mode, keys, command, args? }`");
@@ -100,6 +117,7 @@ export function install(k: KernelContext): void {
       if (!valid) throw params.invalid("each `keymap` binding is `{ mode, keys, command, args? }` of a known mode");
     }
     await k.user.ready();
+    await syncFonts();
     state.overrides = mergeSettings(state.overrides, patch);
     for (const { mode, keys, command, args } of keymap as KeymapEntry[]) {
       state.keymap.delete(`${mode} ${keys}`);
@@ -110,6 +128,7 @@ export function install(k: KernelContext): void {
   });
 
   installTheme(k, state);
+  installFonts(k, state, syncFonts);
   // The `agents` settings a thread's host started with (`hostSettings`): a change of the workspace's restarts each
   // running thread on the same session once it is idle, as new MCP servers do.
   installReload(k, "agents settings", async (workspace) => JSON.stringify(hostSettings(workspace.settings().agents)));
@@ -170,11 +189,25 @@ export async function autoResumeSettings(k: KernelContext): Promise<AutoResume> 
   };
 }
 
+/** The user host's declared `ui.fonts`, before runtime overrides. */
+function declaredUiFonts(k: KernelContext) {
+  const declared = k.user.registry.settings.reduce<DeclaredSettings>(
+    (all, { declared }) => mergeSettings(all, declared),
+    {},
+  );
+  return declared.ui?.fonts ?? undefined;
+}
+
 /** The user host's declarations with the runtime changes over them. */
 function effective(k: KernelContext, state: State): Settings {
   const registry = k.user.registry;
   const declared = registry.settings.reduce<DeclaredSettings>((all, { declared }) => mergeSettings(all, declared), {});
-  const { ui, daemon, agents, threads } = mergeSettings(declared, state.overrides);
+  const { ui: mergedUi, daemon, agents, threads } = mergeSettings(declared, state.overrides);
+  const annotatedFaces = state.fonts.annotate(mergedUi?.fonts?.faces);
+  const ui =
+    mergedUi?.fonts?.faces != null && annotatedFaces !== undefined
+      ? { ...mergedUi, fonts: { ...mergedUi.fonts, faces: annotatedFaces } }
+      : mergedUi;
   const error = registry.errors[0];
   // The user's slots reach every window: a widget reference as declared, a module path as the user's widget
   // `shell.<slot>`, served under the `user` scope (DMN-1441).
@@ -257,6 +290,33 @@ function installTheme(k: KernelContext, state: State): void {
     const matugen = effective(k, state).ui.theme === "matugen";
     return new Response(matugen ? (theme.css ?? "") : "", {
       headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-store" },
+    });
+  });
+}
+
+/** `/user-fonts.css` and `/user-fonts/<id>` for declared user font faces (DMN-2092). */
+function installFonts(k: KernelContext, state: State, syncFonts: () => Promise<void>): void {
+  k.http.route("/user-fonts.css", async () => {
+    await k.user.ready();
+    await syncFonts();
+    return new Response(userFontsCss(effective(k, state).ui.fonts), {
+      headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-store" },
+    });
+  });
+  k.http.route("/user-fonts", async (_request, rest) => {
+    await k.user.ready();
+    await syncFonts();
+    const entry = state.fonts.get(rest);
+    if (entry === undefined) {
+      return new Response("not found", { status: 404, headers: { "cache-control": "no-store" } });
+    }
+    return new Response(Bun.file(entry.path), {
+      headers: {
+        "content-type": entry.mime,
+        "cache-control": "public, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+        "cross-origin-resource-policy": "same-origin",
+      },
     });
   });
 }

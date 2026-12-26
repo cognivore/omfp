@@ -29,6 +29,7 @@ export const MANIFEST_NAME = "manifest.webmanifest";
 // With the page's cookies, or a server before the daemon that wants a sign-in refuses the manifest (UI-425).
 const MANIFEST_LINK = `<link rel="manifest" href="/${MANIFEST_NAME}" crossorigin="use-credentials">`;
 export const USER_THEME_LINK = '<link rel="stylesheet" href="/theme.css" data-omfp-theme>';
+export const USER_FONTS_LINK = '<link rel="stylesheet" href="/user-fonts.css" data-omfp-fonts>';
 
 /** The query parameter that opens the page served before the current one (UI-1874). */
 export const PREVIOUS_PAGE = "previous";
@@ -154,6 +155,7 @@ export function indexHtml({
     `<script type="importmap">${JSON.stringify(importMap)}</script>`,
     ...styles.map((href) => `<link rel="stylesheet" href="${href}">`),
     USER_THEME_LINK,
+    USER_FONTS_LINK,
     "</head>",
     "<body>",
     '<div id="root"></div>',

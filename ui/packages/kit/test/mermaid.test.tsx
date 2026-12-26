@@ -132,6 +132,30 @@ describe("Mermaid diagrams", () => {
     expect(fakeMermaid.drawings.length).toBe(2);
   });
 
+  // spec: UI-2091
+  test("redraws when document.fonts finishes loading a face", async () => {
+    const listeners = new Set<() => void>();
+    const prevFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: {
+        addEventListener: (_type: string, fn: () => void) => listeners.add(fn),
+        removeEventListener: (_type: string, fn: () => void) => listeners.delete(fn),
+      },
+    });
+    try {
+      document.documentElement.style.setProperty("--omfp-font-ui", '"PragmataPro Liga", monospace');
+      render(<Markdown text={"```mermaid\ngraph TD\n  fonts --> B\n```"} />);
+      await diagram("drawn");
+      expect(fakeMermaid.drawings.length).toBe(1);
+      for (const fn of listeners) fn();
+      await waitFor(() => expect(fakeMermaid.drawings.length).toBe(2));
+    } finally {
+      if (prevFonts) Object.defineProperty(document, "fonts", prevFonts);
+      else Reflect.deleteProperty(document, "fonts");
+    }
+  });
+
   // spec: UI-982
   test("Mermaid draws at its strict security level, and the drawing's links open in a new tab", async () => {
     render(<Markdown text={"```mermaid\ngraph TD\n  linked --> B\n```"} />);

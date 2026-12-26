@@ -636,3 +636,151 @@ test("without a user init file the settings are the defaults, changed in memory"
   expect(set.ui).toEqual({ motion: "reduced" });
   expect(await user.call("theme.get", {})).toEqual({ css: null });
 });
+
+// spec: DMN-2092
+test("ui.fonts accepts sans and faces, validating descriptors and paths", () => {
+  const checked = checkSettings({
+    ui: {
+      fonts: {
+        code: '"PragmataPro Liga", monospace',
+        sans: '"Input Sans Narrow", sans-serif',
+        faces: [
+          {
+            family: "PragmataPro Liga",
+            src: "pragmata.woff2",
+            weight: 400,
+            style: "normal",
+            stretch: "condensed",
+            sizeAdjust: "96%",
+            unicodeRange: "U+0000-00FF, U+0131",
+            display: "swap",
+          },
+          { family: "PragmataPro Liga", src: "~/Library/Fonts/PragmataProB.ttf", weight: "600 700", style: "italic" },
+        ],
+      },
+    },
+  });
+  expect(checked.ui?.fonts).toEqual({
+    code: '"PragmataPro Liga", monospace',
+    sans: '"Input Sans Narrow", sans-serif',
+    faces: [
+      {
+        family: "PragmataPro Liga",
+        src: "pragmata.woff2",
+        weight: "400",
+        style: "normal",
+        stretch: "condensed",
+        sizeAdjust: "96%",
+        unicodeRange: "U+0000-00FF, U+0131",
+        display: "swap",
+      },
+      { family: "PragmataPro Liga", src: "~/Library/Fonts/PragmataProB.ttf", weight: "600 700", style: "italic" },
+    ],
+  });
+  expect(() => checkSettings({ ui: { fonts: { faces: "bad" } } })).toThrow("ui.fonts.faces");
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "", src: "a.woff2" }] } } })).toThrow("family");
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.txt" }] } } })).toThrow(".woff2");
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "../secret.ttf" }] } } })).toThrow("leave");
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.ttf", weight: "bad;" }] } } })).toThrow(
+    "weight",
+  );
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.ttf", style: "wild" }] } } })).toThrow(
+    "style",
+  );
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.ttf", stretch: "huge" }] } } })).toThrow(
+    "stretch",
+  );
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.ttf", sizeAdjust: "big" }] } } })).toThrow(
+    "sizeAdjust",
+  );
+  expect(() =>
+    checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.ttf", unicodeRange: "bad" }] } } }),
+  ).toThrow("unicodeRange");
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.ttf", display: "fast" }] } } })).toThrow(
+    "display",
+  );
+  expect(() => checkSettings({ ui: { fonts: { faces: [{ family: "A", src: "a.ttf", extra: 1 }] } } })).toThrow(
+    "unknown key",
+  );
+  expect(mergeSettings(checked, checkSettings({ ui: { fonts: { faces: null } } }))).toEqual({
+    ui: { fonts: { code: '"PragmataPro Liga", monospace', sans: '"Input Sans Narrow", sans-serif' } },
+  });
+});
+
+// spec: DMN-2092
+test("daemon serves validated ui.fonts.faces at immutable /user-fonts/<id> and /user-fonts.css on every theme", async () => {
+  const { dir, userInit } = configDir(`export default (ctx) => {
+    ctx.settings({
+      ui: {
+        theme: "synth",
+        fonts: {
+          code: '"Custom Mono", monospace',
+          sans: '"Custom Sans", sans-serif',
+          faces: [
+            { family: "Custom Mono", src: "custom.woff2", weight: "400", style: "normal" },
+            { family: "Custom Sans", src: "custom.ttf", weight: "400", style: "normal", sizeAdjust: "95%" },
+            { family: "Bad Magic", src: "bogus.ttf", weight: "400" },
+            { family: "Missing", src: "missing.otf", weight: "400" },
+          ],
+        },
+      },
+    });
+  };`);
+  const fontsDir = join(dir, "fonts");
+  mkdirSync(fontsDir, { recursive: true });
+  const woff2Bytes = Buffer.from([0x77, 0x4f, 0x46, 0x32, 0x00, 0x01, 0x02, 0x03]);
+  const ttfBytes = Buffer.from([0x00, 0x01, 0x00, 0x00, 0x0a, 0x0b, 0x0c, 0x0d]);
+  writeFileSync(join(fontsDir, "custom.woff2"), woff2Bytes);
+  writeFileSync(join(fontsDir, "custom.ttf"), ttfBytes);
+  writeFileSync(join(fontsDir, "bogus.ttf"), "not a font file");
+
+  const logs: string[] = [];
+  const { test: daemon } = await started({ configDir: dir, userInit, log: (line) => logs.push(line) });
+  const user = client(daemon);
+  const current = await user.call("settings.get", {});
+  const faces = current.ui.fonts?.faces ?? [];
+  expect(faces).toHaveLength(4);
+  const woff2Url = faces[0]?.url;
+  const ttfUrl = faces[1]?.url;
+  expect(woff2Url).toMatch(/^\/user-fonts\/[0-9a-f]{16}\.woff2$/);
+  expect(ttfUrl).toMatch(/^\/user-fonts\/[0-9a-f]{16}\.ttf$/);
+  expect(faces[2]?.url).toBeUndefined();
+  expect(faces[3]?.url).toBeUndefined();
+  expect(logs.some((line) => line.includes("bogus.ttf") && line.includes("header"))).toBe(true);
+  expect(logs.some((line) => line.includes("missing.otf"))).toBe(true);
+
+  const origin = daemon.daemon.url.replace(/^ws/, "http").replace(/\/api\/ws$/, "");
+  const cssResp = await fetch(`${origin}/user-fonts.css`);
+  expect(cssResp.status).toBe(200);
+  expect(cssResp.headers.get("content-type")).toBe("text/css; charset=utf-8");
+  expect(cssResp.headers.get("cache-control")).toBe("no-store");
+  const css = await cssResp.text();
+  expect(css).toContain(`font-family: "Custom Mono";`);
+  expect(css).toContain(`src: url("${woff2Url}") format("woff2");`);
+  expect(css).toContain(`src: url("${ttfUrl}") format("truetype");`);
+  expect(css).toContain("size-adjust: 95%;");
+  expect(css).toContain('--omfp-font-code: "Custom Mono", monospace;');
+  expect(css).toContain('--omfp-font-sans: "Custom Sans", sans-serif;');
+  expect(css).not.toContain("Bad Magic");
+  expect(css).not.toContain(dir);
+
+  const fontResp = await fetch(`${origin}${woff2Url}`);
+  expect(fontResp.status).toBe(200);
+  expect(fontResp.headers.get("content-type")).toBe("font/woff2");
+  expect(fontResp.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+  expect(fontResp.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(Buffer.from(await fontResp.arrayBuffer())).toEqual(woff2Bytes);
+
+  // Unknown or malformed user-font IDs answer 404.
+  expect((await fetch(`${origin}/user-fonts/0000000000000000.woff2`)).status).toBe(404);
+  expect((await fetch(`${origin}/user-fonts/..%2Ftheme.css`)).status).toBe(404);
+  expect((await fetch(`${origin}/user-fonts/nested/custom.woff2`)).status).toBe(404);
+
+  // Runtime settings.set refuses ui.fonts.faces, while allowing family overrides (keeping declared faces intact).
+  expect(
+    await failure(user.call("settings.set", { ui: { fonts: { faces: [{ family: "X", src: "custom.woff2" }] } } })),
+  ).toBe("bad_request");
+  const updated = await user.call("settings.set", { ui: { fonts: { sans: '"Updated Sans", sans-serif' } } });
+  expect(updated.ui.fonts?.sans).toBe('"Updated Sans", sans-serif');
+  expect(updated.ui.fonts?.faces?.[0]?.url).toBe(woff2Url);
+});

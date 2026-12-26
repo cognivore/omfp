@@ -16,6 +16,11 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- User-served custom fonts (`ui.fonts.faces` and `ui.fonts.sans` in `init.ts`): declare `.woff2`, `.woff`, `.ttf` or
+  `.otf` font files (under `~/.config/omfp/fonts/`, `~/…` or `/…`) to serve them immutably at `/user-fonts/<id>` with
+  `/user-fonts.css` and live `<style data-omfp-fonts>` updates across every theme, skin, desktop window and phone.
+  `TerminalEmulator` now follows `--omfp-font-code` live and refits on font changes/loads, and Mermaid diagrams redraw
+  when loaded fonts finish.
 - Built-in Vimperator-style multi-buffer browser (`omfp:browser` and `browser` view in `@omfp/flavor`): compact
   single-row toolbar with an auto-hiding hairline progress bar, persistent numbered tabs (`onOpenWindow` links and
   `popup` windows open as new buffers), full-text `buf` buffer search in the command palette and global search from any

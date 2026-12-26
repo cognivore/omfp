@@ -47,14 +47,21 @@ describe("index.html", () => {
     expect(html).toContain('<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">');
   });
 
-  // spec: UI-091
-  test("the import map and the bundle's CSS come before the user theme, which wins", () => {
+  // spec: UI-091, UI-2091
+  test("the import map and the bundle's CSS come before the user theme and user fonts, which win", () => {
     expect([
       head.querySelector("script[type=importmap]")?.textContent,
       [...head.querySelectorAll("link[rel=stylesheet]")].map((link) => link.getAttribute("href")),
       head.querySelector("link[data-omfp-theme]")?.getAttribute("href"),
+      head.querySelector("link[data-omfp-fonts]")?.getAttribute("href"),
       html.includes('<script type="module" src="/main-1.js"></script>'),
-    ]).toEqual(['{"imports":{"react":"/react-1.js"}}', ["/main-1.css", "/theme.css"], "/theme.css", true]);
+    ]).toEqual([
+      '{"imports":{"react":"/react-1.js"}}',
+      ["/main-1.css", "/theme.css", "/user-fonts.css"],
+      "/theme.css",
+      "/user-fonts.css",
+      true,
+    ]);
   });
 
   // spec: UI-424, UI-1885

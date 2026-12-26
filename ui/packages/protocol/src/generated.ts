@@ -691,10 +691,34 @@ export type FindFileParams = {
   workspaceId: string;
 };
 
-/** CSS `font-family` values overriding the font tokens; absent ones keep the theme's. */
+/** A user-supplied `@font-face` served by the daemon so custom fonts load on every client (DMN-2092, UI-2091). */
+export type FontFaceSetting = {
+  /** CSS `font-display` descriptor (default `"swap"`). */
+  display?: "auto" | "block" | "fallback" | "optional" | "swap" | null;
+  /** CSS `font-family` name declared by the `@font-face` rule. */
+  family: string;
+  /** Optional `size-adjust` percentage descriptor (e.g. `"95%"`). */
+  sizeAdjust?: string | null;
+  /** Local font file path on the daemon host (relative to `<config>/fonts/`, `~/…`, or `/…`). */
+  src: string;
+  /** Optional CSS `font-stretch` descriptor (e.g. `"condensed"`, `"75% 100%"`). */
+  stretch?: string | null;
+  /** Optional CSS `font-style` descriptor (e.g. `"normal"`, `"italic"`, `"oblique"`). */
+  style?: string | null;
+  /** Optional CSS `unicode-range` descriptor. */
+  unicodeRange?: string | null;
+  /** Content-hashed daemon URL (`/user-fonts/<id>.<ext>`); populated by the daemon in `Settings`. */
+  url?: string | null;
+  /** Optional CSS `font-weight` descriptor (e.g. `"400"`, `"600 700"`, `"100 900"`). */
+  weight?: string | number | null;
+};
+
+/** CSS `font-family` values overriding the font tokens and optional daemon-served `@font-face` rules; absent ones keep the theme's. */
 export type FontSettings = {
   code?: string | null;
+  faces?: FontFaceSetting[] | null;
   prose?: string | null;
+  sans?: string | null;
   ui?: string | null;
 };
 

@@ -80,6 +80,22 @@ function tokenTheme(element: HTMLElement): ITheme {
   return theme;
 }
 
+/** The active `--omfp-font-code` font family as `element` sees it (TRM-204); `undefined` when unset. */
+function tokenFontFamily(element: HTMLElement): string | undefined {
+  const doc = element.ownerDocument;
+  const host = doc.body ?? element;
+  const probe = doc.createElement("span");
+  probe.hidden = true;
+  probe.style.fontFamily = "var(--omfp-font-code)";
+  host.append(probe);
+  const raw = doc.defaultView?.getComputedStyle(probe).fontFamily?.trim() ?? "";
+  probe.remove();
+  if (raw === "" || raw === "var(--omfp-font-code)") {
+    return undefined;
+  }
+  return raw;
+}
+
 /** Longest prefix of `next` that is a suffix of `previous`, in linear time. */
 function chunkOverlap(previous: readonly string[], next: readonly string[]): number {
   if (next.length === 0) {
@@ -225,13 +241,16 @@ export function TerminalEmulator({
     if (element === null) {
       return undefined;
     }
-    // The theme's colors under the widget's own (TRM-111); a theme change repaints the emulator in place.
+    // The theme's colors and code font under the widget's own (TRM-111, TRM-204); a theme/font change repaints in place.
     const themed = (): ITheme => ({ ...tokenTheme(element), ...options?.theme });
     const theme = themed();
     let applied = JSON.stringify(theme);
+    const hasCustomFont = options?.fontFamily !== undefined;
+    let appliedFont = hasCustomFont ? options.fontFamily : tokenFontFamily(element);
     const terminal = new XTerm({
       cursorBlink: true,
       scrollback: 2000,
+      ...(appliedFont === undefined ? {} : { fontFamily: appliedFont }),
       ...options,
       theme,
       cols,
@@ -264,8 +283,29 @@ export function TerminalEmulator({
         applied = key;
         terminal.options.theme = next;
       }
+      if (!hasCustomFont) {
+        const nextFont = tokenFontFamily(element);
+        if (nextFont !== appliedFont) {
+          appliedFont = nextFont;
+          terminal.options.fontFamily = nextFont ?? "courier-new, courier, monospace";
+          resize();
+        }
+      }
     });
+    const fonts = element.ownerDocument.fonts;
+    const onFontsLoaded = () => {
+      if (!hasCustomFont) {
+        const nextFont = tokenFontFamily(element);
+        if (nextFont !== undefined) {
+          appliedFont = nextFont;
+          terminal.options.fontFamily = nextFont;
+        }
+      }
+      resize();
+    };
+    fonts?.addEventListener?.("loadingdone", onFontsLoaded);
     return () => {
+      fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
       unwatch();
       observer?.disconnect();
       input.dispose();

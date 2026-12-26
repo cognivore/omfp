@@ -20,7 +20,7 @@ user's init; see [Local and compatible models](https://omfp.dev/docs/humans/firs
 | --- | --- |
 | `ui.theme` | `graphite` (the core's default; the default flavor's is `synth`), `synth`, `catppuccin`, `gruvbox`, `tokyo-night`, `nord`, `solarized`, `rose-pine`; calm ones for the boring skin: `graphite`, `paper`, `clay`, `primer`; `accent` (the macOS system accent; elsewhere the default theme); `matugen` (the user's `theme.css`). |
 | `ui.skin` | `boring` (the core's default: system sans-serif, neutral gray) or `crush` (the default flavor's: monospace chrome, box-drawing glyphs, motion). Kit components follow it; a widget's own styles do not. |
-| `ui.density`, `ui.fontSize`, `ui.fonts` | `compact`/`normal`; 10–28 px; `{ prose?, ui?, code? }` font families. |
+| `ui.density`, `ui.fontSize`, `ui.fonts` | `compact`/`normal`; 10–28 px; `{ prose?, ui?, code?, sans?, faces? }` font families and optional daemon-served `@font-face` entries (`{ family, src, weight?, style?, stretch?, sizeAdjust?, unicodeRange?, display? }`, `.woff2`/`.woff`/`.ttf`/`.otf` in `~/.config/omfp/fonts/`, `~/…` or `/…`) so custom fonts work on every device (laptop and phone) and every theme. |
 | `ui.motion`, `ui.notifications` | `full`/`reduced`/`none`; `always`/`never`/`background`. |
 | `ui.recentThreads` | Hidden threads each window keeps followed for instant switching: 0–100 or `all` (default 20). |
 | `ui.showXdevNotices` | Whether MCP tool mount/unmount notices show in transcripts (default `false`). |
@@ -65,6 +65,6 @@ status or authorize later requests.
 
 `:theme [light|dark|system] [<theme>]` (the scheme is this window's, the theme every window's; arrows preview),
 `:density compact|normal`, and `:set <key>=<value>` with `density`, `font_size`, `motion`,
-`notifications`, `theme`, `skin`, `recent_threads`, `fonts.prose|ui|code`, `delete_archived_after`,
+`notifications`, `theme`, `skin`, `recent_threads`, `fonts.prose|ui|code|sans`, `delete_archived_after`,
 `keymap.<keys>` or `keymap.<mode>.<keys>` (a command id, `""` removes the binding). Nothing is written: to keep one,
 declare it in the user's `init.ts`. Over the protocol: `settings.set`; in a widget `useSettings()` / `useSetSettings()`.

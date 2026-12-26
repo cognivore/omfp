@@ -1167,21 +1167,53 @@ describe("daemon settings", () => {
     return { ...FLAVOR_SETTINGS, ui, keymap, error };
   }
 
-  // spec: UI-097, UI-094, UI-143
-  test("fonts become inline font tokens on <html> as given, the chrome following code; removed again when unset", () => {
-    const { client, flush } = setup();
-    client.indexEvents({
-      kind: "settings_changed",
-      settings: settings({ fonts: { prose: "Iowan Old Style, serif", code: "Iosevka" } }),
-    });
-    flush();
-    const style = document.documentElement.style;
-    expect(style.getPropertyValue("--omfp-font-prose")).toBe("Iowan Old Style, serif");
-    expect(style.getPropertyValue("--omfp-font-code")).toBe("Iosevka");
-    expect(style.getPropertyValue("--omfp-font-ui")).toBe("");
-    client.indexEvents({ kind: "settings_changed", settings: settings({}) });
-    flush();
-    expect(style.getPropertyValue("--omfp-font-prose")).toBe("");
+  // spec: UI-097, UI-094, UI-143, UI-2091
+  test("fonts become inline font tokens on <html> and @font-face rules in <style data-omfp-fonts>; cleared when unset", () => {
+    const link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "/user-fonts.css";
+    link.setAttribute("data-omfp-fonts", "");
+    document.head.append(link);
+    try {
+      const { client, flush } = setup();
+      client.indexEvents({
+        kind: "settings_changed",
+        settings: settings({
+          fonts: {
+            prose: "Iowan Old Style, serif",
+            code: "Iosevka",
+            sans: '"Input Sans Narrow", sans-serif',
+            faces: [
+              {
+                family: "Iosevka",
+                src: "iosevka.woff2",
+                url: "/user-fonts/0123456789abcdef.woff2",
+                weight: "400",
+                style: "normal",
+              },
+            ],
+          },
+        }),
+      });
+      flush();
+      const style = document.documentElement.style;
+      expect(style.getPropertyValue("--omfp-font-prose")).toBe("Iowan Old Style, serif");
+      expect(style.getPropertyValue("--omfp-font-code")).toBe("Iosevka");
+      expect(style.getPropertyValue("--omfp-font-sans")).toBe('"Input Sans Narrow", sans-serif');
+      expect(style.getPropertyValue("--omfp-font-ui")).toBe("");
+      const fontStyle = document.head.querySelector("style[data-omfp-fonts]");
+      expect(document.head.querySelector("link[data-omfp-fonts]")).toBeNull();
+      expect(fontStyle?.textContent).toContain('font-family: "Iosevka";');
+      expect(fontStyle?.textContent).toContain('url("/user-fonts/0123456789abcdef.woff2") format("woff2")');
+
+      client.indexEvents({ kind: "settings_changed", settings: settings({}) });
+      flush();
+      expect(style.getPropertyValue("--omfp-font-prose")).toBe("");
+      expect(style.getPropertyValue("--omfp-font-sans")).toBe("");
+      expect(document.head.querySelector("style[data-omfp-fonts]")?.textContent).toBe("");
+    } finally {
+      document.head.querySelector("[data-omfp-fonts]")?.remove();
+    }
   });
 
   // spec: UI-097, UI-094, UI-144

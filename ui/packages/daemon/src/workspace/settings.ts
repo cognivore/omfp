@@ -18,6 +18,7 @@ import type {
   AgentsSettings,
   DaemonSettings,
   DesktopSettings,
+  FontFaceSetting,
   ThreadsSettings,
   UiSettings,
 } from "@omfp/protocol";
@@ -68,7 +69,27 @@ export const DEFAULT_AUTO_RESUME_CRASH_WINDOW_MINUTES = 10;
 const FONT_SIZE = { min: 10, max: 28 };
 /** Largest `ui.recentThreads` count. */
 const RECENT_THREADS_MAX = 100;
-const FONT_KEYS = ["prose", "ui", "code"] as const;
+const FONT_KEYS = ["prose", "ui", "code", "sans"] as const;
+const FONT_FACE_KEYS = [
+  "family",
+  "src",
+  "weight",
+  "style",
+  "stretch",
+  "sizeAdjust",
+  "unicodeRange",
+  "display",
+  "url",
+] as const;
+const FONT_DISPLAY_VALUES = ["auto", "block", "swap", "fallback", "optional"] as const;
+const FONT_EXTENSIONS = [".woff2", ".woff", ".ttf", ".otf"] as const;
+const FONT_WEIGHT_RE = /^(?:normal|bold|[1-9]\d{0,2}|1000)(?:\s+(?:[1-9]\d{0,2}|1000))?$/i;
+const FONT_STYLE_RE = /^(?:normal|italic|oblique(?:\s+-?\d+(?:\.\d+)?deg(?:\s+-?\d+(?:\.\d+)?deg)?)?)$/i;
+const FONT_STRETCH_RE =
+  /^(?:ultra-condensed|extra-condensed|condensed|semi-condensed|normal|semi-expanded|expanded|extra-expanded|ultra-expanded|\d+(?:\.\d+)?%(?:\s+\d+(?:\.\d+)?%)?)$/i;
+const FONT_SIZE_ADJUST_RE = /^\d+(?:\.\d+)?%$/;
+const FONT_UNICODE_RANGE_RE = /^U\+[0-9A-Fa-f?]+(?:-[0-9A-Fa-f]+)?(?:\s*,\s*U\+[0-9A-Fa-f?]+(?:-[0-9A-Fa-f]+)?)*$/;
+const MAX_FONT_FACES = 64;
 /** Accepted `ui.desktop.popupWait` values in seconds. */
 const POPUP_WAIT = { min: 1, max: 300 };
 const DESKTOP_PERMISSION_KEYS = ["pagePermissions", "webPermissions"] as const;
@@ -219,8 +240,13 @@ function checkUi(value: unknown): UiSettings {
         throw new TypeError(`\`ui.recentThreads\` must be at most ${RECENT_THREADS_MAX} or "all"`);
       }
     } else if (key === "fonts") {
-      const fonts: Record<string, string | null> = {};
+      const fonts: Record<string, string | FontFaceSetting[] | null> = {};
       for (const [font, family] of Object.entries(table(field, "`ui.fonts`"))) {
+        if (font === "faces") {
+          if (family === undefined) continue;
+          fonts.faces = family === null ? null : checkFontFaces(family);
+          continue;
+        }
         if (!(FONT_KEYS as readonly string[]).includes(font)) throw new TypeError(`unknown key \`ui.fonts.${font}\``);
         if (family === undefined) continue;
         if (family !== null && typeof family !== "string") throw new TypeError(`\`ui.fonts.${font}\` must be a string`);
@@ -235,6 +261,86 @@ function checkUi(value: unknown): UiSettings {
     ui[key] = field;
   }
   return ui as UiSettings;
+}
+
+/** `ui.fonts.faces` (DMN-2092): bounded list of `@font-face` entries pointing at local font files. */
+function checkFontFaces(value: unknown): FontFaceSetting[] {
+  if (!Array.isArray(value)) throw new TypeError("`ui.fonts.faces` must be an array");
+  if (value.length > MAX_FONT_FACES)
+    throw new TypeError(`\`ui.fonts.faces\` may declare at most ${MAX_FONT_FACES} faces`);
+  return value.map((item, index) => checkFontFace(item, `\`ui.fonts.faces[${index}]\``));
+}
+
+function checkFontFace(value: unknown, label: string): FontFaceSetting {
+  const raw = table(value, label);
+  for (const key of Object.keys(raw)) {
+    if (!(FONT_FACE_KEYS as readonly string[]).includes(key)) {
+      throw new TypeError(`unknown key \`${label.slice(1, -1)}.${key}\``);
+    }
+  }
+  const family = raw.family;
+  if (typeof family !== "string" || family.trim() === "" || family.length > 200 || /[\0\r\n{};]/.test(family)) {
+    throw new TypeError(`${label}.family must be a non-empty font family name`);
+  }
+  const src = raw.src;
+  if (typeof src !== "string" || src.trim() === "" || src.length > 4096 || /[\0\r\n]/.test(src)) {
+    throw new TypeError(`${label}.src must be a non-empty font file path`);
+  }
+  const trimmedSrc = src.trim();
+  const lowerSrc = trimmedSrc.toLowerCase();
+  if (!FONT_EXTENSIONS.some((ext) => lowerSrc.endsWith(ext))) {
+    throw new TypeError(`${label}.src must end with one of ${FONT_EXTENSIONS.join(", ")}`);
+  }
+  if (!trimmedSrc.startsWith("/") && !trimmedSrc.startsWith("~/") && trimmedSrc.split(/[\\/]/).includes("..")) {
+    throw new TypeError(`${label}.src must not leave the config fonts folder`);
+  }
+  const face: FontFaceSetting = { family: family.trim(), src: trimmedSrc };
+  if (raw.weight !== undefined && raw.weight !== null) {
+    if (typeof raw.weight === "number") {
+      if (!Number.isInteger(raw.weight) || raw.weight < 1 || raw.weight > 1000) {
+        throw new TypeError(`${label}.weight must be a CSS font-weight (e.g. "400" or "600 700")`);
+      }
+      face.weight = String(raw.weight);
+    } else if (typeof raw.weight === "string" && FONT_WEIGHT_RE.test(raw.weight.trim())) {
+      face.weight = raw.weight.trim();
+    } else {
+      throw new TypeError(`${label}.weight must be a CSS font-weight (e.g. "400" or "600 700")`);
+    }
+  }
+  if (raw.style !== undefined && raw.style !== null) {
+    if (typeof raw.style !== "string" || !FONT_STYLE_RE.test(raw.style.trim())) {
+      throw new TypeError(`${label}.style must be normal, italic or oblique`);
+    }
+    face.style = raw.style.trim();
+  }
+  if (raw.stretch !== undefined && raw.stretch !== null) {
+    if (typeof raw.stretch !== "string" || !FONT_STRETCH_RE.test(raw.stretch.trim())) {
+      throw new TypeError(`${label}.stretch must be a CSS font-stretch value`);
+    }
+    face.stretch = raw.stretch.trim();
+  }
+  if (raw.sizeAdjust !== undefined && raw.sizeAdjust !== null) {
+    if (typeof raw.sizeAdjust !== "string" || !FONT_SIZE_ADJUST_RE.test(raw.sizeAdjust.trim())) {
+      throw new TypeError(`${label}.sizeAdjust must be a percentage (e.g. "95%")`);
+    }
+    face.sizeAdjust = raw.sizeAdjust.trim();
+  }
+  if (raw.unicodeRange !== undefined && raw.unicodeRange !== null) {
+    if (typeof raw.unicodeRange !== "string" || !FONT_UNICODE_RANGE_RE.test(raw.unicodeRange.trim())) {
+      throw new TypeError(`${label}.unicodeRange must be a CSS unicode-range`);
+    }
+    face.unicodeRange = raw.unicodeRange.trim();
+  }
+  if (raw.display !== undefined && raw.display !== null) {
+    if (typeof raw.display !== "string" || !(FONT_DISPLAY_VALUES as readonly string[]).includes(raw.display)) {
+      throw new TypeError(`${label}.display must be one of ${FONT_DISPLAY_VALUES.join(", ")}`);
+    }
+    face.display = raw.display as NonNullable<FontFaceSetting["display"]>;
+  }
+  if (raw.url !== undefined && raw.url !== null && typeof raw.url !== "string") {
+    throw new TypeError(`${label}.url must be a string`);
+  }
+  return face;
 }
 
 /** `ui.desktop` (UI-1100): each value of its type, `null` for the default. */
