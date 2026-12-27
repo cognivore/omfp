@@ -16,6 +16,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Queue backlog visibility across chats: `ThreadSummary.queue` tracks each thread's live queued count, rolling 5-minute
+  enqueue vs drain counts, oldest waiting time, and `lagging` state across Pi and native hosts (`threads.list`,
+  `thread_upserted`); the threads list shows per-row queue badges and a falling-behind filter bar when any chat falls
+  behind, and `:backlog` / `:lagging` (`threads.backlog`) ranks queued chats with lagging ones first.
 - The iOS app on an iPad: open chats in windows of their own, side by side, with **Open in a new window** in a chat's
   menu or `:openwindow` (also in a browser and on the desktop). Every window comes back to its own chat after a restart.
   With a hardware keyboard Enter sends and the key hints show; ⌘N opens another window, ⌘R reloads.
@@ -138,6 +142,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- Large message queues on phones (especially above an open on-screen keyboard) no longer collapse the transcript, crush
+  the composer box onto its action bar, or wrap `follow-up` tags onto two lines: the queued-message list stays bounded
+  and vertically scrollable, protects the composer's minimum input and action bar height, and shows a collapsible
+  summary header with pacing when 4+ messages wait or the chat is falling behind.
 - Scrolling back up in an active chat no longer jumps or snaps back to the bottom as replies stream, settle, fold tool
   calls, or resize: slow/touch upward scrolls unpin reliably, shrinking content or virtualizer height adjustments no
   longer re-pin an unpinned chat, streaming rows keep their key and measured height when they finish, switching threads
