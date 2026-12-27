@@ -2724,6 +2724,14 @@ export interface Methods {
   "harnesses.models": { params: { workspaceId: string; offer: string }; result: AvailableModels };
   "harnesses.handoff": { params: Handoff; result: ThreadSummary };
   "handoffs.list": { params: ReturnType<typeof Chats.ChatSource>; result: ReturnType<typeof Chats.HandoffIndex> };
+  "handoffs.peer_profiles": {
+    params: ReturnType<typeof Chats.PeerProfilesQuery>;
+    result: ReturnType<typeof Chats.PeerProfiles>;
+  };
+  "handoffs.peer_models": {
+    params: ReturnType<typeof Chats.PeerModelsQuery>;
+    result: ReturnType<typeof Chats.PeerModels>;
+  };
   "handoffs.send": { params: ReturnType<typeof Chats.SendDraft>; result: ReturnType<typeof Chats.HandoffRef> };
   "handoffs.inbox": { params: Empty; result: ReturnType<typeof Chats.HandoffInbox> };
   "handoffs.open": { params: ReturnType<typeof Chats.HandoffRef>; result: ReturnType<typeof Chats.OpenHandoff> };

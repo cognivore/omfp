@@ -124,7 +124,14 @@ export type {
   SwipeCard as FormCard,
   TextField as FormTextField,
 } from "../vm/form/parse.ts";
-export { canReceiveNote, handoffAddress, pairedChats, receivedHandoff, sameDraft } from "../vm/handoffs.ts";
+export {
+  canReceiveNote,
+  decodePeerProfiles,
+  handoffAddress,
+  pairedChats,
+  receivedHandoff,
+  sameDraft,
+} from "../vm/handoffs.ts";
 export {
   compactionsEnded,
   costLabel,

@@ -1,6 +1,14 @@
 /** UI-1755, UI-1756, UI-1760. A fragment only selects a record on the other origin after its own login. */
 import { decode } from "@omfp/core";
-import { HandoffId, HandoffIndex, HandoffRef, MachineOrigin, OpenHandoff, type ThreadSummary } from "@omfp/protocol";
+import {
+  HandoffId,
+  HandoffIndex,
+  HandoffRef,
+  MachineOrigin,
+  OpenHandoff,
+  PeerProfiles,
+  type ThreadSummary,
+} from "@omfp/protocol";
 
 export function canReceiveNote(thread: ThreadSummary, workspaceId: string, sourceId?: string) {
   return (
@@ -38,4 +46,7 @@ export function handoffAddress(origin: string, id: string) {
 }
 export function receivedHandoff(value: unknown, id: string) {
   return decode.decodeOrUndefined(HandoffRef, value)?.id === id;
+}
+export function decodePeerProfiles(raw: unknown) {
+  return decode.decodeOrUndefined(PeerProfiles, raw);
 }

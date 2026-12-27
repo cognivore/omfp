@@ -32,7 +32,7 @@ import { dirname, join } from "node:path";
 import { activity, decode, type ThreadState } from "@omfp/core";
 import type { PromptResult, ThreadSummary, ThreadsStopped } from "@omfp/protocol";
 import { Image, type Said, type Taken } from "../agent/conversation.ts";
-import { type ChatSnapshot, chatHandoff, chatRecord } from "../handoff/chat.ts";
+import { type ChatSnapshot, chatHandoff, chatRecord, type RemoteChat, remoteChatHandoff } from "../handoff/chat.ts";
 import type { CallContext, KernelContext } from "../kernel/context.ts";
 import { Params, ProtocolError, toErrorBody } from "../kernel/errors.ts";
 import type { ThreadRuntime } from "../kernel/threads.ts";
@@ -155,48 +155,57 @@ export function install(k: KernelContext): void {
     return thread.log;
   });
   k.http.route(k.http.imageBase, (request, rest) => serveImage(k, request, rest));
-  installHarnesses(k, native, async (spec, params, call, admit) => {
-    const text = params.optionalString("prompt") ?? "";
-    const images = promptImages(params);
-    const defaults = spec.harness ? undefined : await creationAgents(k, spec.workspaceId, call.principal);
-    const source = spec.createdBy?.kind === "user" ? spec.createdBy.handoffFrom : undefined;
-    if (source && k.threads.get(source)?.row.workspaceId !== spec.workspaceId)
-      throw new RpcFailure(
-        "conflict",
-        "The source thread is no longer in this workspace. Nothing was sent. Refresh the thread before handing it off.",
-      );
-    // Taken before anything is created: a chat that cannot be read leaves no thread behind (DMN-1921).
-    const chat = source && params.optionalString("context") === "chat" ? await chatOf(k, source) : undefined;
-    const handoff = admit?.();
-    const thread = k.threads.create(spec);
-    if (handoff) {
-      try {
-        handoff.attach(thread.id);
-      } catch (error) {
-        k.threads.remove(thread.id);
-        throw error;
+  installHarnesses(
+    k,
+    native,
+    async (spec, params, call, admit, remoteChat) => {
+      const text = params.optionalString("prompt") ?? "";
+      const images = promptImages(params);
+      const defaults = spec.harness ? undefined : await creationAgents(k, spec.workspaceId, call.principal);
+      const piChoice = spec.harness ? undefined : await createdChoice(k, params, call.principal);
+      const source = spec.createdBy?.kind === "user" ? spec.createdBy.handoffFrom : undefined;
+      if (source && k.threads.get(source)?.row.workspaceId !== spec.workspaceId)
+        throw new RpcFailure(
+          "conflict",
+          "The source thread is no longer in this workspace. Nothing was sent. Refresh the thread before handing it off.",
+        );
+      // Taken before anything is created: a chat that cannot be read leaves no thread behind (DMN-1921).
+      const chat = source && params.optionalString("context") === "chat" ? await chatOf(k, source) : undefined;
+      const handoff = admit?.();
+      const thread = k.threads.create(spec);
+      if (handoff) {
+        try {
+          handoff.attach(thread.id);
+        } catch (error) {
+          k.threads.remove(thread.id);
+          throw error;
+        }
       }
-    }
-    if (!spec.harness) {
-      rememberApprovalMode(k, thread.id, params.string("access") === "full" ? "yolo" : "always-ask");
-      rememberWorkspaceChoice(k, thread.id, defaults);
-    } else {
-      const modelId = params.optionalString("model");
-      const thinkingLevel = params.optionalString("thinkingLevel");
-      rememberCreatedChoice(k, thread.id, {
-        ...(modelId !== undefined && { provider: spec.harness.identity.kind, modelId }),
-        ...(thinkingLevel !== undefined && { thinkingLevel }),
-      });
-    }
-    return firstPrompt(
-      k,
-      thread,
-      call,
-      source || handoff ? { handoff: text, ...(chat && { chat }) } : text,
-      images,
-      handoff ? () => handoff.rollback(thread.id) : undefined,
-    );
-  });
+      if (!spec.harness) {
+        rememberApprovalMode(k, thread.id, params.string("access") === "full" ? "yolo" : "always-ask");
+        rememberWorkspaceChoice(k, thread.id, defaults);
+        if (piChoice) rememberCreatedChoice(k, thread.id, piChoice);
+      } else {
+        const modelId = params.optionalString("model");
+        const thinkingLevel = params.optionalString("thinkingLevel");
+        rememberCreatedChoice(k, thread.id, {
+          ...(modelId !== undefined && { provider: spec.harness.identity.kind, modelId }),
+          ...(thinkingLevel !== undefined && { thinkingLevel }),
+        });
+      }
+      return firstPrompt(
+        k,
+        thread,
+        call,
+        source || handoff
+          ? { handoff: text, ...(chat && { chat }), ...(remoteChat && { remoteChat }) }
+          : text,
+        images,
+        handoff ? () => handoff.rollback(thread.id) : undefined,
+      );
+    },
+    (threadId) => chatOf(k, threadId),
+  );
   if (k.options.pi !== false) k.methods.define("threads.create", (params, call) => createThread(k, params, call));
   k.methods.define("thread.prompt", (params, call) => prompt(k, params, call));
   k.methods.define("thread.state", (params) => threadState(k, native, params));
@@ -370,7 +379,7 @@ async function firstPrompt(
   k: KernelContext,
   thread: ThreadRuntime,
   call: CallContext,
-  first: string | { readonly handoff: string; readonly chat?: ChatSnapshot },
+  first: string | { readonly handoff: string; readonly chat?: ChatSnapshot; readonly remoteChat?: RemoteChat },
   images: Image[] | undefined,
   rollback?: () => Promise<void> | void,
 ) {
@@ -379,9 +388,12 @@ async function firstPrompt(
     // Beside the thread's sessions, so that it is deleted with the thread.
     const record = join(dirname(thread.sessionDir), "handoff.md");
     try {
-      if (typeof first !== "string" && first.chat) {
+      if (typeof first !== "string" && (first.chat || first.remoteChat)) {
         await mkdir(dirname(record), { recursive: true });
-        await writeFile(record, chatRecord(first.chat), { mode: 0o600, flag: "wx" });
+        await writeFile(record, first.chat ? chatRecord(first.chat) : first.remoteChat!.record, {
+          mode: 0o600,
+          flag: "wx",
+        });
       }
       await thread.start();
     } catch (error) {
@@ -399,7 +411,13 @@ async function firstPrompt(
       const text =
         typeof first === "string"
           ? first
-          : `Continue from this user-selected handoff.\n\n${first.chat ? chatHandoff(first.handoff, first.chat, record) : first.handoff}`;
+          : `Continue from this user-selected handoff.\n\n${
+              first.chat
+                ? chatHandoff(first.handoff, first.chat, record)
+                : first.remoteChat
+                  ? remoteChatHandoff(first.handoff, first.remoteChat, record)
+                  : first.handoff
+            }`;
       await promptThread(k, thread, { text, ...(images === undefined ? {} : { images }), when: "alone" }, call, {
         titleText,
         say: setup.say,

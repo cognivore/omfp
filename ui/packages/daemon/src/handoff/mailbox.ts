@@ -187,4 +187,31 @@ export class Mailbox {
       if (change.changes !== 1) unavailable();
     });
   }
+  /** Checks whether a direct peer start with `id` was already accepted for the same link and prompt. */
+  existingReceived(pair: Pairing, workspace: string, id: string, prompt: string): string | undefined {
+    const old = this.get(id);
+    if (!old) return undefined;
+    const digest = stamp(pair.revision, id, prompt);
+    if (old.state === "received" && old.revision === pair.revision && old.workspaceId === workspace && old.digest === digest)
+      return old.threadId;
+    throw new RpcFailure(
+      "conflict",
+      "This handoff already has different contents. Review the text and start a new handoff.",
+    );
+  }
+  /** Records a direct peer-started handoff link as received, pointing directly to the created thread. */
+  recordReceived(pair: Pairing, workspace: string, id: string, prompt: string, threadId: string) {
+    const digest = stamp(pair.revision, id, prompt);
+    this.#update(() => {
+      this.#db
+        .query(
+          "INSERT INTO chat_handoffs(id,workspaceId,revision,digest,at,state,threadId,prompt,grantKey) VALUES(?,?,?,?,?,'received',?,NULL,NULL)",
+        )
+        .run(id, workspace, pair.revision, digest, this.#clock.now(), threadId);
+    });
+  }
+  /** Removes a direct peer-started link if thread creation rolled back before the first prompt. */
+  rollbackReceived(id: string, threadId: string) {
+    this.#db.query("DELETE FROM chat_handoffs WHERE id=? AND threadId=? AND state='received'").run(id, threadId);
+  }
 }

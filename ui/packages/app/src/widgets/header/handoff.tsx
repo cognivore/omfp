@@ -1,11 +1,21 @@
-/** UI-1739, UI-1754, UI-1755, UI-1760, UI-1761, UI-1769, UI-1783, UI-1978. A user sends the whole chat or one edited excerpt to another account or a paired inbox. */
-import type { Handoff, HandoffIndex, HarnessIdentity, HarnessOption, OpenHandoff, ThreadSummary } from "@omfp/protocol";
+/** UI-1739, UI-1754, UI-1755, UI-1760, UI-1761, UI-1769, UI-1783, UI-1978. A user sends the whole chat or one edited excerpt to another account or a paired machine. */
+import type {
+  AvailableModel,
+  Handoff,
+  HandoffIndex,
+  HarnessIdentity,
+  HarnessOption,
+  OpenHandoff,
+  ThreadSummary,
+} from "@omfp/protocol";
 import { Button, Checkbox, Dialog, Select, TextArea } from "omfp/kit";
 import {
   canReceiveNote,
   copyToChat,
   daemonMessage,
   decodeHarnesses,
+  decodeModels,
+  decodePeerProfiles,
   HANDOFF,
   handoffAddress,
   handoffExcerpt,
@@ -27,12 +37,21 @@ import {
 import { useMemo, useState } from "react";
 
 const { handoff: text, header } = strings.shell;
-type Local = Readonly<{
+const DEFAULT_MODEL = "__default__";
+
+type ProfileChoice = Readonly<{
   id: string;
   label: string;
   meta?: string;
   profile?: HarnessIdentity;
   access: Handoff["access"];
+  remote?: boolean;
+}>;
+type DraftOnlyChoice = Readonly<{
+  id: "peer-draft";
+  label: string;
+  meta: string;
+  draftOnly: true;
 }>;
 type Target = HandoffIndex["targets"][number];
 type Chat = Readonly<{ id: string; label: string; meta: string; thread: ThreadSummary }>;
@@ -132,20 +151,30 @@ function AccessChoice({
   );
 }
 
+function modelKey(m: AvailableModel, isPi: boolean): string {
+  return isPi ? `${m.provider}/${m.id}` : m.id;
+}
+
 export function HandoffDialog({ source, incoming, close }: Props) {
   const actions = useThreadActions();
   const call = useCall();
   const online = useConnection().kind === "connected";
   const workspaceId = (source ?? incoming).workspaceId;
   const { workspace } = useWorkspace(workspaceId);
-  const list = useCall("harnesses.list", useSupports("harnesses.list") ? { workspaceId } : null);
-  const pairs = useCall(
-    "handoffs.list",
-    useSupports("handoffs.list") && source ? { workspaceId, threadId: source.id } : null,
-  );
+  const supportsHarnesses = useSupports("harnesses.list");
+  const supportsLocalModels = useSupports("harnesses.models");
+  const supportsAuthModels = useSupports("auth.models");
+  const supportsHandoffs = useSupports("handoffs.list");
+  const supportsPeerProfiles = useSupports("handoffs.peer_profiles");
+  const supportsPeerModels = useSupports("handoffs.peer_models");
+  const supportsPi = useSupports("threads.create");
+
+  const list = useCall("harnesses.list", supportsHarnesses ? { workspaceId } : null);
+  const pairs = useCall("handoffs.list", supportsHandoffs && source ? { workspaceId, threadId: source.id } : null);
   const links = pairs.error === undefined && !pairs.refreshing ? pairedChats(pairs.data) : undefined;
   const local = list.error === undefined && !list.refreshing ? decodeHarnesses(list.data) : undefined;
-  const accounts: Local[] =
+
+  const localAccounts: ProfileChoice[] =
     local?.profiles.map(({ offer, identity }) => ({
       id: offer,
       label: header.profileName(identity),
@@ -155,13 +184,14 @@ export function HandoffDialog({ source, incoming, close }: Props) {
     })) ?? [];
   const showSupervisedPi =
     !local || local.profiles.length === 0 || local.profiles.some((p) => p.identity.access === "supervised");
-  if (useSupports("threads.create"))
-    accounts.push(
+  if (supportsPi)
+    localAccounts.push(
       ...(showSupervisedPi
         ? [{ id: "pi-supervised", label: text.piSupervised, meta: header.piSignIn, access: "supervised" as const }]
         : []),
       { id: "pi-full", label: text.piFull, meta: header.piSignIn, access: "full" as const },
     );
+
   const peerTargets = links?.targets ?? [];
   const peerNodeCounts = new Map<string, number>();
   for (const target of peerTargets) peerNodeCounts.set(target.node, (peerNodeCounts.get(target.node) ?? 0) + 1);
@@ -173,10 +203,75 @@ export function HandoffDialog({ source, incoming, close }: Props) {
   }));
   const localNode = local?.profiles[0]?.identity.node ?? source?.harness?.node;
   const localMachineLabel = localNode ? text.localMachine(localNode) : text.thisMachine;
+
   const host = useHost();
   const threads = useThreads();
   const [existing, setExisting] = useState(false);
   const [machine, setMachine] = useState("local");
+  const [picked, pick] = useState<string>();
+  const [pickedModel, setPickedModel] = useState<string>();
+  const [pickedEffort, setPickedEffort] = useState<string>();
+  const [prompt, edit] = useState(incoming?.prompt ?? "");
+  const conversation = useThread(source?.id);
+  const [note, setNote] = useState<string>();
+  const [whole, setWhole] = useState(true);
+  const [discard, setDiscard] = useState(false);
+  const [attempt, setAttempt] =
+    useState<Readonly<{ id: string; target: Target; prompt: string; sent: boolean; started?: boolean }>>();
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string>();
+  const [unknown, setUnknown] = useState(false);
+
+  const remote = !existing && !incoming && machine !== "local";
+  const activeRoute = remote ? routes.find((r) => r.id === machine) : undefined;
+
+  const peerProfilesCall = useCall(
+    "handoffs.peer_profiles",
+    activeRoute && supportsPeerProfiles && source
+      ? { workspaceId, threadId: source.id, offer: activeRoute.target.offer }
+      : null,
+  );
+  const peerProfiles =
+    activeRoute && peerProfilesCall.error === undefined && !peerProfilesCall.refreshing
+      ? decodePeerProfiles(peerProfilesCall.data)
+      : undefined;
+
+  const remoteAccounts: (ProfileChoice | DraftOnlyChoice)[] = [];
+  if (activeRoute) {
+    if (peerProfiles) {
+      for (const identity of peerProfiles.profiles) {
+        remoteAccounts.push({
+          id: `peer-profile:${identity.id}`,
+          label: header.profileName(identity),
+          meta: header.profileInfo(identity),
+          profile: identity,
+          access: identity.access,
+          remote: true,
+        });
+      }
+      if (peerProfiles.pi) {
+        const showPeerSup =
+          peerProfiles.profiles.length === 0 || peerProfiles.profiles.some((p) => p.access === "supervised");
+        if (showPeerSup)
+          remoteAccounts.push({
+            id: "peer-pi-supervised",
+            label: text.piSupervised,
+            meta: header.piSignIn,
+            access: "supervised",
+            remote: true,
+          });
+        remoteAccounts.push({
+          id: "peer-pi-full",
+          label: text.piFull,
+          meta: header.piSignIn,
+          access: "full",
+          remote: true,
+        });
+      }
+    }
+    remoteAccounts.push({ id: "peer-draft", label: text.draftOnly, meta: text.draftOnlyMeta, draftOnly: true });
+  }
+
   const targets = useMemo(() => {
     const options: Chat[] = [];
     for (const thread of threads.values()) {
@@ -194,44 +289,109 @@ export function HandoffDialog({ source, incoming, close }: Props) {
     return { available: options.length > 0, chats: options.sort((a, b) => b.thread.updatedAt - a.thread.updatedAt) };
   }, [existing, threads, workspaceId, source?.id]);
   const { chats } = targets;
-  const remote = !existing && !incoming && machine !== "local";
-  const activeRoute = remote ? routes.find((r) => r.id === machine) : undefined;
-  const choices: (Local | Chat)[] = existing ? chats : accounts;
-  const [picked, pick] = useState<string>();
-  const [prompt, edit] = useState(incoming?.prompt ?? "");
-  const conversation = useThread(source?.id);
-  const [note, setNote] = useState<string>();
-  const [whole, setWhole] = useState(true);
-  const [discard, setDiscard] = useState(false);
-  const [attempt, setAttempt] = useState<Readonly<{ id: string; target: Target; prompt: string; sent: boolean }>>();
+
+  const choices: (ProfileChoice | DraftOnlyChoice | Chat)[] = existing
+    ? chats
+    : remote
+      ? remoteAccounts
+      : localAccounts;
+
+  const selected =
+    remote && activeRoute && !supportsPeerProfiles
+      ? remoteAccounts.find((c) => "draftOnly" in c)
+      : choices.find((c) => c.id === picked);
+
+  const selectedProfile = selected && "access" in selected ? selected : undefined;
+  const isDraftOnly = selected !== undefined && "draftOnly" in selected;
+  const isRemoteStart = Boolean(activeRoute && selectedProfile?.remote);
+  const isPiSelection = selectedProfile !== undefined && selectedProfile.profile === undefined;
+
+  // Fetch models for the chosen profile (local native, local Pi, or peer profile/Pi).
+  const localNativeModels = useCall(
+    "harnesses.models",
+    !existing && selectedProfile && !selectedProfile.remote && selectedProfile.profile && supportsLocalModels
+      ? { workspaceId, offer: selectedProfile.id }
+      : null,
+  );
+  const localPiModels = useCall(
+    "auth.models",
+    !existing && selectedProfile && !selectedProfile.remote && !selectedProfile.profile && supportsAuthModels
+      ? {}
+      : null,
+  );
+  const peerModelsCall = useCall(
+    "handoffs.peer_models",
+    !existing && activeRoute && selectedProfile?.remote && supportsPeerModels && source
+      ? {
+          workspaceId,
+          threadId: source.id,
+          offer: activeRoute.target.offer,
+          profile: selectedProfile.profile ? selectedProfile.profile.id : "pi",
+        }
+      : null,
+  );
+
+  const activeModelsCall = selectedProfile?.remote
+    ? peerModelsCall
+    : selectedProfile?.profile
+      ? localNativeModels
+      : localPiModels;
+  const models: readonly AvailableModel[] =
+    selectedProfile && activeModelsCall.error === undefined && !activeModelsCall.refreshing
+      ? decodeModels(activeModelsCall.data)
+      : [];
+  const defaultModel = models.find((m) => m.isDefault);
+  const activeModelObj =
+    pickedModel !== undefined ? models.find((m) => modelKey(m, isPiSelection) === pickedModel) : defaultModel;
+  const effortLevels = activeModelObj?.thinkingLevels ?? [];
+  const modelItems = useMemo(
+    () => [
+      {
+        id: DEFAULT_MODEL,
+        label: defaultModel ? `${text.defaultModel} · ${defaultModel.name || defaultModel.id}` : text.defaultModel,
+        ...(defaultModel?.provider !== undefined && { meta: defaultModel.provider }),
+      },
+      ...models.map((m) => ({
+        id: modelKey(m, isPiSelection),
+        label: m.name || m.id,
+        meta: m.isDefault ? `${m.provider} · ${text.defaultModel}` : m.provider,
+      })),
+    ],
+    [models, defaultModel, isPiSelection],
+  );
+
   function insert(range: "last" | "recent" | "reply") {
     if (!conversation || sending || unknown) return;
     const excerpt = handoffExcerpt(conversation.state.transcript, range);
     if (excerpt.text) edit(prompt.trim() ? `${prompt.trimEnd()}\n\n${excerpt.text}` : excerpt.text);
     setNote(!excerpt.text ? text.empty : excerpt.shortened ? text.omitted : undefined);
   }
-  const [sending, setSending] = useState(false);
-  const [error, setError] = useState<string>();
-  const [unknown, setUnknown] = useState(false);
-  const selected: Local | Chat | Route | undefined = remote ? activeRoute : choices.find((c) => c.id === picked);
+
   const invalid = prompt.length > 65536 || prompt.includes("\0");
   const route = activeRoute?.target;
-  const full = selected && "access" in selected && selected.access === "full";
+  const full = selectedProfile?.access === "full";
+
   function choose(id: string | undefined) {
     pick(id);
+    setPickedModel(undefined);
+    setPickedEffort(undefined);
     setError(undefined);
     setDiscard(false);
   }
   function chooseMachine(id: string) {
     setMachine(id);
-    if (id !== "local") pick(undefined);
+    pick(undefined);
+    setPickedModel(undefined);
+    setPickedEffort(undefined);
     setError(undefined);
     setDiscard(false);
   }
-  // Only a new thread on this machine can read the record of the chat. Other targets get the text alone.
-  const carries = source !== undefined && !existing && !route;
+
+  // Whole-chat context works for local handoffs AND direct peer starts. Draft-only sends text alone.
+  const carries = source !== undefined && !existing && (!route || isRemoteStart);
   const ready =
     online && !sending && !unknown && !!selected && !invalid && (prompt.trim() !== "" || (carries && whole));
+
   async function send() {
     if (!ready || !selected) return;
     setSending(true);
@@ -261,30 +421,43 @@ export function HandoffDialog({ source, incoming, close }: Props) {
         actions.select(selected.thread.id);
         return;
       }
-      if ("target" in selected) {
+      if (activeRoute && (isDraftOnly || isRemoteStart)) {
         if (!source) return;
-        const { target } = selected;
+        const { target } = activeRoute;
+        const bodyPrompt = prompt.trim() ? prompt : text.resume;
         const id =
-          attempt && attempt.prompt === prompt && attempt.target.offer === target.offer
+          attempt && attempt.prompt === bodyPrompt && attempt.target.offer === target.offer
             ? attempt.id
             : crypto.randomUUID();
-        setAttempt({ id, target, prompt, sent: false });
+        setAttempt({ id, target, prompt: bodyPrompt, sent: false, started: isRemoteStart });
         const receipt = await call("handoffs.send", {
           workspaceId,
           threadId: source.id,
           offer: target.offer,
-          prompt,
+          prompt: bodyPrompt,
           id,
+          ...(isRemoteStart &&
+            selectedProfile && {
+              profile: selectedProfile.profile ? selectedProfile.profile.id : "pi",
+              access: selectedProfile.access,
+              ...(pickedModel !== undefined && { model: pickedModel }),
+              ...(pickedEffort !== undefined && { thinkingLevel: pickedEffort }),
+              ...(whole && { context: "chat" as const }),
+            }),
         });
-        if (receivedHandoff(receipt, id)) setAttempt({ id, target, prompt, sent: true });
+        if (receivedHandoff(receipt, id))
+          setAttempt({ id, target, prompt: bodyPrompt, sent: true, started: isRemoteStart });
         else setError(text.retryDraft);
         return;
       }
+      if (!selectedProfile) return;
       const request = {
         workspaceId,
-        offer: selected.profile ? selected.id : "pi",
-        access: selected.access,
+        offer: selectedProfile.profile ? selectedProfile.id : "pi",
+        access: selectedProfile.access,
         prompt: prompt.trim() ? prompt : text.resume,
+        ...(pickedModel !== undefined && { model: pickedModel }),
+        ...(pickedEffort !== undefined && { thinkingLevel: pickedEffort }),
       };
       const next = incoming
         ? await call("handoffs.start", { ...request, id: incoming.id, grant: incoming.grant })
@@ -293,7 +466,11 @@ export function HandoffDialog({ source, incoming, close }: Props) {
             sourceThreadId: source.id,
             ...(whole && { context: "chat" as const }),
           });
-      const id = handoffThreadId(next, source ? { ...request, sourceThreadId: source.id } : request, selected.profile);
+      const id = handoffThreadId(
+        next,
+        source ? { ...request, sourceThreadId: source.id } : request,
+        selectedProfile.profile,
+      );
       if (!id) {
         setUnknown(true);
         return;
@@ -326,6 +503,7 @@ export function HandoffDialog({ source, incoming, close }: Props) {
       setSending(false);
     }
   }
+
   return (
     <Dialog
       isOpen
@@ -342,6 +520,7 @@ export function HandoffDialog({ source, incoming, close }: Props) {
       !picked &&
       !attempt &&
       !existing &&
+      !remote &&
       (list.refreshing || pairs.refreshing) ? (
         <>
           <p role="status">{text.loading}</p>
@@ -351,7 +530,7 @@ export function HandoffDialog({ source, incoming, close }: Props) {
         </>
       ) : attempt?.sent ? (
         <>
-          <p role="status">{text.sent}</p>
+          <p role="status">{attempt.started ? text.startedPeer(attempt.target.node) : text.sent}</p>
           <Link peer={attempt.target} id={attempt.id} />
           <Button variant="quiet" onPress={close}>
             {text.close}
@@ -420,6 +599,8 @@ export function HandoffDialog({ source, incoming, close }: Props) {
                 setExisting(!existing);
                 setMachine("local");
                 pick(undefined);
+                setPickedModel(undefined);
+                setPickedEffort(undefined);
                 setError(undefined);
                 setDiscard(false);
               }}
@@ -427,12 +608,18 @@ export function HandoffDialog({ source, incoming, close }: Props) {
               {existing ? text.newChat : text.existing}
             </Button>
           )}
-          {(existing || !route) && (
+          {(!remote || supportsPeerProfiles) && (
             <Select
               label={existing ? text.chat : text.profile}
               data-testid="handoff-target"
               wrapOptions
-              placeholder={existing ? text.chooseChat : text.chooseProfile}
+              placeholder={
+                existing
+                  ? text.chooseChat
+                  : remote && peerProfilesCall.refreshing
+                    ? text.loadingProfiles
+                    : text.chooseProfile
+              }
               {...(existing &&
                 chats.length > 8 && {
                   search: {
@@ -441,11 +628,60 @@ export function HandoffDialog({ source, incoming, close }: Props) {
                       chats.filter((c) => `${c.label} ${c.meta}`.toLowerCase().includes(query.trim().toLowerCase())),
                   },
                 })}
-              selectedKey={!route && selected ? selected.id : null}
+              selectedKey={selected?.id ?? null}
               items={choices}
-              isDisabled={sending || unknown || choices.length === 0}
+              isDisabled={sending || unknown || choices.length === 0 || (remote && peerProfilesCall.refreshing)}
               onSelectionChange={(key) => choose(key === null ? undefined : String(key))}
             />
+          )}
+          {!existing && remote && activeRoute && peerProfilesCall.error !== undefined && (
+            <p role="alert">{text.peerProfilesUnavailable(activeRoute.target.node)}</p>
+          )}
+          {!existing && selectedProfile && (
+            <Select
+              label={text.model}
+              data-testid="handoff-model"
+              wrapOptions
+              placeholder={activeModelsCall.refreshing ? text.loadingModels : text.defaultModel}
+              selectedKey={pickedModel ?? DEFAULT_MODEL}
+              items={modelItems}
+              isDisabled={sending || unknown || activeModelsCall.refreshing}
+              onSelectionChange={(key) => {
+                const next = key === null ? DEFAULT_MODEL : String(key);
+                setPickedModel(next === DEFAULT_MODEL ? undefined : next);
+                setPickedEffort(undefined);
+              }}
+            />
+          )}
+          {!existing && selectedProfile && effortLevels.length > 1 && (
+            <div className="omfp-field" data-testid="handoff-effort">
+              <span className="omfp-field__label" id="omfp-handoff-effort-label">
+                {text.effort}
+              </span>
+              <div className="omfp-handoff__efforts" role="group" aria-labelledby="omfp-handoff-effort-label">
+                <Button
+                  size="sm"
+                  variant={pickedEffort === undefined ? "primary" : "secondary"}
+                  aria-pressed={pickedEffort === undefined}
+                  isDisabled={sending || unknown}
+                  onPress={() => setPickedEffort(undefined)}
+                >
+                  {text.defaultModel}
+                </Button>
+                {effortLevels.map((lvl) => (
+                  <Button
+                    key={lvl}
+                    size="sm"
+                    variant={pickedEffort === lvl ? "primary" : "secondary"}
+                    aria-pressed={pickedEffort === lvl}
+                    isDisabled={sending || unknown}
+                    onPress={() => setPickedEffort(lvl)}
+                  >
+                    {lvl}
+                  </Button>
+                ))}
+              </div>
+            </div>
           )}
           {!existing && (pairs.error !== undefined || (pairs.data !== undefined && !pairs.refreshing && !links)) ? (
             <p role="alert">{text.noLinks}</p>
@@ -455,8 +691,8 @@ export function HandoffDialog({ source, incoming, close }: Props) {
           (list.error !== undefined || (list.data !== undefined && !list.refreshing && !local)) ? (
             <p role="alert">{header.profileError}</p>
           ) : null}
-          {selected && "profile" in selected && selected.profile && (
-            <p data-testid="handoff-choice">{header.profileScope(selected.profile)}</p>
+          {selectedProfile?.profile && (
+            <p data-testid="handoff-choice">{header.profileScope(selectedProfile.profile)}</p>
           )}
           {existing ? (
             <>
@@ -465,14 +701,19 @@ export function HandoffDialog({ source, incoming, close }: Props) {
                 {text.place} {incoming && text.keep}
               </p>
             </>
+          ) : route && isRemoteStart ? (
+            <>
+              <strong>
+                {text.peer(route.node, route.project)} · {route.origin}
+              </strong>
+              <p>{text.remoteScope(route.node)}</p>
+            </>
           ) : route ? (
             <>
               <strong>
                 {text.peer(route.node, route.project)} · {route.origin}
               </strong>
-              <p>
-                {text.another}. {text.destinationScope}
-              </p>
+              <p>{text.destinationScope}</p>
             </>
           ) : (
             <p>{incoming ? text.project(workspace?.name ?? text.untitled) : text.scope}</p>
@@ -561,7 +802,7 @@ export function HandoffDialog({ source, incoming, close }: Props) {
               onPress={() => void send()}
               data-testid="handoff-send"
             >
-              {existing ? text.copyChat : route ? text.sendDraft : text.send}
+              {existing ? text.copyChat : route && !isRemoteStart ? text.sendDraft : text.send}
             </Button>
           </div>
         </>

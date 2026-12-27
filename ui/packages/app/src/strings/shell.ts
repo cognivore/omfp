@@ -210,6 +210,18 @@ export const shell = {
     localMachine: (node: string) => `${node} (this machine)`,
     profile: "Profile",
     chooseProfile: "Select profile",
+    model: "Model",
+    defaultModel: "Default",
+    effort: "Effort",
+    loadingProfiles: "Loading profiles…",
+    loadingModels: "Loading models…",
+    draftOnly: "Send draft only",
+    draftOnlyMeta: "Choose the profile on arrival",
+    peerProfilesUnavailable: (node: string) =>
+      `Could not load profiles from ${node}. You can still send a draft to its inbox.`,
+    startedPeer: (node: string) => `Started on ${node}. Open the new thread below or switch to ${node}.`,
+    remoteScope: (node: string) =>
+      `Starts a new thread on ${node}. Its files stay separate from this machine.`,
     target: "Account or machine",
     another: "Choose the profile on arrival",
     peer: (node: string, project: string) => `${node} · ${project}`,

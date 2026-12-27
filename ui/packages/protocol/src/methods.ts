@@ -38,7 +38,9 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
   "harnesses.handoff":
     "Starts a fresh thread in the same workspace with only the supplied text and an explicit destination.",
   "handoffs.list": "Lists paired projects and recent links for a local chat.",
-  "handoffs.send": "Offers the reviewed text as a draft on the selected machine. No agent runs.",
+  "handoffs.peer_profiles": "Lists the profiles offered by a paired peer machine for this project.",
+  "handoffs.peer_models": "Lists the models offered by a profile on a paired peer machine for this project.",
+  "handoffs.send": "Offers the reviewed text as a draft or starts it directly on the selected peer machine.",
   "handoffs.inbox": "Lists pending drafts available to this window without their contents.",
   "handoffs.open": "Opens a draft or locates its local thread without starting anything.",
   "handoffs.dismiss": "Discards an unopened draft. The original conversation stays on its machine.",

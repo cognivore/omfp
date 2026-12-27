@@ -61,6 +61,8 @@ export const HarnessCatalog = struct({
 export type HarnessCatalog = decode.Of<typeof HarnessCatalog>;
 
 export const HandoffText = where(str, (s) => s.length <= 65536 && s.trim() !== "" && !s.includes("\0"));
+export const ModelId = where(str, (s) => /^[A-Za-z0-9][\w.:/@[\]-]{0,127}$/.test(s));
+export const ThinkingLevel = where(str, (s) => /^[A-Za-z0-9._-]{1,64}$/.test(s));
 
 /** PRT-648, PRT-691. A fresh conversation, never the source's credentials. `context: "chat"` gives it the whole chat. */
 export const Destination = (raw: unknown) => (raw === "pi" ? "pi" : Offer(raw));
@@ -72,6 +74,8 @@ export const Handoff = decode.exact(
     access: HarnessAccess,
     prompt: HandoffText,
     context: decode.optional(oneOf(["chat"])),
+    model: decode.optional(ModelId),
+    thinkingLevel: decode.optional(ThinkingLevel),
   }),
 );
 export type Handoff = decode.Of<typeof Handoff>;

@@ -581,3 +581,61 @@ test("a full sender makes no seventeenth request and rechecks the pairing before
     removeDir(work);
   }
 });
+
+test("paired peers share profiles and models and start a handed-off thread directly with whole chat", async () => {
+  const a = configured(),
+    b = configured();
+  const work = await a.launch(),
+    home = await b.launch();
+  const left = client(work.daemon),
+    right = client(home.daemon);
+  try {
+    const { workspaceId, profiles } = await project(left);
+    const remote = await project(right);
+    pair(work, home);
+    const from = profiles[0];
+    const remoteProfile = remote.profiles[0];
+    if (!from || !remoteProfile) throw new Error("Missing test profiles");
+    const source = await left.call("harnesses.create", {
+      workspaceId,
+      offer: from.offer,
+      access: "full",
+      prompt: "First step on Work",
+    });
+    const [target] = (await left.call("handoffs.list", { workspaceId, threadId: source.id })).targets;
+    if (!target) throw new Error("Missing paired target");
+
+    const catalog = await left.call("handoffs.peer_profiles", {
+      workspaceId,
+      threadId: source.id,
+      offer: target.offer,
+    });
+    expect(catalog.pi).toBe(true);
+    expect(catalog.profiles.map((p) => p.id)).toContain(remoteProfile.identity.id);
+
+    const id = crypto.randomUUID();
+    const sent = await left.call("handoffs.send", {
+      workspaceId,
+      threadId: source.id,
+      offer: target.offer,
+      prompt: "Continue on Home",
+      id,
+      profile: remoteProfile.identity.id,
+      access: remoteProfile.identity.access,
+      context: "chat",
+    });
+    expect(sent).toMatchObject({ id, started: true });
+    expect(sent.threadId).toBeTruthy();
+
+    const opened = await right.call("handoffs.open", { id });
+    expect(opened).toMatchObject({ kind: "thread", id, threadId: sent.threadId });
+    const homeThreads = (await right.call("threads.list", {})).threads;
+    expect(homeThreads.map((t) => t.id)).toContain(sent.threadId!);
+  } finally {
+    left.close();
+    right.close();
+    await Promise.all([home.stop(), work.stop()]);
+    removeDir(work);
+    removeDir(home);
+  }
+});

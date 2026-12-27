@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { decode, isObject } from "@omfp/core";
 import { type AvailableModels, Handoff, type HarnessCatalog, type ThreadSummary } from "@omfp/protocol";
 import type { Binding } from "../agent/binding.ts";
+import type { ChatSnapshot, RemoteChat } from "../handoff/chat.ts";
 import type { CallContext, KernelContext, NewThread } from "../kernel/context.ts";
 import { Params } from "../kernel/errors.ts";
 import { secret } from "../kernel/ids.ts";
@@ -16,7 +17,14 @@ import { installSwarms } from "./swarms.ts";
 export function installHarnesses(
   k: KernelContext,
   native: NativeModels,
-  create: (thread: NewThread, params: Params, call: CallContext, admit?: Admission) => Promise<ThreadSummary>,
+  create: (
+    thread: NewThread,
+    params: Params,
+    call: CallContext,
+    admit?: Admission,
+    remoteChat?: RemoteChat,
+  ) => Promise<ThreadSummary>,
+  snapshot: (threadId: string) => Promise<ChatSnapshot>,
 ) {
   const epoch = secret();
   function requireWindow(call: CallContext) {
@@ -113,7 +121,7 @@ export function installHarnesses(
     );
   });
   function begin(
-    { workspaceId, offer, access, prompt, context }: Omit<Handoff, "sourceThreadId">,
+    { workspaceId, offer, access, prompt, context, model, thinkingLevel }: Omit<Handoff, "sourceThreadId">,
     call: CallContext,
     origin: { readonly from: string } | { readonly admit: Admission },
   ) {
@@ -128,13 +136,58 @@ export function installHarnesses(
       new Params("from" in origin ? "harnesses.handoff" : "handoffs.start", {
         prompt,
         access,
-        context,
+        ...(context !== undefined && { context }),
+        ...(model !== undefined && { model }),
+        ...(thinkingLevel !== undefined && { thinkingLevel }),
       }),
       call,
       "admit" in origin ? origin.admit : undefined,
     );
   }
-  installHandoffs(k, (request, call, admit) => begin(request, call, { admit }));
+  installHandoffs(
+    k,
+    native,
+    (request, call, admit) => begin(request, call, { admit }),
+    ({ workspaceId, profile, access, prompt, model, thinkingLevel, remoteChat, fromNode, admit }) => {
+      const peerCall: CallContext = {
+        client: `peer/${fromNode}`,
+        connection: null,
+        principal: { kind: "window", connection: 0 },
+      };
+      let harness: Binding | undefined;
+      if (profile === "pi") {
+        if (k.options.pi === false) throw piUnavailable();
+      } else {
+        const workspace = k.workspaces.require(workspaceId);
+        const found = machine(k.paths.configDir, workspace.path).profiles.find(
+          (p) => p.binding.identity.id === profile && p.binding.identity.access === access,
+        );
+        if (!found)
+          throw new RpcFailure(
+            "conflict",
+            "This account or its access changed on the receiving machine. Refresh the profiles and choose again.",
+          );
+        harness = found.binding;
+      }
+      return create(
+        {
+          workspaceId,
+          client: peerCall.client,
+          ...(harness && { harness }),
+        },
+        new Params("handoffs.start", {
+          prompt,
+          access,
+          ...(model !== undefined && { model }),
+          ...(thinkingLevel !== undefined && { thinkingLevel }),
+        }),
+        peerCall,
+        admit,
+        remoteChat,
+      );
+    },
+    snapshot,
+  );
   k.methods.define("harnesses.handoff", (raw, call) => {
     requireWindow(call);
     const input = decode.decodeOrUndefined(Handoff, raw);

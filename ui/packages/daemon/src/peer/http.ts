@@ -46,7 +46,8 @@ export function endpoint<Grant extends Key, Message>(
   route: string,
   authorise: (header: string | null) => Grant | undefined,
   parse: decode.Decoder<Message>,
-  accept: (sender: Grant, request: Message) => object | undefined,
+  accept: (sender: Grant, request: Message) => Promise<object | undefined> | object | undefined,
+  timeoutMs = timeout,
 ): HttpHandler {
   let active = 0;
   const refused = (status: number) => new Response(null, { status, headers });
@@ -59,10 +60,10 @@ export function endpoint<Grant extends Key, Message>(
       const header = req.headers.get("authorization");
       const sender = authorise(header);
       if (!sender) return refused(403);
-      const signal = AbortSignal.any([req.signal, AbortSignal.timeout(timeout)]);
+      const signal = AbortSignal.any([req.signal, AbortSignal.timeout(timeoutMs)]);
       const request = await body(req, parse, signal);
       if (JSON.stringify(sender) !== JSON.stringify(authorise(header))) return refused(403);
-      const reply = accept(sender, request);
+      const reply = await accept(sender, request);
       return reply === undefined ? refused(403) : Response.json(reply, { headers });
     } catch (error) {
       return refused(error instanceof decode.Invalid || error instanceof SyntaxError ? 400 : 503);
@@ -80,6 +81,7 @@ export async function post<Reply extends { readonly id: string }>(
   operation: string,
   uncertain: string,
   parent?: AbortSignal,
+  timeoutMs = timeout,
 ): Promise<Reply> {
   const { id } = request;
   const payload = JSON.stringify(request);
@@ -88,7 +90,7 @@ export async function post<Reply extends { readonly id: string }>(
       "limit_reached",
       "This request exceeds the peer message limit. Nothing was sent. Reduce the input and start again.",
     );
-  const signal = parent ? AbortSignal.any([parent, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
+  const signal = parent ? AbortSignal.any([parent, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
   let status: number | undefined;
   try {
     const response = await fetch(rule.origin + route, {

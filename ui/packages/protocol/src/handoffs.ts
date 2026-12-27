@@ -1,8 +1,18 @@
 /** PRT-654. The same opaque route opens a different local record at each login. */
 import { decode } from "@omfp/core";
-import { Destination, HandoffText, HarnessAccess, MachineOrigin, Offer, ProfileName } from "./harness.ts";
+import {
+  Destination,
+  HandoffText,
+  HarnessAccess,
+  HarnessIdentity,
+  MachineOrigin,
+  ModelId,
+  Offer,
+  ProfileName,
+  ThinkingLevel,
+} from "./harness.ts";
 
-const { exact, where, struct, str, bounded, oneOf } = decode;
+const { exact, where, struct, str, bool, optional, arrayOf, bounded, oneOf } = decode;
 export const HandoffId = where(str, (s) =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s),
 );
@@ -26,12 +36,63 @@ export const HandoffInbox = exact(
   }),
 );
 export type InboxEntry = Readonly<decode.Of<typeof HandoffInbox>["pending"][number]>;
-export const HandoffRef = exact(struct({ id }));
-export const SendDraft = exact(struct({ id, workspaceId, threadId, offer: Offer, prompt: HandoffText }));
+export const HandoffRef = exact(
+  struct({
+    id,
+    started: optional(bool),
+    threadId: optional(ProfileName),
+  }),
+);
+export const SendDraft = exact(
+  struct({
+    id,
+    workspaceId,
+    threadId,
+    offer: Offer,
+    prompt: HandoffText,
+    profile: optional(ProfileName),
+    access: optional(HarnessAccess),
+    model: optional(ModelId),
+    thinkingLevel: optional(ThinkingLevel),
+    context: optional(oneOf(["chat"])),
+  }),
+);
 export const DismissDraft = exact(struct({ id, grant: Offer }));
 export const StartDraft = exact(
-  struct({ id, workspaceId, grant: Offer, offer: Destination, access: HarnessAccess, prompt: HandoffText }),
+  struct({
+    id,
+    workspaceId,
+    grant: Offer,
+    offer: Destination,
+    access: HarnessAccess,
+    prompt: HandoffText,
+    model: optional(ModelId),
+    thinkingLevel: optional(ThinkingLevel),
+  }),
 );
+export const PeerProfilesQuery = exact(struct({ workspaceId, threadId, offer: Offer }));
+export const PeerProfiles = exact(
+  struct({
+    pi: bool,
+    profiles: bounded(HarnessIdentity, 64),
+  }),
+);
+export type PeerProfiles = decode.Of<typeof PeerProfiles>;
+export const PeerModel = exact(
+  struct({
+    provider: str,
+    id: str,
+    name: str,
+    description: optional(str),
+    thinkingLevels: optional(arrayOf(str)),
+    defaultThinkingLevel: optional(str),
+    isDefault: optional(bool),
+    older: optional(bool),
+  }),
+);
+export const PeerModelsQuery = exact(struct({ workspaceId, threadId, offer: Offer, profile: ProfileName }));
+export const PeerModels = exact(struct({ models: bounded(PeerModel, 512) }));
+export type PeerModels = decode.Of<typeof PeerModels>;
 export const OpenHandoff = decode.tagged("kind", {
   draft: exact(
     struct({ kind: oneOf(["draft"]), ...machine, id, workspaceId, prompt: HandoffText, grant: Offer, expiresAt: at }),
