@@ -33,6 +33,24 @@ For example, logging in to Anthropic through Pi leaves Claude Code's sign-in
 unchanged. A native thread can start without any Pi login. With `--no-pi`,
 choose a native profile before sending.
 
+## Quick connect (blessed connectors)
+
+If you already use **Claude Code**, **Codex**, or **Antigravity** on this machine, you do not need to
+hand-edit `harnesses.json`:
+
+- Inside omfp, run `:connect` (or click **Connect Claude, Codex, Agy…** on the welcome screen or in
+  the draft account picker).
+- From a terminal, run `omfp connect` (or `omfp connect --status`, `omfp connect codex --full`,
+  `omfp connect --supervised`).
+
+omfp discovers each installed CLI — preferring self-updating user-space installs over frozen system
+packages so new vendor models are never hidden behind a stale CLI — writes a mode `0600`
+`harnesses.json` with your standard CLI home and `workspacesIn` covering the workspaces root, and
+places blessed native connectors ahead of Pi in `prefer` (keeping Pi available for other providers
+like Z.AI or API-key endpoints). If a connected CLI is older than the minimum recommended version
+(for example, an older Codex CLI that hides GPT-6.x models), `:connect` and `omfp connect --status`
+flag it with the exact update command.
+
 ## Start with one local account
 
 Use `omfp daemon --help` to check the options without opening or migrating the store.

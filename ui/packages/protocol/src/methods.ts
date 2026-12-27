@@ -32,6 +32,10 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
   "workspaces.write_file": "Writes a file of a workspace unless it changed since it was read (DMN-090).",
   "workspaces.reorder": "Puts a workspace just before another in the left column, or last (PRT-170, DMN-281).",
   "harnesses.list": "Lists local native harnesses eligible for this workspace. The current offer identifies one grant.",
+  "harnesses.connectors":
+    "Inspects the blessed local native connectors (Claude Code, Codex, Antigravity) on this machine, reporting readiness and outdated CLIs without exposing local paths (PRT-747).",
+  "harnesses.connect":
+    "Connects one or all ready blessed native connectors in harnesses.json with standard user homes and workspace coverage, preserving existing profiles (PRT-747).",
   "harnesses.models":
     "Lists the models of an offered account with each one's reasoning levels, asking its installed CLI without a thread or a prompt.",
   "harnesses.create": "Creates a thread pinned to an offered profile, workspace and explicit access mode.",

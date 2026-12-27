@@ -31,6 +31,7 @@ import { isObject } from "./json.ts";
 import {
   CLOSE_THREAD,
   type CloseRequest,
+  CONNECTORS_OPEN,
   DRAFT_CREATING,
   DRAFT_MESSAGE,
   DRAFT_READS,
@@ -202,6 +203,11 @@ export function reportTaken(host: OmfpHost, text: string): void {
 /** Asks the frame to log in (UI-382): to `providerId` at once, else through its provider picker. */
 export function requestLogin(host: OmfpHost, providerId?: string): void {
   host.window.set(LOGIN, { providerId });
+}
+
+/** Asks the frame to open the blessed native connectors dialog (`:connect`, UI-2134). */
+export function requestConnect(host: OmfpHost): void {
+  host.window.set(CONNECTORS_OPEN, true);
 }
 
 export function useReportError(): (error: unknown) => void {

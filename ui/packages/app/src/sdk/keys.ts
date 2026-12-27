@@ -243,6 +243,12 @@ export const LOGIN = windowKey<LoginRequest | undefined>("login", undefined);
  * list) reads them again when it changes. */
 export const AUTH_REVISION = windowKey<number>("authRevision", 0);
 
+/** Whether the blessed-connectors setup dialog (`:connect`, UI-2134) is open. */
+export const CONNECTORS_OPEN = windowKey<boolean>("connectorsOpen", false);
+
+/** Counts blessed-connector additions in this window (UI-2134): `DraftSwitcher` re-reads `harnesses.list` when it bumps. */
+export const HARNESS_REVISION = windowKey<number>("harnessRevision", 0);
+
 /** A request to show a built-in widget (UI-274): the frame selects the tab holding `reference` in the current view,
  * else floats it in a panel of this window; `nonce` tells one request from the next. With `workspaceId` of another
  * workspace than the current one, it floats `reference { workspaceId }` (UI-741). With `instance`, only the node of
