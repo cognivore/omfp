@@ -115,6 +115,7 @@ function AccessChoice({
       p.checksLogin === profile.checksLogin,
   );
   const only = matches.length === 1 ? matches[0] : undefined;
+  if (profile.access === "full" && matches.length === 0) return null;
   return (
     <div data-testid="handoff-access">
       <p>
@@ -144,7 +145,7 @@ export function HandoffDialog({ source, incoming, close }: Props) {
   );
   const links = pairs.error === undefined && !pairs.refreshing ? pairedChats(pairs.data) : undefined;
   const local = list.error === undefined && !list.refreshing ? decodeHarnesses(list.data) : undefined;
-  const accounts: (Local | Route)[] =
+  const accounts: Local[] =
     local?.profiles.map(({ offer, identity }) => ({
       id: offer,
       label: header.profileName(identity),
@@ -152,21 +153,30 @@ export function HandoffDialog({ source, incoming, close }: Props) {
       profile: identity,
       access: identity.access,
     })) ?? [];
+  const showSupervisedPi =
+    !local || local.profiles.length === 0 || local.profiles.some((p) => p.identity.access === "supervised");
   if (useSupports("threads.create"))
     accounts.push(
-      { id: "pi-supervised", label: text.piSupervised, meta: header.piSignIn, access: "supervised" },
-      { id: "pi-full", label: text.piFull, meta: header.piSignIn, access: "full" },
+      ...(showSupervisedPi
+        ? [{ id: "pi-supervised", label: text.piSupervised, meta: header.piSignIn, access: "supervised" as const }]
+        : []),
+      { id: "pi-full", label: text.piFull, meta: header.piSignIn, access: "full" as const },
     );
-  for (const target of links?.targets ?? [])
-    accounts.push({
-      id: `to-${target.offer}`,
-      target,
-      label: text.peer(target.node, target.project),
-      meta: text.another,
-    });
+  const peerTargets = links?.targets ?? [];
+  const peerNodeCounts = new Map<string, number>();
+  for (const target of peerTargets) peerNodeCounts.set(target.node, (peerNodeCounts.get(target.node) ?? 0) + 1);
+  const routes: Route[] = peerTargets.map((target) => ({
+    id: `to-${target.offer}`,
+    target,
+    label: (peerNodeCounts.get(target.node) ?? 0) > 1 ? text.peer(target.node, target.project) : target.node,
+    meta: text.another,
+  }));
+  const localNode = local?.profiles[0]?.identity.node ?? source?.harness?.node;
+  const localMachineLabel = localNode ? text.localMachine(localNode) : text.thisMachine;
   const host = useHost();
   const threads = useThreads();
   const [existing, setExisting] = useState(false);
+  const [machine, setMachine] = useState("local");
   const targets = useMemo(() => {
     const options: Chat[] = [];
     for (const thread of threads.values()) {
@@ -184,7 +194,9 @@ export function HandoffDialog({ source, incoming, close }: Props) {
     return { available: options.length > 0, chats: options.sort((a, b) => b.thread.updatedAt - a.thread.updatedAt) };
   }, [existing, threads, workspaceId, source?.id]);
   const { chats } = targets;
-  const choices = existing ? chats : accounts;
+  const remote = !existing && !incoming && machine !== "local";
+  const activeRoute = remote ? routes.find((r) => r.id === machine) : undefined;
+  const choices: (Local | Chat)[] = existing ? chats : accounts;
   const [picked, pick] = useState<string>();
   const [prompt, edit] = useState(incoming?.prompt ?? "");
   const conversation = useThread(source?.id);
@@ -201,12 +213,18 @@ export function HandoffDialog({ source, incoming, close }: Props) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string>();
   const [unknown, setUnknown] = useState(false);
-  const selected = choices.find((c) => c.id === picked);
+  const selected: Local | Chat | Route | undefined = remote ? activeRoute : choices.find((c) => c.id === picked);
   const invalid = prompt.length > 65536 || prompt.includes("\0");
-  const route = selected && "target" in selected ? selected.target : undefined;
+  const route = activeRoute?.target;
   const full = selected && "access" in selected && selected.access === "full";
   function choose(id: string | undefined) {
     pick(id);
+    setError(undefined);
+    setDiscard(false);
+  }
+  function chooseMachine(id: string) {
+    setMachine(id);
+    if (id !== "local") pick(undefined);
     setError(undefined);
     setDiscard(false);
   }
@@ -349,7 +367,7 @@ export function HandoffDialog({ source, incoming, close }: Props) {
               <p>{incoming.origin}</p>
             </>
           )}
-          {source?.harness && online && !existing && !selected && !unknown && !sending && local && (
+          {source?.harness && online && !existing && !selected && !route && !unknown && !sending && local && (
             <AccessChoice profile={source.harness} profiles={local.profiles} select={choose} />
           )}
           {source && !prompt && !sending && <Related source={source} close={close} />}
@@ -360,6 +378,38 @@ export function HandoffDialog({ source, incoming, close }: Props) {
               ))}
             </div>
           ) : null}
+          {!existing && !incoming && routes.length > 0 && (
+            <div className="omfp-field" data-testid="handoff-machine">
+              <span className="omfp-field__label" id="omfp-handoff-machine-label">
+                {text.machine}
+              </span>
+              <div className="omfp-handoff__machines" role="group" aria-labelledby="omfp-handoff-machine-label">
+                <Button
+                  size="sm"
+                  variant={machine === "local" ? "primary" : "secondary"}
+                  aria-pressed={machine === "local"}
+                  isDisabled={sending || unknown}
+                  onPress={() => chooseMachine("local")}
+                  data-testid="handoff-machine-local"
+                >
+                  {localMachineLabel}
+                </Button>
+                {routes.map((item) => (
+                  <Button
+                    key={item.id}
+                    size="sm"
+                    variant={machine === item.id ? "primary" : "secondary"}
+                    aria-pressed={machine === item.id}
+                    isDisabled={sending || unknown}
+                    onPress={() => chooseMachine(item.id)}
+                    data-testid="handoff-machine-peer"
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
           {(existing || targets.available) && (
             <Button
               data-testid="handoff-existing"
@@ -368,6 +418,7 @@ export function HandoffDialog({ source, incoming, close }: Props) {
               isDisabled={sending || unknown}
               onPress={() => {
                 setExisting(!existing);
+                setMachine("local");
                 pick(undefined);
                 setError(undefined);
                 setDiscard(false);
@@ -376,28 +427,32 @@ export function HandoffDialog({ source, incoming, close }: Props) {
               {existing ? text.newChat : text.existing}
             </Button>
           )}
-          <Select
-            label={existing ? text.chat : links?.targets.length ? text.target : text.destination}
-            data-testid="handoff-target"
-            wrapOptions
-            placeholder={existing ? text.chooseChat : header.chooseAccount}
-            {...(existing &&
-              chats.length > 8 && {
-                search: {
-                  label: text.searchChat,
-                  results: (query: string) =>
-                    chats.filter((c) => `${c.label} ${c.meta}`.toLowerCase().includes(query.trim().toLowerCase())),
-                },
-              })}
-            selectedKey={selected?.id ?? null}
-            items={choices}
-            isDisabled={sending || unknown || choices.length === 0}
-            onSelectionChange={(key) => choose(key === null ? undefined : String(key))}
-          />
+          {(existing || !route) && (
+            <Select
+              label={existing ? text.chat : text.profile}
+              data-testid="handoff-target"
+              wrapOptions
+              placeholder={existing ? text.chooseChat : text.chooseProfile}
+              {...(existing &&
+                chats.length > 8 && {
+                  search: {
+                    label: text.searchChat,
+                    results: (query: string) =>
+                      chats.filter((c) => `${c.label} ${c.meta}`.toLowerCase().includes(query.trim().toLowerCase())),
+                  },
+                })}
+              selectedKey={!route && selected ? selected.id : null}
+              items={choices}
+              isDisabled={sending || unknown || choices.length === 0}
+              onSelectionChange={(key) => choose(key === null ? undefined : String(key))}
+            />
+          )}
           {!existing && (pairs.error !== undefined || (pairs.data !== undefined && !pairs.refreshing && !links)) ? (
             <p role="alert">{text.noLinks}</p>
           ) : null}
-          {!existing && (list.error !== undefined || (list.data !== undefined && !list.refreshing && !local)) ? (
+          {!existing &&
+          !route &&
+          (list.error !== undefined || (list.data !== undefined && !list.refreshing && !local)) ? (
             <p role="alert">{header.profileError}</p>
           ) : null}
           {selected && "profile" in selected && selected.profile && (
@@ -412,17 +467,15 @@ export function HandoffDialog({ source, incoming, close }: Props) {
             </>
           ) : route ? (
             <>
-              <strong>{route.origin}</strong>
-              <p>{text.destinationScope}</p>
+              <strong>
+                {text.peer(route.node, route.project)} · {route.origin}
+              </strong>
+              <p>
+                {text.another}. {text.destinationScope}
+              </p>
             </>
           ) : (
-            <p>
-              {incoming
-                ? text.project(workspace?.name ?? text.untitled)
-                : !selected && links?.targets.length
-                  ? text.action
-                  : text.scope}
-            </p>
+            <p>{incoming ? text.project(workspace?.name ?? text.untitled) : text.scope}</p>
           )}
           {carries && (
             <>

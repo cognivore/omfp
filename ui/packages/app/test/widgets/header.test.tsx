@@ -790,7 +790,7 @@ test("the native handoff keeps taps away from shifting controls as the two lists
   );
   await t.user.click(await dialog.findByTestId("handoff-last"));
   expect((dialog.getByRole("textbox") as HTMLTextAreaElement).value).toContain("Assistant");
-  expect(dialog.getByTestId("handoff-target").textContent).toContain("Select account");
+  expect(dialog.getByTestId("handoff-target").textContent).toContain("Select profile");
   expect(t.client.callsTo("harnesses.handoff")).toHaveLength(0);
 });
 
@@ -804,7 +804,7 @@ test("the native handoff can be closed while loading and recovers when the profi
   await act(async () => t.client.callsTo("harnesses.list").at(-1)?.reject(new Error("unavailable")));
   expect((await screen.findByTestId("handoff-dialog")).querySelector("[role=alert]") !== null).toBe(true);
   expect(screen.queryByTestId("handoff-access") === null).toBe(true);
-  expect(screen.getByTestId("handoff-target").textContent).toContain("Select account");
+  expect(screen.getByTestId("handoff-target").textContent).toContain("Select profile");
 });
 
 // spec: UI-1769
@@ -822,7 +822,7 @@ test("the saved access control explains missing Full YOLO on this machine withou
   expect(info.textContent).toContain("harnesses.json");
   expect(info.textContent).toContain("native tools");
   expect(screen.queryByTestId("access-choice")).toBeNull();
-  expect(screen.getByTestId("handoff-target").textContent).toContain("Select account");
+  expect(screen.getByTestId("handoff-target").textContent).toContain("Select profile");
   expect(screen.getByTestId("handoff-send").hasAttribute("disabled")).toBe(true);
   await t.user.keyboard("{Escape}");
   expect(t.host.window.get(SELECTED_THREAD)).toBe("t1");
@@ -843,7 +843,7 @@ test("the access command offers a matching mode and requires a separate click, e
   expect(choice.textContent).toContain("Full YOLO");
   expect(choice.textContent).toContain("Away");
   expect(screen.getByTestId("handoff-access").textContent).toContain("linked chat");
-  expect(screen.getByTestId("handoff-target").textContent).toContain("Select account");
+  expect(screen.getByTestId("handoff-target").textContent).toContain("Select profile");
   expect(screen.queryByTestId("handoff-choice")).toBeNull();
   await t.user.click(choice);
   expect(screen.getByTestId("handoff-target").textContent).toContain("Away · Antigravity · local · Mac · Full YOLO");

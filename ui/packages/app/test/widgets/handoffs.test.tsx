@@ -51,8 +51,9 @@ function showing(page: "inbox" | "open" | "send", response: unknown = incoming, 
 // spec: UI-1755
 test("send just a note, keep the current tab and offer a clean link to the paired machine", async () => {
   const t = showing("send");
-  await t.user.click(within(screen.getByTestId("handoff-target")).getByRole("button"));
-  await t.user.click(await screen.findByRole("option", { name: /Home.*atlas/ }));
+  const machine = await screen.findByTestId("handoff-machine");
+  await t.user.click(within(machine).getByRole("button", { name: /^Home$/ }));
+  expect(screen.queryByTestId("handoff-target")).toBeNull();
   expect(screen.getByTestId("handoff-dialog").textContent).toContain(peer.origin);
   await t.user.type(screen.getByRole("textbox"), "one line");
   await t.user.click(screen.getByTestId("handoff-send"));
@@ -70,10 +71,40 @@ test("send just a note, keep the current tab and offer a clean link to the paire
 // spec: UI-1755
 test("a malformed destination can never be offered or receive the draft", async () => {
   const t = showing("send", incoming, "https://wrong.invalid/#token=untrusted");
+  expect(screen.queryByTestId("handoff-machine")).toBeNull();
   await t.user.click(within(screen.getByTestId("handoff-target")).getByRole("button"));
   await screen.findByRole("option", { name: /Pi.*Supervised/ });
   expect(screen.queryByRole("option", { name: /Home/ })).toBeNull();
   expect(t.client.callsTo("handoffs.send")).toHaveLength(0);
+});
+test("a YOLO-only profile catalog omits Supervised Pi and does not nag for Supervised access", async () => {
+  const base = testHost();
+  const { host, client } = base;
+  host.window.set(SELECTED_THREAD, "t1");
+  const yolo = {
+    id: "Antigravity-YOLO",
+    kind: "antigravity" as const,
+    account: "local",
+    node: "Mac",
+    access: "full" as const,
+    tools: "omfp" as const,
+    checksLogin: false,
+  };
+  const yoloSource = thread("t1", "Work", "w1", { harness: yolo });
+  client.answers.set("harnesses.list", () => ({ profiles: [{ identity: yolo, offer }] }));
+  client.answers.set("handoffs.list", () => ({ targets: [{ ...peer, offer }], links: [] }));
+  const t = renderWithHost(<HandoffDialog source={yoloSource} close={() => {}} />, base);
+  t.client.connected();
+  t.client.index({ workspaces: [workspace("w1", [])], threads: [yoloSource] });
+  t.flush();
+  const machine = await screen.findByTestId("handoff-machine");
+  expect(within(machine).getByRole("button", { name: "Mac (this machine)" })).toBeTruthy();
+  expect(within(machine).getByRole("button", { name: "Home" })).toBeTruthy();
+  expect(screen.queryByTestId("handoff-access")).toBeNull();
+  await userEvent.setup().click(within(screen.getByTestId("handoff-target")).getByRole("button"));
+  expect(await screen.findByRole("option", { name: /Pi.*Full YOLO/ })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: /Supervised/ })).toBeNull();
+  expect(screen.queryByRole("option", { name: /Home/ })).toBeNull();
 });
 // spec: UI-1756
 test("the inbox previews no text, opens the selected draft for editing and requires an explicit account", async () => {
