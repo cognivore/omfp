@@ -84,7 +84,7 @@ final class GuestWebView: BarlessWebView {
 }
 
 /// Manages native guest `WKWebView`s for every `[data-omfp-web-view]` placeholder in one OMFP window (UI-682..UI-698,
-/// UI-1611, UI-1720..UI-1725). All guests share one persistent, isolated `WKWebsiteDataStore` separate from OMFP's own
+/// UI-1611, UI-1720..UI-1725, UI-2118). Guests of one server share a persistent `WKWebsiteDataStore` separate from OMFP's
 /// storage so third-party logins persist across launches without touching OMFP's cookies or token.
 @MainActor
 final class GuestWebViewManager: NSObject {
@@ -92,6 +92,7 @@ final class GuestWebViewManager: NSObject {
     private weak var hostWebView: WKWebView?
     private let server: ServerAddress
     private let guestStore: WKWebsiteDataStore
+    private(set) var selected: Bool
 
     /// Placeholder ID → active guest entry.
     private var entries: [String: GuestEntry] = [:]
@@ -100,14 +101,40 @@ final class GuestWebViewManager: NSObject {
     /// Popups opened via `window.open`, waiting up to `popupWaitSeconds` for a placeholder with `data-popup`.
     private var waitingPopups: [String: GuestEntry] = [:]
 
-    init(server: ServerAddress, hostWebView: WKWebView) {
-        self.server = server
+    init(tab: ServerTab, hostWebView: WKWebView, selected: Bool) {
+        self.server = tab.server
+        self.selected = selected
         self.hostWebView = hostWebView
-        self.guestStore = WKWebsiteDataStore(forIdentifier: GuestLimits.guestDataStoreIdentifier)
+        self.guestStore = WKWebsiteDataStore(forIdentifier: tab.guestStoreIdentifier)
         self.overlayView = PassThroughContainerView(frame: .zero)
         self.overlayView.backgroundColor = .clear
         self.overlayView.clipsToBounds = true
         super.init()
+    }
+
+    private var pages: [GuestEntry] {
+        Array(entries.values) + Array(keptEntries.values) + Array(waitingPopups.values)
+    }
+
+    func select(_ now: Bool) {
+        selected = now
+        guard !now else { return }
+        for entry in pages {
+            let view = entry.webView
+            if view.microphoneCaptureState != .none { view.setMicrophoneCaptureState(.none) }
+            if view.cameraCaptureState != .none { view.setCameraCaptureState(.none) }
+        }
+    }
+
+    func close() {
+        let all = pages
+        entries.removeAll()
+        keptEntries.removeAll()
+        waitingPopups.removeAll()
+        for entry in all {
+            entry.teardown()
+            entry.webView.loadHTMLString("", baseURL: nil)
+        }
     }
 
     /// Tears down transient placeholders when OMFP's own page reloads; `instanceKey` pages enter their grace window.
@@ -127,7 +154,7 @@ final class GuestWebViewManager: NSObject {
 
         switch action {
         case "openExternal":
-            if let raw = message["url"] as? String, let url = URL(string: raw),
+            if selected, let raw = message["url"] as? String, let url = URL(string: raw),
                ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") {
                 UIApplication.shared.open(url)
             }
@@ -296,7 +323,7 @@ final class GuestWebViewManager: NSObject {
         guard let entry = entries.removeValue(forKey: id) else { return }
         if entry.hasFocus {
             _ = entry.webView.resignFirstResponder()
-            _ = hostWebView?.becomeFirstResponder()
+            if selected { _ = hostWebView?.becomeFirstResponder() }
         }
         entry.webView.isHidden = true
         entry.webView.removeFromSuperview()
@@ -329,7 +356,7 @@ final class GuestWebViewManager: NSObject {
         if !visible {
             if entry.hasFocus {
                 _ = entry.webView.resignFirstResponder()
-                _ = hostWebView?.becomeFirstResponder()
+                if selected { _ = hostWebView?.becomeFirstResponder() }
             }
             entry.webView.isHidden = true
             if entry.isFrozen {
@@ -346,7 +373,7 @@ final class GuestWebViewManager: NSObject {
         if covered {
             if entry.hasFocus {
                 _ = entry.webView.resignFirstResponder()
-                _ = hostWebView?.becomeFirstResponder()
+                if selected { _ = hostWebView?.becomeFirstResponder() }
             }
             if !entry.isFrozen {
                 entry.isFrozen = true
@@ -392,13 +419,13 @@ final class GuestWebViewManager: NSObject {
         case "forward":
             if entry.webView.canGoForward { entry.webView.goForward() }
         case "focus":
-            if !entry.webView.isHidden && !entry.isFrozen {
+            if selected && !entry.webView.isHidden && !entry.isFrozen {
                 _ = entry.webView.becomeFirstResponder()
             }
         case "blur":
             if entry.hasFocus {
                 _ = entry.webView.resignFirstResponder()
-                _ = hostWebView?.becomeFirstResponder()
+                if selected { _ = hostWebView?.becomeFirstResponder() }
             }
         default:
             break
@@ -406,7 +433,7 @@ final class GuestWebViewManager: NSObject {
     }
 
     private func runEdit(id: String, name: String) {
-        guard let webView = entries[id]?.webView else { return }
+        guard selected, let webView = entries[id]?.webView else { return }
         let selector: Selector? = switch name {
         case "cut": #selector(UIResponderStandardEditActions.cut(_:))
         case "copy": #selector(UIResponderStandardEditActions.copy(_:))
@@ -961,7 +988,7 @@ private final class GuestEntry: NSObject, WKNavigationDelegate, WKUIDelegate {
         type _: WKMediaCaptureType
     ) async -> WKPermissionDecision {
         // Ask the user interactively for secure third-party origins; never silently inherit OMFP's grant.
-        .prompt
+        manager?.selected == true ? .prompt : .deny
     }
 
     private static func webKeyName(for key: UIKey) -> String {

@@ -20,6 +20,17 @@ public enum GuestLimits {
     public static let guestDataStoreIdentifier = UUID(uuidString: "7B3E1E5A-9C4D-4F2B-8A6E-1D0F9E2C4B71")!
 }
 
+extension ServerTab {
+    /// Keep the original guest profile on upgrade. Guest sites never share a store across servers (UI-2118).
+    public var guestStoreIdentifier: UUID {
+        switch slot {
+        case .first: GuestLimits.guestDataStoreIdentifier
+        case .second: UUID(uuid: (0x23, 0x7d, 0xd7, 0x43, 0x93, 0xfd, 0x4d, 0x72,
+                                  0x97, 0x91, 0xb9, 0xfd, 0x84, 0x0d, 0xa2, 0x11))
+        }
+    }
+}
+
 extension ServerAddress {
     /// Effective TCP port of an `http` or `https` URL.
     private static func effectivePort(scheme: String, port: Int?) -> Int {

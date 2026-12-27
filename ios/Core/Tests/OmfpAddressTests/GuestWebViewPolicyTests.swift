@@ -5,6 +5,17 @@ import Testing
 private func server(_ text: String) throws -> ServerAddress { try ServerAddress(typed: text) }
 private func url(_ text: String) throws -> URL { try #require(URL(string: text)) }
 
+// spec: UI-2118, UI-682
+@Test func guestSessionsStayWithTheirOriginalServer() throws {
+    let both = ServerTabs(address: "mac.example", second: "dune.example")
+    let mac = try #require(both.tabs.first)
+    let dune = try #require(both.tabs.last)
+    #expect(mac.guestStoreIdentifier == GuestLimits.guestDataStoreIdentifier)
+    #expect(dune.guestStoreIdentifier != mac.guestStoreIdentifier)
+    let remaining = ServerTabs(address: "", second: "dune.example")
+    #expect(remaining.tabs.first?.guestStoreIdentifier == dune.guestStoreIdentifier)
+}
+
 // spec: UI-671, UI-682, UI-684
 @Test func guestUrlsAllowWebPagesOffTheDaemonOnly() throws {
     let remote = try server("https://omfp.example.com")
