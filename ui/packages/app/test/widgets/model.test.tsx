@@ -156,7 +156,7 @@ describe("a new chat's switcher", () => {
     await shown("Big 5medium");
     expect(switcher().getAttribute("aria-label")).toBe("Model and effort: Big 5, medium");
     await openSwitcher(user);
-    expect(keys("model-accounts")).toEqual(["pi", home.offer, codex.offer]);
+    expect(keys("model-accounts")).toEqual([home.offer, codex.offer, "pi"]);
     await user.click(screen.getByRole("option", { name: /Codex/ }));
     await pick(user, "Mid 5");
     await pick(user, "low");

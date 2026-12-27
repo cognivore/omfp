@@ -977,6 +977,81 @@
     font-size: var(--omfp-fs-xs);
   }
 
+  .omfp-welcome__actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--omfp-s2);
+  }
+
+  .omfp-connectors__intro {
+    margin: 0;
+    color: var(--omfp-on-surface-variant);
+  }
+
+  .omfp-connectors__access {
+    display: flex;
+    gap: var(--omfp-s2);
+    margin-block: var(--omfp-s2);
+  }
+
+  .omfp-connectors__list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--omfp-s2);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .omfp-connectors__item {
+    display: flex;
+    flex-direction: column;
+    gap: var(--omfp-s1);
+    padding: var(--omfp-s2);
+    border: var(--omfp-bw) solid var(--omfp-rule);
+    border-radius: var(--omfp-r-card);
+  }
+
+  .omfp-connectors__row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--omfp-s2);
+  }
+
+  .omfp-connectors__head {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--omfp-s2);
+  }
+
+  .omfp-connectors__ready {
+    color: var(--omfp-primary);
+    font-size: var(--omfp-fs-xs);
+  }
+
+  .omfp-connectors__warn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--omfp-s1);
+    color: var(--omfp-warn);
+    font-size: var(--omfp-fs-xs);
+  }
+
+  .omfp-connectors__hint {
+    margin: 0;
+    font-size: var(--omfp-fs-xs);
+    color: var(--omfp-on-surface-variant);
+    overflow-wrap: anywhere;
+  }
+
+  .omfp-connectors__hint--warn {
+    color: var(--omfp-warn);
+  }
+
   /* The `:` line and the file picker (UI-168): the kit prompt in the mode line's segments, the completion menu a
    * popover above the mode line, positioned against it. */
   .omfp-cmdline {

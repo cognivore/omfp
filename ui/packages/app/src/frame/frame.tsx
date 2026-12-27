@@ -76,6 +76,7 @@ import { BacklogPicker } from "./backlog-picker.tsx";
 import { CommandLine } from "./command-line.tsx";
 import { GlobalCommands } from "./commands.tsx";
 import { PaletteWindow } from "./commands-sheet.tsx";
+import { Connectors } from "./connectors.tsx";
 import { ContextMenuLayer } from "./context-menu.tsx";
 import { Describe } from "./describe.tsx";
 import { CloseThreadDialog, DeleteWorkspaceDialog, ResetViewsDialog } from "./dialogs.tsx";
@@ -504,6 +505,7 @@ export function Frame({
               )}
               <Toasts />
               <Login />
+              <Connectors />
               <StatusLiveRegion />
               <DeleteWorkspaceDialog />
               <ResetViewsDialog />

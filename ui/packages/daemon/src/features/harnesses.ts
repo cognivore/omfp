@@ -1,12 +1,20 @@
 /** A workspace-scoped current offer is required to create a native thread (PRT-639, DMN-1735). */
 import { createHmac } from "node:crypto";
 import { decode, isObject } from "@omfp/core";
-import { type AvailableModels, Handoff, type HarnessCatalog, type ThreadSummary } from "@omfp/protocol";
+import {
+  type AvailableModels,
+  type ConnectorCatalog,
+  ConnectRequest,
+  Handoff,
+  type HarnessCatalog,
+  type ThreadSummary,
+} from "@omfp/protocol";
 import type { Binding } from "../agent/binding.ts";
 import type { ChatSnapshot, RemoteChat } from "../handoff/chat.ts";
 import type { CallContext, KernelContext, NewThread } from "../kernel/context.ts";
 import { Params } from "../kernel/errors.ts";
 import { secret } from "../kernel/ids.ts";
+import { connectBlessed, listConnectors } from "../native/connectors.ts";
 import type { NativeModels } from "../native/models.ts";
 import { machine, resolveProfile } from "../native/profiles.ts";
 import { piUnavailable } from "../pi/launch.ts";
@@ -66,6 +74,26 @@ export function installHarnesses(
       profiles: offers.map(({ offer, binding }) => ({ offer, identity: binding.identity })),
       ...(defaultSwarmAccess && { defaultSwarmAccess }),
     };
+  });
+  const connectorOptions = () => ({
+    configDir: k.paths.configDir,
+    dataDir: k.paths.dataDir,
+    ...(k.paths.home !== undefined && { workspacesHome: k.paths.home }),
+    workspacePaths: k.workspaces.list().map((w) => w.path),
+  });
+  k.methods.define("harnesses.connectors", (_raw, call): ConnectorCatalog => {
+    requireWindow(call);
+    return listConnectors(connectorOptions());
+  });
+  k.methods.define("harnesses.connect", (raw, call): ConnectorCatalog => {
+    requireWindow(call);
+    const input = decode.decodeOrUndefined(ConnectRequest, raw);
+    if (!input)
+      throw new RpcFailure(
+        "bad_request",
+        "Choose a connector (claude, codex, antigravity or all) and an optional access mode (full or supervised).",
+      );
+    return connectBlessed(connectorOptions(), input.kind, input.access ?? "full");
   });
   function profileOf(workspaceId: string, binding: Binding) {
     const { path } = k.workspaces.require(workspaceId);

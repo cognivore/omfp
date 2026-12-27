@@ -19,6 +19,7 @@ import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { CALL_USAGE, call } from "./call.ts";
+import { CONNECT_USAGE, connectCommand } from "./connect.ts";
 import { currentProgram, note } from "./daemon.ts";
 import { EVOLVE_USAGE, type EvolveCommand, runEvolve } from "./evolve.ts";
 import { resolveTarget, setTheme } from "./remote.ts";
@@ -32,6 +33,7 @@ const USAGE = `usage: omfp daemon [--tray] [<daemon args>]
                     --standalone --workspace <ws> --view <id> [-- <daemon args>]
        omfp theme set <file> [--daemon <url>] [--token <token>] [--data-dir <dir>]
        ${CALL_USAGE.replace("usage: ", "")}
+       ${CONNECT_USAGE.replace("usage: ", "")}
        ${EVOLVE_USAGE}
        omfp --version`;
 
@@ -138,6 +140,8 @@ export async function main(argv: string[]): Promise<number> {
     }
     case "call":
       return call(args);
+    case "connect":
+      return connectCommand(args);
     case "evolve":
       return evolveCommand(args);
     case "--version":

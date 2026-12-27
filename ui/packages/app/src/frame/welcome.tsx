@@ -10,6 +10,7 @@ import { type ReactNode, useEffect, useState } from "react";
 import {
   DRAFT_THREAD,
   reportError,
+  requestConnect,
   requestLogin,
   useConnection,
   useHost,
@@ -88,6 +89,9 @@ export function Welcome(): ReactNode {
   const host = useHost();
   const [run] = useWindowState(LOGIN_RUN);
   const canLogIn = useSupports("auth.login");
+  const hasConnectors = useSupports("harnesses.connectors");
+  const hasConnect = useSupports("harnesses.connect");
+  const canConnect = hasConnectors && hasConnect;
   const native = useSupports("harnesses.create");
   const keys = useKeys();
   return (
@@ -99,16 +103,23 @@ export function Welcome(): ReactNode {
       <p className="omfp-welcome__why" data-testid="welcome-why">
         {native ? text.withProfiles : text.why}
       </p>
-      {canLogIn && (
-        <Button
-          variant="primary"
-          isPending={run !== undefined}
-          onPress={() => requestLogin(host)}
-          data-testid="welcome-login"
-        >
-          {text.logIn}
-        </Button>
-      )}
+      <div className="omfp-welcome__actions">
+        {canConnect && (
+          <Button variant="primary" onPress={() => requestConnect(host)} data-testid="welcome-connect">
+            {text.connect}
+          </Button>
+        )}
+        {canLogIn && (
+          <Button
+            variant="primary"
+            isPending={run !== undefined}
+            onPress={() => requestLogin(host)}
+            data-testid="welcome-login"
+          >
+            {text.logIn}
+          </Button>
+        )}
+      </div>
       {keys.file !== undefined && (
         <div className="omfp-welcome__keys" data-testid="welcome-keys">
           <p>

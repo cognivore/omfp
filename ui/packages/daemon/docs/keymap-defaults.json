@@ -734,6 +734,13 @@
       "scope": "composer"
     },
     {
+      "id": "harnesses.connect",
+      "title": "Connect blessed native connectors: Claude Code, Codex or Antigravity (:connect)",
+      "aliases": [
+        "connect"
+      ]
+    },
+    {
       "id": "help.describeCommand",
       "title": "Describe a command: its keys and where they are bound (:describe-command <name>)",
       "aliases": [

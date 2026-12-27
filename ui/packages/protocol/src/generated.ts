@@ -4,7 +4,14 @@
 
 import type { ProcessState } from "@omfp/core";
 import type * as Chats from "./handoffs.ts";
-import type { ForkOrigin, Handoff, HarnessCatalog, HarnessIdentity } from "./harness.ts";
+import type {
+  ConnectorCatalog,
+  ConnectRequest,
+  ForkOrigin,
+  Handoff,
+  HarnessCatalog,
+  HarnessIdentity,
+} from "./harness.ts";
 import type {
   CreatedBy,
   JobInfo,
@@ -2711,6 +2718,8 @@ export interface Methods {
   "workspaces.write_file": { params: WriteFileParams; result: FileWritten };
   "workspaces.reorder": { params: ReorderWorkspaceParams; result: Empty };
   "harnesses.list": { params: { workspaceId: string }; result: HarnessCatalog };
+  "harnesses.connectors": { params: Empty; result: ConnectorCatalog };
+  "harnesses.connect": { params: ConnectRequest; result: ConnectorCatalog };
   "harnesses.create": {
     params: Pick<CreateThreadParams, "title" | "prompt" | "images" | "thinkingLevel"> & {
       workspaceId: string;

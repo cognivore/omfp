@@ -378,7 +378,8 @@ export const shell = {
     noList: "This account lists no models; it uses its own default.",
     listFailed: "Cannot read this account’s models; it uses its own default.",
     piDefault: "Pi default",
-    piDetail: "Provider logins in omfp",
+    piDetail: "Provider logins in omfp (Z.ai, API keys…)",
+    connect: "Connect Claude, Codex, Agy…",
     bound: (account: string) => `This chat stays on ${account}.`,
     otherAccount: "Other account…",
   },
@@ -1121,6 +1122,7 @@ export const shell = {
     withProfiles:
       "Claude Code, Codex and Antigravity use separate CLI sign-ins and work without a Pi login. Select + thread, then choose a profile from the Pi menu (Harness and account). To use Pi, log in to a provider.",
     logIn: "Log in to a Pi provider",
+    connect: "Connect Claude Code, Codex or Antigravity",
     keysBefore: "Or add an API key, like ",
     /** An entry of the file, which is JSON. */
     keysExample: '{ "zai": { "type": "api_key", "key": "…" } }',
@@ -1288,6 +1290,7 @@ export const shell = {
     toggleSide: "Hide or show the side panel",
     login: "Log in to a Pi provider (:login [<provider>])",
     logout: "Log out of a Pi provider (:logout <provider>)",
+    connect: "Connect blessed native connectors: Claude Code, Codex or Antigravity (:connect)",
     messages: "Show the notices and toasts that went by (newest first)",
     /** `:model` (UI-980). */
     pickModel: "Pick the thread's model (opens the header's model list)",
@@ -1309,6 +1312,29 @@ export const shell = {
     openCommands: "Open commands",
     hintDesktop: (key: string) => `Zen is on. ${key} or Space Z to move around or leave.`,
     hintTouch: "Zen is on. Swipe sideways or tap ⋯ to move around or leave.",
+  },
+  /** Blessed native connectors dialog (`:connect`, UI-2134). */
+  connectors: {
+    title: "Connect agents",
+    intro:
+      "Connect locally installed Claude Code, Codex or Antigravity CLIs using their own sign-ins. Pi stays available for secondary providers such as Z.ai.",
+    loading: "Checking installed CLIs…",
+    failed: (message: string) => `Could not inspect connectors: ${message}`,
+    accessLabel: "Access mode for new connections",
+    full: "Full YOLO",
+    supervised: "Supervised",
+    connected: "Connected",
+    ready: "Ready",
+    outdated: "Update recommended",
+    missing: (parts: readonly string[]) => `Needs ${parts.join(" and ")}`,
+    connect: "Connect",
+    connectAll: "Connect all ready",
+    connecting: "Connecting…",
+    connectedToast: (name: string) => `Connected ${name}`,
+    connectedAllToast: "Connected ready agents",
+    piFallback: "Use Pi for other providers (Z.ai, API keys)…",
+    refresh: "Refresh",
+    close: "Close",
   },
   /** The help panel (UI-198): the effective keymap by mode and the `:` commands. */
   help: {

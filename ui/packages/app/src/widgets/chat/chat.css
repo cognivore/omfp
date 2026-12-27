@@ -1993,6 +1993,11 @@
     font-size: var(--omfp-fs-xs);
     color: var(--omfp-on-surface-variant);
   }
+  .omfp-switcher__connect {
+    inline-size: 100%;
+    justify-content: flex-start;
+    margin-block-start: var(--omfp-s1);
+  }
   .omfp-switcher__bound {
     display: flex;
     flex-wrap: wrap;

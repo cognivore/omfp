@@ -16,6 +16,12 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- One-click T3-style blessed native connectors (`:connect`, `omfp connect`, `harnesses.connectors`, `harnesses.connect`):
+  automatically discovers locally installed Claude Code, Codex and Antigravity CLIs (preferring self-updating user-space
+  installs over immutable `/nix/store` binaries), warns when an outdated CLI hides newer models (`codex < 0.180.0`,
+  `claude < 2.1.358`), writes standard-home profiles into `harnesses.json` (`0600`) with `workspacesIn` and `prefer`,
+  places blessed connectors ahead of Pi in the draft switcher, follows Codex `model/list` pagination, and uses standard
+  OS Keychain auth for Claude Code and Antigravity.
 - Queue backlog visibility across chats: `ThreadSummary.queue` tracks each thread's live queued count, rolling 5-minute
   enqueue vs drain counts, oldest waiting time, and `lagging` state across Pi and native hosts (`threads.list`,
   `thread_upserted`); the threads list shows per-row queue badges and a falling-behind filter bar when any chat falls
