@@ -492,6 +492,45 @@ test.each(["ids", "anonymous", "stop", "stop anonymous"] as const)(
   20_000,
 );
 
+// spec: DMN-1730, DMN-1731, DMN-2097
+test("a new Codex thread sends three full-size photos in order and survives their echo", async () => {
+  const f = configured();
+  f.write([f.codex]);
+  const t = await f.launch();
+  const c = client(t.daemon);
+  try {
+    const workspaceId = (await c.call("workspaces.list", {})).workspaces[0]?.id;
+    if (!workspaceId) throw new Error("Missing test workspace");
+    const [profile] = (await c.call("harnesses.list", { workspaceId })).profiles;
+    if (!profile) throw new Error("Missing Codex profile");
+    const images = ["A", "B", "C"].map((byte) => ({
+      type: "image",
+      mimeType: "image/jpeg",
+      data: byte.repeat(4.5 * 1024 * 1024),
+    }));
+    const { id } = await c.call("harnesses.create", {
+      workspaceId,
+      offer: profile.offer,
+      access: "full",
+      prompt: "photos?",
+      images,
+    });
+    c.subscribe(threadTopic(id));
+    await until(c, "photo reply", (m) => {
+      const state = m.thread(id)?.state;
+      return !!state?.settled && state.transcript.length === 2;
+    });
+    const expected = images.map(({ data }) => ({ type: "image", url: `data:image/jpeg;base64,${data}` }));
+    expect(JSON.stringify(c.model.thread(id)?.state.transcript.at(-1))).toContain(
+      `photos=${Bun.hash(JSON.stringify(expected))}`,
+    );
+  } finally {
+    c.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 15000);
+
 // spec: DMN-1068, DMN-1251, DMN-1772, PRT-649
 test.each(["claude", "codex"])(
   "a %s turn keeps queued images with the first matching draft across promotion and removal",

@@ -3,6 +3,7 @@
  * bytes across chunks. A framing error ends the channel. Process diagnostics never carry provider output.
  */
 import { isObject } from "@omfp/core";
+import { MAX_FRAME_BYTES } from "@omfp/protocol";
 import { OUTPUT_GRACE_MS, retireGroup } from "../process-group.ts";
 import { RpcFailure } from "../rpc.ts";
 import { readFrames } from "./frames.ts";
@@ -24,7 +25,9 @@ export interface Channel {
   readonly closed: Promise<Exit>;
 }
 
-const MAX_FRAME = 8 * 1024 * 1024;
+// A prompt can fill a client frame. Leave room for the native RPC envelope and for
+// notifications that echo the same inline images back to the host (DMN-2097).
+const MAX_FRAME = MAX_FRAME_BYTES + 64 * 1024;
 
 export function openPipe(
   { command, cwd, env }: Invocation,
