@@ -2,10 +2,10 @@
  * Copying and exporting a thread's conversation (UI-790, UI-791): the Markdown of `vm/conversation.ts`, rendered from
  * the thread's state in the window, goes to the clipboard or to a file the browser downloads (the desktop window saves
  * it in the Downloads folder). A thread no widget follows is followed until its snapshot arrives. Each shows a success
- * toast or an error (UI-520).
+ * toast or an error (UI-520). Copying a link or session reference (UI-2142) needs no transcript or server request.
  */
 
-import type { ThreadState } from "@omfp/core";
+import { type ThreadState, threadLinkUrl } from "@omfp/core";
 import { threadTopic } from "@omfp/protocol";
 import { useMemo } from "react";
 import { strings } from "../strings/index.ts";
@@ -14,13 +14,22 @@ import { displayTitle } from "../vm/threads.ts";
 import type { MessageView } from "../vm/transcript.ts";
 import { reportError, reportSuccess } from "./actions.ts";
 import { type OmfpHost, useHost } from "./host.tsx";
+import { threadLaunchPath } from "./thread-link.tsx";
+import { windowKey } from "./window-store.ts";
 
 const text = strings.shell.conversation;
+
+/** Kept only while the manual copy dialog is open. Never persisted or included in notices. */
+export const MANUAL_COPY = windowKey<string | undefined>("manualCopy", undefined);
 
 /** How long a downloaded file's object URL stays valid: the download reads it after the click returns. */
 const OBJECT_URL_MS = 60_000;
 
 export interface ConversationActions {
+  /** Copies an OMFP reference for a prompt in another session on the same daemon. */
+  copyReference(threadId: string): Promise<void>;
+  /** Copies the browser link, dropping launch parameters and any credentials. */
+  copyLink(threadId: string): Promise<void>;
   /** Copies the conversation of `threadId` as Markdown. */
   copy(threadId: string): Promise<void>;
   /** Copies one message (`messageView`) as Markdown, without its heading. */
@@ -78,6 +87,17 @@ function download(file: string, markdown: string): void {
 }
 
 export function conversationActions(host: OmfpHost): ConversationActions {
+  // Start in the gesture itself (including on WebKit). A browser can omit the API or reject the write.
+  const write = async (value: string, done: string, recovery: string = text.copyFailed): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      host.window.set(MANUAL_COPY, value);
+      reportError(host, recovery);
+      return;
+    }
+    reportSuccess(host, done);
+  };
   // `navigator.clipboard` is missing outside secure contexts: its throw is reported like a refusal.
   const attempt = (act: () => Promise<string>) =>
     act().then(
@@ -85,6 +105,8 @@ export function conversationActions(host: OmfpHost): ConversationActions {
       (error: unknown) => reportError(host, error),
     );
   return {
+    copyReference: (threadId) => write(threadLinkUrl(threadId), text.copiedReference, text.referenceFailed),
+    copyLink: (threadId) => write(location.origin + threadLaunchPath(threadId), text.copiedLink),
     copy: (threadId) =>
       attempt(async () => {
         // Before any await: Safari allows the write only during the user's gesture, while the text may wait for the

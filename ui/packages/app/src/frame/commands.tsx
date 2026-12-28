@@ -11,8 +11,10 @@
  * thread's approval mode (UI-1050); how much of the agent's work the chat shows (UI-2132, UI-2133).
  */
 
+import { Button, Dialog, TextArea } from "@omfp/kit";
 import type { ApprovalMode } from "@omfp/protocol";
 import type { ReactNode } from "react";
+import { MANUAL_COPY } from "../sdk/conversation.ts";
 import {
   COLOR_SCHEME,
   chooseView,
@@ -471,6 +473,14 @@ export function GlobalCommands({ viewIds, currentView, widgets, addWidget }: Glo
     enabled: () => independent()?.interruptedAt != null,
     run: onSelected(actions.resume),
   });
+  useCommand({
+    id: "thread.copyReference",
+    title: titles.copyReference,
+    description: titles.copyReferenceDescription,
+    aliases: ["copy-reference"],
+    enabled: (args) => targetSummary(args) !== undefined,
+    run: onTarget(conversation.copyReference),
+  });
   // The whole conversation; the transcript's `:copy` copies its focused message (UI-790, UI-791).
   useCommand({
     id: "thread.copy",
@@ -698,7 +708,12 @@ export function GlobalCommands({ viewIds, currentView, widgets, addWidget }: Glo
       }
     },
   });
-  return serverPicker(window) ? <ServerCommand /> : null;
+  return (
+    <>
+      {serverPicker(window) && <ServerCommand />}
+      <ManualCopy />
+    </>
+  );
 }
 
 /** UI-2119. Only a window with the native picker has this command in its palette. */
@@ -712,4 +727,31 @@ function ServerCommand(): null {
     run: () => serverPicker(window)?.(),
   });
   return null;
+}
+
+/** UI-2142. A denied or unavailable clipboard still allows selection and the system Copy action. */
+function ManualCopy() {
+  const [value, setValue] = useWindowState(MANUAL_COPY);
+  if (value === undefined) return null;
+  const text = strings.shell.conversation;
+  return (
+    <Dialog
+      isOpen
+      isDismissable
+      title={text.unavailable}
+      onOpenChange={(open) => {
+        if (!open) setValue(undefined);
+      }}
+    >
+      <TextArea
+        label={text.manual}
+        description={text.selectToCopy}
+        value={value}
+        isReadOnly
+        rows={4}
+        inputProps={{ onFocus: (event) => event.currentTarget.select() }}
+      />
+      <Button onPress={() => setValue(undefined)}>{text.done}</Button>
+    </Dialog>
+  );
 }

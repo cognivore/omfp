@@ -1088,7 +1088,7 @@ test("the whole chat goes along without a note, and leaving it out says so and a
   ]);
 });
 
-// spec: UI-1757
+// spec: UI-1757, UI-2142
 test("copy the running chat as a clean link without a login or the current view launch options", async () => {
   const t = setup(thread("t1", "Sensitive title", "w1"));
   const original = location.href;
@@ -1096,6 +1096,8 @@ test("copy the running chat as a clean link without a login or the current view 
     history.replaceState(null, "", "/app/test/reader?standalone=1#token=omitted&prompt=private");
     await fromMore(t.user, "copy-chat-link");
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${location.origin}/#thread=t1`));
+    await fromMore(t.user, "copy-session-reference");
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("omfp://thread/t1"));
     expect(t.client.callsTo("harnesses.handoff")).toHaveLength(0);
     expect(t.client.callsTo("handoffs.send")).toHaveLength(0);
   } finally {

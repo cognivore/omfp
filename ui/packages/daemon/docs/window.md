@@ -69,7 +69,7 @@ toast's Undo restores it. See omfp://docs/views.
 ## Context menus
 
 A right click on a message (*Fork from here*, *Copy*), a file reference (*Open*, *Copy path*) or a thread row
-(*Archive*, *Copy conversation*, *Export*) opens omfp's menu; `Shift-F10` opens the focused item's. Widgets and window
+(*Archive*, *Copy session reference*, *Copy conversation*, *Export*) opens omfp's menu; `Shift-F10` opens the focused item's. Widgets and window
 modules add items (omfp://docs/keys).
 
 ## The `:` line
@@ -89,6 +89,7 @@ modules add items (omfp://docs/keys).
 | `:tag <tag>…`, `:untag <tag>…` | Tag the thread or remove tags. `#tag` in the palette or the thread filter finds tagged threads. |
 | `:approvals [yolo\|write\|always-ask\|always-ask-cached]` | The thread's approval mode (only a window may loosen it). |
 | `:copy`, `:export` | The conversation as Markdown to the clipboard / a file. |
+| `:copy-reference` | A reference to paste into another session on this server. Use the chain icon on a thread row for a browser link. |
 | `:jobs`, `:job-run <name>` | Declared jobs. |
 | `:theme`, `:set <key>=<value>` | Appearance and settings (omfp://docs/settings). |
 | `:app`, `:app-full` | The current view as an installable app of its own (`/app/<workspace>/<view>`). |

@@ -42,7 +42,6 @@ import {
   strings,
   type ThreadStatus,
   threadJob,
-  threadLaunchPath,
   threadMark,
   threadTools,
   useBackgroundBadge,
@@ -56,7 +55,6 @@ import {
   useThreadCost,
   useThreadSummary,
   useThreads,
-  useUrlActions,
   useWindowState,
   type WidgetProps,
 } from "omfp/sdk";
@@ -638,7 +636,6 @@ function ToolsChip({ summary }: { summary: ThreadSummary }): ReactNode {
 /** Copy and export the whole conversation (UI-793), as `:copy` and `:export` do (UI-790, UI-791). */
 function ConversationActions({ threadId, onDone }: { threadId: string; onDone: () => void }): ReactNode {
   const conversation = useConversationActions();
-  const urls = useUrlActions();
   return (
     <div className="omfp-thread-header__actions">
       <Button
@@ -654,13 +651,24 @@ function ConversationActions({ threadId, onDone }: { threadId: string; onDone: (
       </Button>
       <Button
         size="sm"
+        icon={<Icon name="link-2" />}
         data-testid="copy-chat-link"
         onPress={() => {
           onDone();
-          urls.copy(location.origin + threadLaunchPath(threadId));
+          void conversation.copyLink(threadId);
         }}
       >
         {strings.shell.handoff.copy}
+      </Button>
+      <Button
+        size="sm"
+        data-testid="copy-session-reference"
+        onPress={() => {
+          onDone();
+          void conversation.copyReference(threadId);
+        }}
+      >
+        {strings.shell.conversation.copyReference}
       </Button>
       <Button
         size="sm"

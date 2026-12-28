@@ -1003,6 +1003,14 @@
       "scope": "transcript"
     },
     {
+      "id": "thread.copyReference",
+      "title": "Copy session reference",
+      "aliases": [
+        "copy-reference"
+      ],
+      "description": "Copy an OMFP reference to the selected or named thread. Paste it into another chat on this server to refer to the session."
+    },
+    {
       "id": "thread.delete",
       "title": "Delete thread now",
       "aliases": [

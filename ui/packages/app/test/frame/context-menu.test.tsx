@@ -310,13 +310,34 @@ describe("the context menu", () => {
     ]);
   });
 
-  // spec: UI-315, UI-316, UI-2114
+  // spec: UI-2142, UI-1757
+  test("a thread row copies its own web link in one press without opening the chat", async () => {
+    const test = column();
+    const copy = screen.getAllByTestId("copy-thread-link").find((button) => button.dataset.threadId === "t1");
+    if (!copy) throw new Error("The first row must have a labelled link button");
+    expect(copy.getAttribute("aria-label")).toContain("Copy chat link");
+    await test.user.click(copy);
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${location.origin}/#thread=t1`));
+    expect(test.host.window.get(SELECTED_THREAD)).toBe("t2");
+  });
+
+  // spec: UI-315, UI-316, UI-2114, UI-2142
   test("a thread's menu acts on the thread clicked, not the selected one", async () => {
     const test = column();
     expect(fireEvent.contextMenu(row("t1"), { clientX: 5, clientY: 5 })).toBe(false);
     expect(screen.getByTestId("context-menu").dataset.target).toBe("thread");
     // Unarchive is offered on archived threads only.
-    expect(titles()).toEqual(["Archive", "Open in a new window", "Copy conversation", "Export"]);
+    expect(titles()).toEqual([
+      "Archive",
+      "Open in a new window",
+      "Copy session reference",
+      "Copy conversation",
+      "Export",
+    ]);
+    await test.user.click(item("Copy session reference"));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("omfp://thread/t1"));
+    expect(test.host.window.get(SELECTED_THREAD)).toBe("t2");
+    fireEvent.contextMenu(row("t1"), { clientX: 5, clientY: 5 });
     await test.user.click(item("Archive"));
     await waitFor(() =>
       expect(test.client.callsTo("threads.archive").map((call) => call.params)).toEqual([{ threadId: "t1" }]),

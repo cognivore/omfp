@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import type { ThreadEvent } from "@omfp/core";
 import { threadTopic } from "@omfp/protocol";
-import { act, cleanup, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import { GlobalCommands } from "../../src/frame/commands.tsx";
 import { ERRORS, SELECTED_THREAD, SUCCESSES } from "../../src/sdk/index.ts";
 import { captureDownloads } from "../support/downloads.ts";
@@ -39,6 +39,45 @@ function setup() {
 }
 
 describe(":copy and :export", () => {
+  // spec: UI-2142
+  test(":copy-reference copies just a session URI without loading its conversation", async () => {
+    const test = setup();
+    expect(test.host.commands.resolve("thread.copyReference", [], ["missing"])).toBeUndefined();
+    act(() => {
+      expect(test.host.commands.run("copy-reference")).toBe(true);
+    });
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("omfp://thread/t1"));
+    expect(test.client.subscribed).not.toContain(threadTopic("t1"));
+    expect(test.host.window.get(SUCCESSES).map((success) => success.text)).toEqual(["Copied session reference"]);
+    expect(test.host.window.get(SELECTED_THREAD)).toBe("t1");
+  });
+
+  // spec: UI-2142, UI-520
+  test("a clipboard refusal gives another way to reference the session", async () => {
+    const test = setup();
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new Error("private clipboard details")) },
+    });
+    try {
+      act(() => {
+        test.host.commands.run("copy-reference");
+      });
+      await waitFor(() => expect(test.host.window.get(ERRORS)).toHaveLength(1));
+      const error = JSON.stringify(test.host.window.get(ERRORS));
+      expect(error).toContain("@@");
+      expect(error).not.toContain("private clipboard details");
+      expect(test.host.window.get(SUCCESSES)).toHaveLength(0);
+      const field = await screen.findByRole("textbox", { name: "Copy manually" });
+      expect(field instanceof HTMLTextAreaElement && field.readOnly && field.value).toBe("omfp://thread/t1");
+      fireEvent.click(screen.getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(screen.queryByRole("textbox", { name: "Copy manually" }) === null).toBe(true));
+      expect(JSON.stringify(test.host.window.get(ERRORS))).not.toContain("omfp://");
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
   // spec: UI-790
   test(":copy starts the clipboard write at once, then fills it once a thread no widget shows arrives", async () => {
     const test = setup();

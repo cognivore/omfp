@@ -736,6 +736,16 @@ export const shell = {
   /** Copying and exporting a conversation (UI-790, UI-791, UI-793). */
   conversation: {
     copy: "Copy conversation",
+    copyReference: "Copy session reference",
+    copyLink: (title: string) => `Copy chat link for “${title}”`,
+    copiedReference: "Copied session reference",
+    copiedLink: "Copied chat link",
+    unavailable: "Clipboard unavailable",
+    manual: "Copy manually",
+    selectToCopy: "Select the text and choose Copy on your device.",
+    done: "Done",
+    copyFailed: "Couldn’t copy to the clipboard. Select the text in the dialog and choose Copy.",
+    referenceFailed: "Couldn’t copy the session reference. Copy it manually or type @@ in another chat.",
     export: "Export",
     copied: "Copied the conversation",
     copiedMessage: "Copied the message",
@@ -1212,6 +1222,9 @@ export const shell = {
     /** `:describe-command fork` (UI-663). */
     forkDescription:
       "Makes a new thread in the same workspace holding the conversation up to the message, the message included; the thread you fork from is left as it is.",
+    copyReference: "Copy session reference",
+    copyReferenceDescription:
+      "Copy an OMFP reference to the selected or named thread. Paste it into another chat on this server to refer to the session.",
     copy: "Copy the conversation as Markdown (the focused message only, in the transcript)",
     /** `:describe-command copy` (UI-790). */
     copyDescription:

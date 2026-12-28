@@ -173,7 +173,7 @@ or a thread row opens omfp's menu. Each item runs a registered command with the 
 | --- | --- | --- |
 | `message` | its index in the thread's transcript (`"2"`) | Fork from here (`thread.fork`), Copy (`thread.copy`) |
 | `file` | its path, `<path>:<line>` when it points at a line | Open (`file.open`), Copy path (`file.copyPath`) |
-| `thread` | the thread's id | Archive/Unarchive, Copy conversation (`thread.copy`), Export (`thread.export`) |
+| `thread` | the thread's id | Archive/Unarchive, Open in a new window, Copy session reference (`thread.copyReference`), Copy conversation (`thread.copy`), Export (`thread.export`) |
 
 Add items with `useContextMenu({ on, items })` in a widget (while shown) or `omfp.contextMenu` in a window module:
 `items` are command ids or aliases, or `{ command, title }`. An item whose command is not registered, or whose

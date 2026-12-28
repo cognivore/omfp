@@ -114,6 +114,7 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = {
   "threads.spawnedBy": commandTitles.spawnedBy,
   "thread.restart": commandTitles.restart,
   "thread.copy": commandTitles.copy,
+  "thread.copyReference": commandTitles.copyReference,
   "thread.export": commandTitles.export,
   "thread.pickModel": commandTitles.pickModel,
   "thread.compact": commandTitles.compact,

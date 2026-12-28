@@ -8,7 +8,7 @@
 import { Badge, Button, Icon, IconButton, ThreadRow } from "@omfp/kit";
 import type { ThreadSummary } from "@omfp/protocol";
 import type { MouseEvent, PointerEventHandler, ReactNode } from "react";
-import { useClock, useThreadActions, useThreads, useWindowState } from "../../sdk/index.ts";
+import { useClock, useConversationActions, useThreadActions, useThreads, useWindowState } from "../../sdk/index.ts";
 import { strings } from "../../strings/index.ts";
 import { threadJob } from "../../vm/jobs.ts";
 import { formatQueueWait, queueBreakdown, queueDepth } from "../../vm/queue.ts";
@@ -63,6 +63,7 @@ export function SummaryRow({
   reorder?: RowReorder;
 }): ReactNode {
   const actions = useThreadActions();
+  const conversation = useConversationActions();
   const clock = useClock();
   const [spawnedBy, setSpawnedBy] = useWindowState(SPAWNED_BY);
   const status = threadStatus(thread);
@@ -202,6 +203,18 @@ export function SummaryRow({
       }}
       actions={
         <>
+          <IconButton
+            className="omfp-thread__link"
+            label={strings.shell.conversation.copyLink(title)}
+            icon={
+              <span title={strings.shell.handoff.copy}>
+                <Icon name="link-2" />
+              </span>
+            }
+            data-testid="copy-thread-link"
+            data-thread-id={thread.id}
+            onPress={() => void conversation.copyLink(thread.id)}
+          />
           {archived && (
             <Button
               size="sm"

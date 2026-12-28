@@ -1108,7 +1108,7 @@
 
   /* Touch screens (UI-416): a thread row's delete `×` and a nested row's actions are full touch targets. */
   @media (pointer: coarse) {
-    .omfp-thread .omfp-icon-button[data-size="sm"].omfp-row__delete,
+    .omfp-thread .omfp-icon-button[data-size="sm"]:is(.omfp-row__delete, .omfp-thread__link),
     .omfp-nested-row .omfp-nested-row__actions .omfp-icon-button[data-size="sm"] {
       inline-size: var(--omfp-touch);
       block-size: var(--omfp-touch);
@@ -3135,7 +3135,8 @@
     color: var(--omfp-error);
   }
 
-  .omfp-row__delete {
+  .omfp-row__delete,
+  .omfp-thread__link {
     display: none;
   }
 
@@ -3246,7 +3247,7 @@
       margin-inline-start: 0;
     }
 
-    .omfp-thread .omfp-row__delete,
+    .omfp-thread :is(.omfp-row__delete, .omfp-thread__link),
     .omfp-nested-row .omfp-nested-row__actions {
       display: inline-flex;
     }
@@ -3301,7 +3302,7 @@
     gap: var(--omfp-s1);
   }
 
-  .omfp-thread:is(:hover, :focus-within, .is-hover, .is-focus) .omfp-row__delete,
+  .omfp-thread:is(:hover, :focus-within, .is-hover, .is-focus) :is(.omfp-row__delete, .omfp-thread__link),
   .omfp-nested-row:is(:hover, :focus-within, .is-hover, .is-focus) .omfp-nested-row__actions {
     display: inline-flex;
   }
