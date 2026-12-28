@@ -17,6 +17,7 @@ import type { Bridge } from "./bridge.ts";
 import { Cards } from "./cards.ts";
 import { type AcpSelect, acpChoices, antigravityModel } from "./catalog.ts";
 import { type ModelPick, type NativeChoices, type Session, type Turn, unknownLevel } from "./conversation.ts";
+import { NativeIds } from "./identities.ts";
 import { AccountLimits, failTurn } from "./limits.ts";
 import { type Incoming, lost, requests } from "./requests.ts";
 import { NativeResources } from "./resources.ts";
@@ -65,8 +66,6 @@ class Reply {
     if (sessionUpdate === "agent_message_chunk") {
       if (!isObject(content) || content.type !== "text" || typeof content.text !== "string")
         throw lost("Antigravity text");
-      this.#length += content.text.length;
-      if (this.#length > 2_097_152 || this.#chunks.length >= 65536) throw lost("Antigravity output limit");
       this.turn.accept();
       this.#release();
       if (isBanner(content.text)) this.#banner = content.text;
@@ -86,6 +85,9 @@ class Reply {
     }
   }
   #write(text: string) {
+    // Flush between complete ACP chunks. The buffer belongs to one message, never the turn (DMN-2115).
+    if (this.#length + text.length > 2_097_152 || this.#chunks.length >= 65_536) this.flush();
+    this.#length += text.length;
     if (!this.#chunks.length)
       this.turn.emit({
         type: "message_start",
@@ -114,6 +116,7 @@ class Reply {
     if (!this.#chunks.length) return;
     const text = this.#chunks.join("");
     this.#chunks.length = 0;
+    this.#length = 0;
     this.turn.emit({
       type: "message_end",
       message: {
@@ -224,15 +227,14 @@ export async function openAntigravity(
   async function connect(previous: string | undefined, signal?: AbortSignal) {
     let reply: Reply | undefined;
     let id: string | undefined;
-    const seen = new Set<string | number>();
+    const seen = new NativeIds();
     options.authorize?.();
     const rpc: Peer = requests(
       { ...options, command },
       (frame) => {
         const active = rpc.waiting && id !== undefined && frame.params.sessionId === id ? reply : undefined;
         if (frame.id !== undefined) {
-          if (seen.has(frame.id) || seen.size >= 4096) throw lost("Antigravity request ID");
-          seen.add(frame.id);
+          if (!seen.add(frame.id)) throw lost("duplicate Antigravity request ID");
           answer(rpc, frame, active, questions, options.access === "full");
         } else if (frame.method === "session/update") {
           const update = frame.params.update;
@@ -251,6 +253,7 @@ export async function openAntigravity(
       refusal,
     );
     const owned = new NativeResources();
+    owned.defer("Antigravity", () => seen.close());
     owned.defer("Antigravity", rpc.close);
     let bridge: Bridge | undefined;
     try {
