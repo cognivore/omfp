@@ -23,6 +23,7 @@ import { isBuiltinModelProvider } from "../../workspace/model-providers.ts";
 import { contextUsage } from "../context-usage.ts";
 import type { ThreadFeature, ThreadHostContext } from "../feature.ts";
 import { newestFamilySuccessor } from "../model-family.ts";
+import { isAntigravity } from "../model-policy.ts";
 import { modelInfo, UNAVAILABLE_MODEL, usableModels } from "../models.ts";
 
 /** The choice this host could not restore. Cleared on a successful replacement. */
@@ -84,6 +85,7 @@ async function restore(host: ThreadHostContext): Promise<void> {
   const savedLevel = stored?.thinkingLevel ?? null;
   if (stored?.provider != null && stored.modelId !== null) {
     const { provider, modelId } = stored;
+    if (isAntigravity(provider, modelId)) return block(host, provider, modelId, savedLevel);
     if (isBuiltinModelProvider(provider) && runtime.getModel(provider, modelId) === undefined) {
       await restoreRetired(host, provider, modelId, savedLevel, stored);
       return;
@@ -100,6 +102,8 @@ async function restore(host: ThreadHostContext): Promise<void> {
   } else {
     // Pi can reconstruct a physical responder rather than the explicitly selected router. Only model_change
     // records name the selected router; do not infer a choice from an assistant reply.
+    if (recorded && isAntigravity(recorded.provider, recorded.modelId))
+      return block(host, recorded.provider, recorded.modelId, savedLevel ?? recordedLevel ?? null);
     if (
       recorded !== undefined &&
       isBuiltinModelProvider(recorded.provider) &&

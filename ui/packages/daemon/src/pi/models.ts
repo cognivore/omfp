@@ -10,7 +10,7 @@ import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { AvailableModel } from "@omfp/protocol";
 import type { DeclaredModelProvider } from "../contracts.ts";
-import { isRefusedModel, refuseGemini } from "./model-policy.ts";
+import { applyPiModelPolicy, isRefusedModel, isRefusedProvider } from "./model-policy.ts";
 
 /** The model of a new thread when the daemon is started without `--model` and pi has none it can use (DMN-2040). */
 export const DEFAULT_MODEL = { provider: "anthropic", id: "claude-opus-5-6" } as const;
@@ -48,11 +48,11 @@ export async function createModelRuntime(
   const { ModelRuntime } = await import("@earendil-works/pi-coding-agent");
   const runtime = await ModelRuntime.create({ authPath: authFile(agentDir), modelsPath: null, refreshOnCreate: false });
   for (const provider of extraProviders) runtime.registerNativeProvider(provider);
-  refuseGemini(runtime);
+  applyPiModelPolicy(runtime);
   const existing = new Set(runtime.getProviders().map(({ id }) => id));
   for (const declaration of declarations) {
     // Never redirect a bundled provider, even if an SDK update introduces a new provider ID.
-    if (existing.has(declaration.id)) continue;
+    if (existing.has(declaration.id) || isRefusedProvider(declaration.id)) continue;
     runtime.registerProvider(declaration.id, {
       api: "openai-completions",
       baseUrl: declaration.baseUrl,
