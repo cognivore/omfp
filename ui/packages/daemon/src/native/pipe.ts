@@ -12,6 +12,8 @@ export interface Invocation {
   readonly command: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
+  /** Yield only when enough output has accumulated to need a kernel acknowledgement (DMN-2119). */
+  readonly waitForDelivery?: () => Promise<void> | undefined;
 }
 
 export interface Exit {
@@ -30,8 +32,8 @@ export interface Channel {
 const MAX_FRAME = MAX_FRAME_BYTES + 64 * 1024;
 
 export function openPipe(
-  { command, cwd, env }: Invocation,
-  receive: (frame: Record<string, unknown>) => void,
+  { command, cwd, env, waitForDelivery }: Invocation,
+  receive: (frame: Record<string, unknown>) => void | Promise<void>,
   limit = MAX_FRAME,
 ): Channel {
   let child: Bun.Subprocess<"pipe", "pipe", "ignore">;
@@ -80,7 +82,8 @@ export function openPipe(
       limit,
       (frame) => {
         if (closing) return false;
-        receive(frame);
+        const pause = receive(frame) ?? waitForDelivery?.();
+        if (pause) return pause.then(() => !closing);
         return !closing;
       },
       output.signal,

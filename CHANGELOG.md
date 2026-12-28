@@ -179,6 +179,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   past 8,192 completed items. Long Antigravity replies and permission sequences no longer cut off a turn.
 - Reopening a long native chat validates each saved message separately so the size of the combined history no
   longer prevents a follow-up.
+- During bursts of tool activity, native chats let the daemon catch up while staying responsive to Stop and
+  heartbeat checks.
 - Antigravity runs through its native `agy acp` connection only. Pi keeps old Antigravity chats readable and waits
   for you to choose another model before sending anything.
 - On macOS, updating with Home Manager while the app is open no longer deletes the files it runs from. Window managers
