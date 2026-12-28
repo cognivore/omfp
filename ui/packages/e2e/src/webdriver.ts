@@ -207,6 +207,16 @@ export class Session {
     await this.send("POST", `/element/${element.id}/click`, {});
   }
 
+  /** A secondary click relative to an onscreen element's centre, including the browser's focus changes. */
+  async rightClick(element: ElementRef, x = 0, y = 0): Promise<void> {
+    const actions = [
+      { type: "pointerMove", origin: this.reference(element), x, y },
+      { type: "pointerDown", button: 2 },
+      { type: "pointerUp", button: 2 },
+    ];
+    await this.send("POST", "/actions", { actions: [{ type: "pointer", id: "mouse", actions }] });
+  }
+
   /** Types `text` into `element` (special keys from {@link Keys}). */
   async sendKeys(element: ElementRef, text: string): Promise<void> {
     await this.send("POST", `/element/${element.id}/value`, { text });

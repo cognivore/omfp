@@ -13,9 +13,12 @@ To roll back, reconcile outstanding runs and Git updates, stop the new daemon an
 the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a backup cannot undo a push.
 
 *AI-assisted migration and harness notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
+*AI-assisted context menu notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
 
 ### Added
 
+- Right-click a web address in chat to open it in your system browser or copy the link. This also works for
+  plain URLs in prompts and inline code.
 - One-click T3-style blessed native connectors (`:connect`, `omfp connect`, `harnesses.connectors`, `harnesses.connect`):
   automatically discovers locally installed Claude Code, Codex and Antigravity CLIs (preferring self-updating user-space
   installs over immutable `/nix/store` binaries), warns when an outdated CLI hides newer models (`codex < 0.180.0`,
@@ -159,6 +162,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- Right-clicking highlighted text in a chat and choosing **Copy** copies just the selection, even if the reply
+  changes while the menu is open.
 - Native agents can receive several photos in a single message, including messages with files. When more photos would
   exceed the inline image budget, the composer uploads the originals as files and shows their names.
 - Long Codex, Claude Code and Antigravity turns can keep working past 4,096 tool calls. Codex also stays connected
