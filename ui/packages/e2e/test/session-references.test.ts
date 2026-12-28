@@ -124,6 +124,54 @@ test(
   JOURNEY_MS,
 );
 
+// spec: UI-2142, UI-2144
+test(
+  "on a phone without the Clipboard API a press uses the copy event, and a refusal offers manual copy",
+  async () => {
+    const j = await start("session-copy", { folders: ["atlas"] });
+    const id = await j.openThread("atlas", "Keep **this**");
+    await j.element("[data-role=assistant]", "you said Keep");
+    const { session } = j;
+    const touch = await phone(j, 320, { mobile: true });
+    try {
+      // Keep both clipboard paths inside this disposable page.
+      await session.execute(`
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
+        document.execCommand = command => {
+          if (command !== 'copy' || !navigator.userActivation.isActive) return false;
+          const clipboardData = new DataTransfer();
+          const copy = new ClipboardEvent('copy', { clipboardData, cancelable: true, bubbles: true });
+          document.activeElement.dispatchEvent(copy);
+          document.documentElement.dataset.clip = clipboardData.getData('text/plain');
+          return copy.defaultPrevented;
+        };
+      `);
+      await touch.tap("[data-role=assistant] [data-testid=copy-message-text]");
+      expect(await session.execute("return document.documentElement.dataset.clip")).toBe("you said Keep **this**");
+      await touch.tap("[data-role=user] [data-testid=copy-message-link]");
+      const link = await session.execute("return document.documentElement.dataset.clip");
+      expect(String(link).startsWith(`${j.origin}/#thread=${id}&message=u-`)).toBe(true);
+      // An engine may accept the command but dispatch no event. Never report that as a successful write.
+      await session.execute("document.execCommand = () => true");
+      await touch.tap("[data-role=user] [data-testid=copy-message-text]");
+      await j.element("[role=dialog] textarea[readonly]");
+      expect(await session.execute("return document.querySelector('[role=dialog] textarea').value")).toBe(
+        "Keep **this**",
+      );
+      expect(
+        await session.execute(`
+        const copy = new ClipboardEvent('copy', { clipboardData: new DataTransfer(), cancelable: true });
+        document.dispatchEvent(copy);
+        return [copy.defaultPrevented, copy.clipboardData.getData('text/plain')];
+      `),
+      ).toEqual([false, ""]);
+    } finally {
+      touch.close();
+    }
+  },
+  JOURNEY_MS,
+);
+
 // spec: UI-2147, UI-2148, UI-2143, UI-2146
 test(
   "on a phone choose another chat, paste a message link, send both and jump to that reply",

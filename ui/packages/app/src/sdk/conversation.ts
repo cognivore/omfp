@@ -102,6 +102,31 @@ function download(file: string, markdown: string): void {
   setTimeout(() => URL.revokeObjectURL(url), OBJECT_URL_MS);
 }
 
+/** Some local network origins have no Clipboard API. Supply plain text during the browser's synchronous copy
+ * event without changing the selection or moving focus. Never try this after a denied clipboard write. */
+function copyWithEvent(value: string): boolean {
+  if (typeof document.execCommand !== "function" || navigator.userActivation?.isActive === false) return false;
+  let supplied = false;
+  const supply = (event: ClipboardEvent) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!event.clipboardData) return;
+    try {
+      event.clipboardData.setData("text/plain", value);
+      supplied = true;
+    } catch {
+      // An unwritable data transfer requires manual copy too.
+      supplied = false;
+    }
+  };
+  document.addEventListener("copy", supply, { capture: true, once: true });
+  try {
+    return document.execCommand("copy") && supplied;
+  } finally {
+    document.removeEventListener("copy", supply, true);
+  }
+}
+
 export function conversationActions(host: OmfpHost): ConversationActions {
   // Start in the gesture itself (including on WebKit). A browser can omit the API or reject the write.
   const write = async (
@@ -110,12 +135,16 @@ export function conversationActions(host: OmfpHost): ConversationActions {
     confirm?: () => void,
     recovery: string = text.copyFailed,
   ): Promise<void> => {
-    try {
-      await navigator.clipboard.writeText(value);
-    } catch {
+    const manual = () => {
       host.window.set(MANUAL_COPY, value);
       reportError(host, recovery);
-      return;
+    };
+    try {
+      const clipboard = navigator.clipboard;
+      if (typeof clipboard?.writeText === "function") await clipboard.writeText(value);
+      else if (!copyWithEvent(value)) return manual();
+    } catch {
+      return manual();
     }
     if (!confirm) return reportSuccess(host, done);
     confirm();

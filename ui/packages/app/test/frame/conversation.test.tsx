@@ -55,6 +55,11 @@ describe(":copy and :export", () => {
   // spec: UI-2142, UI-520
   test("a clipboard refusal gives another way to reference the session", async () => {
     const test = setup();
+    let legacyAttempts = 0;
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: () => ++legacyAttempts,
+    });
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText: () => Promise.reject(new Error("private clipboard details")) },
@@ -73,7 +78,9 @@ describe(":copy and :export", () => {
       fireEvent.click(screen.getByRole("button", { name: "Done" }));
       await waitFor(() => expect(screen.queryByRole("textbox", { name: "Copy manually" }) === null).toBe(true));
       expect(JSON.stringify(test.host.window.get(ERRORS))).not.toContain("omfp://");
+      expect(legacyAttempts).toBe(0);
     } finally {
+      Reflect.deleteProperty(document, "execCommand");
       Reflect.deleteProperty(navigator, "clipboard");
     }
   });
