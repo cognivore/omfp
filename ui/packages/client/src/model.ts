@@ -24,6 +24,7 @@ import {
   type LoginActivity,
   type ParsedTopic,
   type Position,
+  type ProfileLimits,
   parseTopic,
   type ReleaseStatus,
   type RunInfo,
@@ -89,6 +90,8 @@ export interface Index {
   readonly login: LoginActivity | null;
   /** The page the daemon serves and a waiting update (PRT-670); `null` until the daemon says. */
   readonly release: ReleaseStatus | null;
+  /** What the providers last said of the harness profiles' allowances (PRT-752); none until the daemon says. */
+  readonly limits: readonly ProfileLimits[];
 }
 
 /** A pending dialog request of a thread. */
@@ -267,6 +270,7 @@ const EMPTY_INDEX: Index = {
   models: null,
   login: null,
   release: null,
+  limits: [],
 };
 
 function byId<T extends { id: string }>(items: readonly T[]): Map<string, T> {
@@ -314,6 +318,7 @@ function indexFromSnapshot(snapshot: IndexSnapshot): Index {
     models: snapshot.models ?? null,
     login: snapshot.login ?? null,
     release: snapshot.release ?? null,
+    limits: snapshot.limits ?? [],
   };
 }
 
@@ -341,6 +346,8 @@ function applyIndexEvent(index: Index, event: IndexEvent): Index {
       return { ...index, login: event.login ?? null };
     case "release_changed":
       return { ...index, release: event.release ?? null };
+    case "limits_changed":
+      return { ...index, limits: event.limits };
   }
 }
 
@@ -745,6 +752,7 @@ export class Model implements ModelView {
       case "models_changed":
       case "login_changed":
       case "release_changed":
+      case "limits_changed":
         if (parsed?.kind === "index") {
           this.#index = applyIndexEvent(this.#index, event);
           this.#dirty.index = true;

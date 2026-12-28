@@ -473,6 +473,15 @@ export function GlobalCommands({ viewIds, currentView, widgets, addWidget }: Glo
     enabled: () => independent()?.interruptedAt != null,
     run: onSelected(actions.resume),
   });
+  // `:retry` (UI-2156): the Retry now of the chat's notice of a turn its provider stopped (UI-2151).
+  useCommand({
+    id: "thread.retry",
+    title: titles.retry,
+    description: titles.retryDescription,
+    aliases: ["retry"],
+    enabled: () => independent()?.retry !== undefined,
+    run: onSelected(actions.retry),
+  });
   useCommand({
     id: "thread.copyLink",
     title: strings.shell.handoff.copy,

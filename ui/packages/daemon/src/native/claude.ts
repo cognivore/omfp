@@ -1,6 +1,7 @@
 /**
  * One local Claude Agent SDK query per thread (DMN-1732). The SDK and executable belong to the configured
- * profile. The SDK owns conversation history and native tools. Raw SDK exceptions never leave this worker.
+ * profile. The SDK owns conversation history and native tools. Raw SDK exceptions never leave this worker. The reply
+ * Claude Code writes for a request its provider refused becomes the reason of the failed turn (DMN-2099, DMN-2100).
  */
 import { pathToFileURL } from "node:url";
 import { type AssistantContent, decode, isObject, type ThreadEvent } from "@omfp/core";
@@ -12,6 +13,7 @@ import { Approvals } from "./approvals.ts";
 import { Cards } from "./cards.ts";
 import { claudeModelId, claudeModels, claudeSettings, inUse, levelFor } from "./catalog.ts";
 import { type ModelPick, type NativeChoices, type Session, type Turn, unknownLevel } from "./conversation.ts";
+import { AccountLimits, claudeErrorReply, claudeFailure, claudeLimits, claudeRetry, failTurn } from "./limits.ts";
 import { observe, requireTools } from "./readiness.ts";
 import { lost } from "./requests.ts";
 import { NativeResources } from "./resources.ts";
@@ -162,6 +164,62 @@ function output(turn: Turn, frame: Record<string, unknown>, tools: Cards) {
   }
 }
 
+/** Follows one turn for what the provider refused in it. */
+class Provider {
+  /** The reply Claude Code wrote for a failed request, until the model answers again. */
+  #shown: string | undefined;
+  #refused: ReturnType<typeof claudeLimits>["refused"];
+  /** The attempt of the retry under way. */
+  #attempt: number | undefined;
+
+  constructor(
+    private readonly turn: Turn,
+    private readonly limits: AccountLimits,
+  ) {}
+
+  /** Whether `frame` was only about the provider, and is no part of the conversation. */
+  takes(frame: Record<string, unknown>): boolean {
+    if (frame.type === "rate_limit_event") {
+      const { windows, refused } = claudeLimits(frame.rate_limit_info);
+      this.limits.note(windows);
+      this.#refused = refused;
+      return true;
+    }
+    if (frame.type === "system") {
+      const retry = frame.subtype === "api_retry" ? claudeRetry(frame) : undefined;
+      if (!retry) return false;
+      this.#attempt = retry.attempt;
+      this.turn.emit(retry);
+      return true;
+    }
+    if (frame.parent_tool_use_id != null || (frame.type !== "assistant" && frame.type !== "stream_event")) return false;
+    const shown = claudeErrorReply(frame);
+    this.#shown = shown;
+    if (shown === undefined) this.retried({ success: true });
+    return shown !== undefined;
+  }
+
+  /** The turn ended with `result`. */
+  finish(result: Record<string, unknown>) {
+    if (this.turn.signal.aborted) return;
+    if (result.subtype === "success" && result.is_error !== true && this.#shown === undefined) {
+      this.retried({ success: true });
+      return;
+    }
+    const reason = claudeFailure(result, this.#shown, this.#refused, Date.now()) ?? {
+      message: "Claude Code stopped before completing the request. Check the session and its account before retrying.",
+    };
+    this.retried({ success: false, finalError: reason.message });
+    failTurn(this.turn, "claude", reason);
+  }
+
+  retried(outcome: { readonly success: true } | { readonly success: false; readonly finalError: string }) {
+    if (this.#attempt === undefined) return;
+    this.turn.emit({ type: "auto_retry_end", attempt: this.#attempt, ...outcome });
+    this.#attempt = undefined;
+  }
+}
+
 export async function openClaude(
   options: NativeOptions & { readonly sdk: string },
   resume: string | undefined,
@@ -178,6 +236,7 @@ export async function openClaude(
   let currentLevel: string | undefined;
   const check = admission("claude", options, async () => query.accountInfo?.());
   const questions = new Approvals(check, publish);
+  const limits = new AccountLimits(options.limits);
   const resources = new NativeResources();
   try {
     const sdk: unknown = await import(pathToFileURL(options.sdk).href);
@@ -339,6 +398,7 @@ export async function openClaude(
         }, fail);
       };
       const tools = new Cards("claude", turn);
+      const provider = new Provider(turn, limits);
       try {
         await check(() => {
           active = turn;
@@ -358,21 +418,10 @@ export async function openClaude(
             }
             if (value.type === "result") {
               if (value.session_id !== id) throw lost("Claude result identity");
-              if (!turn.signal.aborted && (value.subtype !== "success" || value.is_error === true))
-                turn.emit({
-                  type: "message_end",
-                  message: {
-                    role: "assistant",
-                    content: [],
-                    timestamp: Date.now(),
-                    stopReason: "error",
-                    errorMessage:
-                      "Claude Code stopped before completing the request. Check the session and its account before retrying.",
-                  },
-                });
+              provider.finish(value);
               return;
             }
-            output(turn, value, tools);
+            if (!provider.takes(value)) output(turn, value, tools);
           }
         };
         await Promise.race([read(), interrupted.promise]);
@@ -381,6 +430,7 @@ export async function openClaude(
         turn.signal.removeEventListener("abort", interrupt);
         questions.clear();
         active = undefined;
+        provider.retried({ success: false, finalError: "Retry cancelled" });
         tools.close();
       }
     },

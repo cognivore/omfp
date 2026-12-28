@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { PushDevices, PushKey } from "@omfp/protocol";
 import { base64url } from "../../src/features/push/webpush.ts";
-import { pushToDevices } from "../../src/features/push.ts";
+import { pushToDevices, stoppedNotice } from "../../src/features/push.ts";
 import type { Feature, KernelContext } from "../../src/index.ts";
 import { Params } from "../../src/kernel/errors.ts";
 import { RawSocket, removeDir, resultOf, type TestDaemon, testDaemon, within } from "../kernel/support.ts";
@@ -177,6 +177,29 @@ test("a thread finishing its turn is pushed while no window has the focus", asyn
     url: `/#thread=${thread.id}`,
     threadId: thread.id,
   });
+});
+
+// spec: DMN-2110
+test("a turn its provider stopped is pushed as stopped, not finished", async () => {
+  const before = received.length;
+  const listed = resultOf(await socket.request("workspaces.list", {})) as { workspaces: { id: string }[] };
+  const thread = await call<{ id: string }>("threads.create", { workspace: { id: listed.workspaces[0]?.id } });
+  await call("thread.prompt", { threadId: thread.id, text: 'endings [{"kind":"limit"}]' });
+
+  const [push] = (await pushes(before + 1)).slice(before);
+  const message = JSON.parse((await decrypt(phone.keys, phone.auth, push?.body ?? new Uint8Array())) ?? "null");
+  expect(message).toMatchObject({ body: "reached its usage limit", threadId: thread.id });
+});
+
+// spec: DMN-2110
+test("a device hears of the first stop and of the last retry, not of those between", () => {
+  const at = 4_000_000_000_000;
+  expect(stoppedNotice({ kind: "limit", at, attempt: 0 })).toBe("reached its usage limit, retries by itself");
+  expect(stoppedNotice({ kind: "busy", at, attempt: 0 })).toBe("was stopped by a busy provider, retries by itself");
+  expect(stoppedNotice({ kind: "busy", attempt: 0 })).toBe("was stopped by a busy provider");
+  expect(stoppedNotice({ kind: "busy", at, attempt: 1 })).toBeUndefined();
+  expect(stoppedNotice({ kind: "busy", attempt: 1 })).toBe("gave up after 1 retry");
+  expect(stoppedNotice({ kind: "limit", attempt: 12 })).toBe("gave up after 12 retries");
 });
 
 // spec: DMN-916

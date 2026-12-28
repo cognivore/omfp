@@ -11,6 +11,10 @@
  *   what is said `alone` is refused and what is said for the turn waits, as the conversation's rules have it;
  * - `fail silently`: the reply is an empty assistant message that failed (`stopReason: "error"`), as a provider error
  *   before any text;
+ * - `endings <JSON list>`: this prompt and those after it, whatever they say, end as the list says, one each: a
+ *   `TurnFailure` stops the turn as a provider does (DMN-2099), after a message that went through with
+ *   `"progress": true`; `"refuse"` refuses the prompt, `"unknown"` without saying whether it had an effect; past the
+ *   list the host echoes again;
  * - `eval <code>`: the host runs `<code>` through the kernel's `kernel.workspace_eval` and says its output;
  * - `call <method> <JSON params>`: the host calls the protocol method through `kernel.call` and says its result as
  *   JSON, or `error <code>: <message>` followed by ` <details as JSON>` when the failure has details;
@@ -23,7 +27,7 @@
  * fails it once a file `.release-init` exists in its folder (a test does what it must while the start is pending).
  */
 
-import type { PiEvent, ThreadEvent } from "@omfp/core";
+import type { PiEvent, ThreadEvent, TurnFailure } from "@omfp/core";
 import { Conversation, type Said, type Taken } from "../../src/agent/conversation.ts";
 import { readyWithOperations } from "../../src/agent/offer.ts";
 import { Jobs, Sessions, Voice } from "../../src/agent/operations.ts";
@@ -116,7 +120,27 @@ async function reply(text: string): Promise<string> {
   return `echo: ${text}`;
 }
 
-async function run(text: string): Promise<void> {
+/** How a prompt of `endings` ends. */
+type Ending = "refuse" | "unknown" | (TurnFailure & { readonly progress?: true });
+const endings: Ending[] = [];
+
+async function run(text: string, ending?: Exclude<Ending, string>): Promise<void> {
+  if (ending !== undefined) {
+    const { progress, ...failure } = ending;
+    const user = { role: "user" as const, content: [{ type: "text" as const, text }], timestamp: 1 };
+    const reply = { role: "assistant" as const, timestamp: 2 };
+    pi({ type: "agent_start" });
+    pi({ type: "message_end", message: user });
+    if (progress)
+      pi({
+        type: "message_end",
+        message: { ...reply, content: [{ type: "text", text: "so far" }], stopReason: "stop" },
+      });
+    const errorMessage = `provider ${failure.kind}`;
+    pi({ type: "message_end", message: { ...reply, content: [], stopReason: "error", errorMessage, failure } });
+    pi({ type: "agent_settled", aborted: false });
+    return;
+  }
   const said = await reply(text);
   const user = { role: "user" as const, content: [{ type: "text" as const, text }], timestamp: 1 };
   const assistant =
@@ -177,7 +201,12 @@ async function say({ text, when }: Said): Promise<Taken> {
   if (running && when === "alone") throw new RpcFailure("omp_error", "the fake is in a turn");
   prompts++;
   const promptId = `prompt-${prompts}`;
-  if (!running && text === "refuse") throw new RpcFailure("omp_error", "the fake refuses this prompt");
+  const script = /^endings (\[.*\])$/s.exec(text)?.[1];
+  if (script !== undefined) endings.splice(0, endings.length, ...(JSON.parse(script) as Ending[]));
+  const ending = running ? undefined : endings.shift();
+  if ((!running && text === "refuse") || ending === "refuse")
+    throw new RpcFailure("omp_error", "the fake refuses this prompt");
+  if (ending === "unknown") throw new RpcFailure("internal", "the fake lost this prompt", { effect: "unknown" });
   if (!running && text === "/handled") return { promptId, handled: true };
   endpoint.notify(ThreadNotices.taken, promptId);
   if (running) {
@@ -197,7 +226,7 @@ async function say({ text, when }: Said): Promise<Taken> {
       pi({ type: "message_end", message: user });
     }, 0);
   } else {
-    setTimeout(() => void run(text), 0);
+    setTimeout(() => void run(text, ending), 0);
   }
   return { promptId };
 }

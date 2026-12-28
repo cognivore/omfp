@@ -1,5 +1,5 @@
 /** Native worker for an enrolled profile. The kernel supplies the binding and the workspace (DMN-1735). */
-import type { ThreadEvent } from "@omfp/core";
+import type { LimitWindow, ThreadEvent } from "@omfp/core";
 import type { HarnessIdentity } from "@omfp/protocol";
 import { Conversation } from "../agent/conversation.ts";
 import { readyWithOperations } from "../agent/offer.ts";
@@ -59,6 +59,7 @@ serveHost<NativeInit>(async (endpoint, init) => {
       ...(init.thinkingLevel && { thinkingLevel: init.thinkingLevel }),
       ...(profile.login && { login: profile.login }),
       ...(profile.organization && { organization: profile.organization }),
+      limits: (windows: readonly LimitWindow[]) => endpoint.notify(ThreadNotices.limits, windows),
     };
     type Open = () => Promise<Session & { readonly id: string; close(): Promise<unknown> }>;
     const open = {

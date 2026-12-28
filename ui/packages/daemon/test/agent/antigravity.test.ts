@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { activity, type ThreadEvent } from "@omfp/core";
+import { activity, type LimitWindow, type ThreadEvent } from "@omfp/core";
 import { profileEnvironment } from "../../src/native/account.ts";
 import { openAntigravity } from "../../src/native/antigravity.ts";
 import { type Bridge, openBridge } from "../../src/native/bridge.ts";
@@ -24,6 +24,7 @@ async function open(
   const events: ThreadEvent[] = [];
   const settled = new Signals<boolean>();
   const questions = new Signals<string>();
+  const limits = new Signals<readonly LimitWindow[]>();
   const publish = (e: ThreadEvent) => {
     events.push(e);
     const step = activity(e);
@@ -43,6 +44,7 @@ async function open(
         access,
         ...(openTools && { openTools }),
         ...(thinkingLevel && { thinkingLevel }),
+        limits: (windows) => limits.push(windows),
         authorize() {
           if (!granted)
             throw new RpcFailure("conflict", "The test grant was withdrawn. Restore it before asking again.");
@@ -58,6 +60,7 @@ async function open(
       events,
       settled,
       questions,
+      limits,
       id: session.id,
       say: (text: string) => agent.say({ text, when: "alone" }),
       answer: (interactionId: string, confirmed: boolean) =>
@@ -102,6 +105,59 @@ test("a tool failure with no later answer explains the incomplete turn once, eve
     }
     expect(JSON.stringify(steps)).not.toMatch(/private-/);
   }
+});
+
+// spec: DMN-2099, DMN-2100, DMN-2101
+test("an error Antigravity wrote into its reply fails the turn, and other warnings stay in the reply", async () => {
+  await using f = await open();
+  const turn = async (text: string) => {
+    const at = f.events.length;
+    await f.say(text);
+    expect(await f.settled.next()).toBe(false);
+    return f.events.slice(at).flatMap((event) => {
+      const step = activity(event);
+      return step?.type === "message_end" && step.message.role === "assistant" ? [step.message] : [];
+    });
+  };
+  const before = Date.now();
+  const [said, failed, ...more] = await turn("used up");
+  expect(more).toEqual([]);
+  expect(said).toMatchObject({ stopReason: "stop", content: [{ type: "text", text: "Looking\n\u26a0 Careful now." }] });
+  expect(failed).toMatchObject({
+    stopReason: "error",
+    errorMessage: "You exceeded your current quota.",
+    failure: { kind: "limit" },
+  });
+  const resetsAt = (failed?.failure?.resetsAt ?? 0) - 5_400_000;
+  expect(resetsAt).toBeGreaterThanOrEqual(before);
+  expect(resetsAt).toBeLessThanOrEqual(Date.now());
+  expect(JSON.stringify(f.events)).not.toContain("agent executor error");
+
+  // The next turn has no error of its own, and what looks like a warning is part of the answer.
+  expect(await turn("warning")).toMatchObject([
+    { stopReason: "stop", content: [{ type: "text", text: "Looking\n\u26a0 Careful now.\n\u26a0 Mind the gap" }] },
+  ]);
+  expect(await turn("quota")).toMatchObject([
+    { stopReason: "error", errorMessage: expect.stringMatching(/Antigravity quota/), failure: { kind: "limit" } },
+  ]);
+});
+
+// spec: DMN-2103
+test("Antigravity's usage is read after a turn, not again for every turn, and never holds one up", async () => {
+  await using f = await open();
+  expect(f.limits.pending).toBe(0);
+  await f.say("report");
+  expect(await f.settled.next()).toBe(false);
+  expect(await f.limits.next()).toEqual([
+    { id: "gemini-5h", label: "Gemini 5-hour", usedPercent: 75, resetsAt: 4_000_000_000_000 },
+  ]);
+  await f.say("report");
+  expect(await f.settled.next()).toBe(false);
+  await using silent = await open("no-usage");
+  await silent.say("report");
+  expect(await silent.settled.next()).toBe(false);
+  await silent.session.close();
+  expect(f.limits.pending + silent.limits.pending).toBe(0);
 });
 
 // spec: DMN-1813

@@ -5,11 +5,11 @@
  *
  * Pushes go out while no window reports the focus (`k.windows.connections()`, no window at all included) or for a
  * `high` urgency, never with `ui.notifications` `never`. The thread notices the windows show (UI-096: a thread
- * starts needing the user, fails, or finishes its turn) are found here on every thread event and pushed;
- * `notify.send` and `agents.notify` push through `pushToDevices`.
+ * starts needing the user, fails, or finishes its turn; DMN-2110: its provider stops it) are found here on every thread
+ * event and pushed; `notify.send` and `agents.notify` push through `pushToDevices`.
  */
 
-import type { PushDevice, PushDevices, PushKey, Urgency } from "@omfp/protocol";
+import type { PushDevice, PushDevices, PushKey, ThreadRetry, Urgency } from "@omfp/protocol";
 import type { KernelContext } from "../kernel/context.ts";
 import { Params } from "../kernel/errors.ts";
 import type { ThreadRuntime } from "../kernel/threads.ts";
@@ -181,12 +181,25 @@ function shown(thread: ThreadRuntime): Shown {
   };
 }
 
-/** The notice a change of what a thread shows deserves: it starts needing the user, fails, or finishes its turn. */
-function notice(before: Shown, after: Shown): string | undefined {
+/**
+ * The notice a change of what `thread` shows deserves: it starts needing the user, fails, finishes its turn, or its
+ * provider stops the turn.
+ */
+function notice(thread: ThreadRuntime, before: Shown, after: Shown): string | undefined {
   if (after.attention && !before.attention) return "needs you";
   if (after.failed && !before.failed) return "failed";
-  if (after.settled && !before.settled && after.running && !after.attention) return "finished its turn";
-  return undefined;
+  if (!after.settled || before.settled || !after.running || after.attention) return undefined;
+  const { retry } = thread.summary();
+  return retry === undefined ? "finished its turn" : stoppedNotice(retry);
+}
+
+/** What a device reads of a turn its provider stopped (DMN-2110): nothing between the daemon's retries. Without the time
+ * of the next one, as the daemon does not know the device's time zone. */
+export function stoppedNotice({ kind, at, attempt }: ThreadRetry): string | undefined {
+  if (attempt > 0)
+    return at === undefined ? `gave up after ${attempt} ${attempt === 1 ? "retry" : "retries"}` : undefined;
+  const stopped = kind === "limit" ? "reached its usage limit" : "was stopped by a busy provider";
+  return at === undefined ? stopped : `${stopped}, retries by itself`;
 }
 
 export function install(k: KernelContext): void {
@@ -241,7 +254,7 @@ export function install(k: KernelContext): void {
     const before = seen.get(thread.id);
     seen.set(thread.id, after);
     if (before === undefined || thread.row.archivedAt !== null) return;
-    const body = notice(before, after);
+    const body = notice(thread, before, after);
     if (body === undefined || !pusher.pushes("normal")) return;
     const title = thread.row.title.trim() === "" ? UNTITLED : thread.row.title;
     void pusher.send({ title, body, tag: thread.id, url: threadUrl(thread.id), threadId: thread.id }, "normal");

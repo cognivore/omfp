@@ -19,6 +19,7 @@ import {
 import { strings } from "../../strings/index.ts";
 import { threadJob } from "../../vm/jobs.ts";
 import { formatQueueWait, queueBreakdown, queueDepth } from "../../vm/queue.ts";
+import { retryHint } from "../../vm/stopped.ts";
 import { displayTitle, forkLineage, statusLabel, threadMark, threadStatus, threadTools } from "../../vm/threads.ts";
 import { relativeAge } from "./age.ts";
 import { SPAWNED_BY } from "./keys.ts";
@@ -95,6 +96,32 @@ export function SummaryRow({
           queue.lagging,
         )
       : undefined;
+  // A turn its provider stopped comes first (UI-2154): the queue waits for the same provider.
+  const stopped = retryHint(thread, clock.now());
+  const badge =
+    stopped !== undefined ? (
+      <Badge
+        tone="warning"
+        className="omfp-threads__queue"
+        data-testid="thread-retry"
+        data-kind={thread.retry?.kind}
+        title={stopped.label}
+        aria-label={stopped.label}
+      >
+        {stopped.text}
+      </Badge>
+    ) : queue !== undefined && queueDetail !== undefined ? (
+      <Badge
+        tone={queue.lagging ? "warning" : "default"}
+        className="omfp-threads__queue"
+        data-testid="thread-queue"
+        data-lagging={queue.lagging ? "true" : undefined}
+        title={queueDetail}
+        aria-label={queueDetail}
+      >
+        {text.queueBadge(queueCount, queue.lagging)}
+      </Badge>
+    ) : undefined;
   // The row's `×` and a middle click: archive a live thread, delete an archived one (UI-026).
   const close = () => void (archived ? actions.remove(thread.id) : actions.archive(thread.id));
   const middleClick = (event: MouseEvent) => {
@@ -153,22 +180,7 @@ export function SummaryRow({
         )
       }
       placeholder={thread.titleSource === "placeholder"}
-      {...(queue !== undefined && queueDetail !== undefined
-        ? {
-            badge: (
-              <Badge
-                tone={queue.lagging ? "warning" : "default"}
-                className="omfp-threads__queue"
-                data-testid="thread-queue"
-                data-lagging={queue.lagging ? "true" : undefined}
-                title={queueDetail}
-                aria-label={queueDetail}
-              >
-                {text.queueBadge(queueCount, queue.lagging)}
-              </Badge>
-            ),
-          }
-        : {})}
+      {...(badge !== undefined && { badge })}
       meta={relativeAge(thread.updatedAt, clock.now())}
       selected={selected}
       fresh={fresh}

@@ -1,7 +1,8 @@
 /**
  * `omfp:chat`: the conversation of the selected thread — the transcript with the messages on their way
- * (UI-1979), the notice of a turn a daemon restart interrupted (UI-932) and the pending interactions inline at its bottom (UI-070), then the queue chips and the
- * composer; with no thread selected, the draft thread (UI-023, UI-1968).
+ * (UI-1979), the notice of a turn a daemon restart interrupted (UI-932) or its provider stopped (UI-2151) and the
+ * pending interactions inline at its bottom (UI-070), then the queue chips and the composer; with no thread selected,
+ * the draft thread (UI-023, UI-1968).
  * `omfp:thinking` is the same conversation with all of the agent's work in it, to read beside the chat (UI-2133).
  */
 
@@ -12,6 +13,7 @@ import { InterruptedTurn } from "./interrupted.tsx";
 import { PendingMessages } from "./pending.tsx";
 import type { WidgetProps } from "./props.ts";
 import { useChatDetail, useSelectedThread } from "./state.ts";
+import { StoppedTurn } from "./stopped.tsx";
 import { ThreadPlaceholder, Transcript } from "./transcript.tsx";
 
 /** Only an empty draft needs instructions. A pending or restored message already has its own feedback. */
@@ -50,6 +52,7 @@ export function ChatWidget(_props: WidgetProps) {
           <>
             <PendingMessages threadId={threadId} state={view.state} />
             <InterruptedTurn threadId={threadId} />
+            <StoppedTurn threadId={threadId} />
             <Interactions threadId={threadId} view={view} />
           </>
         }

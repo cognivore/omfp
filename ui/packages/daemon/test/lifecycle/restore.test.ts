@@ -56,7 +56,7 @@ test("a reaped host resumes its session; a restart resumes threads on demand and
   folders.push(folder);
   mkdirSync(join(folder, ".omfp"));
   writeFileSync(join(folder, ".omfp", "init.ts"), SERVICE);
-  const real: Partial<DaemonOptions> = {
+  const real: Partial<Omit<DaemonOptions, "clock">> = {
     workspaces: [folder],
     threadHost: new URL("../../src/hosts/thread.ts", import.meta.url),
     workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),

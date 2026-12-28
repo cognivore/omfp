@@ -6,6 +6,7 @@
 | The init file declares nothing; an error names `<file>:<line>:<column>`. | A failing file declares nothing. `workspaces.check` type-checks and dry-runs it. |
 | A declaration fails with a plain-data error. | Layouts and settings cross to the daemon as JSON: no functions or class instances. |
 | A widget shows an error in its place. | Its module failed to compile or threw: `windows.state` reports it. Only `react`, `react-dom`, `omfp/sdk`, `omfp/kit` and relative files import; CSS cannot be imported. |
+| A chat stopped at a usage limit and did not continue after the reset. | `threads.autoRetry` is off (omfp://docs/settings), the retries were cancelled or gave up after 12 in a row, or the daemon was off for more than a day: `thread.retry { threadId }`. |
 | A type error the window never reported. | The window strips widgets' types: `workspaces.check` type-checks the widgets and their files. |
 | A mount, `:widget add` or closed tab vanished. | Live changes last until the init files reload: declare what should stay (omfp://docs/views). |
 | Opened files float in a panel. | The view has no `["tabs", { "id": "main" }, …]` slot. |

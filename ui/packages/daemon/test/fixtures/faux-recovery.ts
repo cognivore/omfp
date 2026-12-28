@@ -1,7 +1,8 @@
 /**
  * A scripted model for pi's automatic compaction and retries (AGT-434, AGT-435): `story` gets a long reply; `go on`
  * fails as a provider does when the prompt overflows the context, until the context holds a compaction's summary;
- * `flaky` fails once with a rate limit (HTTP 429), then answers. A summarization request gets `SUMMARY`.
+ * `flaky` fails once with a rate limit (HTTP 429), then answers; `used up` fails as an account does whose allowance is
+ * (DMN-2099). A summarization request gets `SUMMARY`.
  */
 
 import { type FauxResponseFactory, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
@@ -13,6 +14,7 @@ export const AFTER_COMPACTION = "Going on after the compaction.";
 export const AFTER_RETRY = "Answered after a retry.";
 export const OVERFLOW_ERROR = "prompt is too long: 213462 tokens > 200000 maximum";
 export const RATE_LIMIT_ERROR = "429 Too Many Requests: rate limit exceeded";
+export const USAGE_LIMIT_ERROR = "You have hit your ChatGPT usage limit (plus plan). Try again in ~90 min.";
 
 /** How many times `flaky` was asked in this host. */
 let flakyCalls = 0;
@@ -41,6 +43,7 @@ const reply: FauxResponseFactory = (context) => {
       ? fauxAssistantMessage([], { stopReason: "error", errorMessage: RATE_LIMIT_ERROR })
       : fauxAssistantMessage(AFTER_RETRY);
   }
+  if (prompt === "used up") return fauxAssistantMessage([], { stopReason: "error", errorMessage: USAGE_LIMIT_ERROR });
   return fauxAssistantMessage(`echo: ${prompt}`);
 };
 

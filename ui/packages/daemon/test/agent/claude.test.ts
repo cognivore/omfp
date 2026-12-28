@@ -1,7 +1,7 @@
 // Independent native Claude Code threads and their permission callback (DMN-1732).
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
-import { activity, type ThreadEvent } from "@omfp/core";
+import { activity, type LimitWindow, type ThreadEvent } from "@omfp/core";
 import { openBridge } from "../../src/native/bridge.ts";
 import { openClaude } from "../../src/native/claude.ts";
 import { NativeConversation } from "../../src/native/conversation.ts";
@@ -17,6 +17,7 @@ async function setup(
   thinkingLevel?: string,
 ) {
   const events: ThreadEvent[] = [];
+  const limits: (readonly LimitWindow[])[] = [];
   const settled = new Signals<boolean>();
   const pending = new Signals<string>();
   const emit = (event: ThreadEvent) => {
@@ -36,11 +37,12 @@ async function setup(
       ...(thinkingLevel && { thinkingLevel }),
       model,
       login,
+      limits: (windows) => limits.push(windows),
     },
     resume,
     emit,
   );
-  return { agent: new NativeConversation(session, emit), events, session, pending, settled };
+  return { agent: new NativeConversation(session, emit), events, limits, session, pending, settled };
 }
 
 // spec: DMN-1732
@@ -92,6 +94,75 @@ test("an SDK request can be answered once, and unattended work never overrides a
     } finally {
       await session.close();
     }
+  }
+});
+
+// spec: DMN-2099, DMN-2100, DMN-2103
+test("a turn Claude stops for its provider shows Claude's own reason, whether to wait, and the account's windows", async () => {
+  const { agent, events, limits, session, settled } = await setup("full");
+  const turn = async (text: string) => {
+    const at = events.length;
+    await agent.say({ when: "alone", text });
+    expect(await settled.next()).toBe(false);
+    return events.slice(at).flatMap((event): readonly object[] => {
+      const step = activity(event);
+      if (step?.type === "auto_retry_start" || step?.type === "auto_retry_end") return [step];
+      if (step?.type !== "message_end" || step.message.role !== "assistant") return [];
+      const { stopReason, errorMessage, failure, content } = step.message;
+      return [{ stopReason, errorMessage, failure, content }];
+    });
+  };
+  try {
+    expect(await turn("used up")).toEqual([
+      {
+        stopReason: "error",
+        errorMessage: "You've hit your 5-hour limit \u00b7 resets 1:13pm (UTC)",
+        failure: { kind: "limit", resetsAt: 4_000_000_000_000 },
+        content: [],
+      },
+    ]);
+    expect(limits).toEqual([
+      [
+        { id: "five_hour", label: "5-hour", usedPercent: 100, resetsAt: 4_000_000_000_000 },
+        { id: "seven_day", label: "Weekly", usedPercent: 42 },
+      ],
+    ]);
+    const retry = { type: "auto_retry_start", maxAttempts: 10, delayMs: 500, errorMessage: "overloaded (529)" };
+    const overloaded = "API Error: 529 Overloaded. This is a server-side issue, usually temporary.";
+    expect(await turn("overloaded")).toEqual([
+      { ...retry, attempt: 1 },
+      { ...retry, attempt: 2 },
+      { type: "auto_retry_end", success: false, attempt: 2, finalError: overloaded },
+      { stopReason: "error", errorMessage: overloaded, failure: { kind: "busy" }, content: [] },
+    ]);
+    expect(await turn("recovers")).toEqual([
+      { ...retry, attempt: 1 },
+      { ...retry, attempt: 2 },
+      { type: "auto_retry_end", success: true, attempt: 2 },
+      { stopReason: "stop", content: [{ type: "text", text: "started" }] },
+    ]);
+    expect(await turn("too many turns")).toMatchObject([
+      { stopReason: "error", errorMessage: expect.stringMatching(/most turns/) },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("private detail");
+  } finally {
+    await session.close();
+  }
+});
+
+// spec: DMN-2100
+test("stopping a turn while Claude Code retries ends the notice of that retry", async () => {
+  const { agent, events, session, settled } = await setup("full");
+  try {
+    await agent.say({ when: "alone", text: "throttled for long" });
+    await agent.stop(null);
+    expect(await settled.next()).toBe(true);
+    expect(events.map(activity).filter((step) => step?.type === "auto_retry_end")).toEqual([
+      { type: "auto_retry_end", success: false, attempt: 2, finalError: "Retry cancelled" },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("API Error");
+  } finally {
+    await session.close();
   }
 });
 

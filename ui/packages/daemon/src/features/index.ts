@@ -16,6 +16,7 @@ import * as history from "./history.ts";
 import * as interactions from "./interactions.ts";
 import * as jobs from "./jobs.ts";
 import * as lifecycle from "./lifecycle.ts";
+import * as limits from "./limits.ts";
 import * as mcp from "./mcp.ts";
 import * as pluginHosts from "./plugin-hosts.ts";
 import * as push from "./push.ts";
@@ -36,6 +37,7 @@ export const FEATURES: readonly Feature[] = [
   settings,
   telemetry,
   threads,
+  limits,
   files,
   auth,
   approvals,

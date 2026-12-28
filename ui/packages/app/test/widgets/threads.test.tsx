@@ -1133,4 +1133,27 @@ describe("queued and lagging chats in the left column", () => {
       "steady",
     ]);
   });
+
+  // spec: UI-2154, PRT-749
+  test("a thread its provider stopped says so in the list, with the time of the next try", () => {
+    const at = new Date(2026, 10, 22, 16, 6).getTime();
+    const { client, flush } = setup();
+    client.index({
+      workspaces: [workspace("w1")],
+      threads: [
+        thread("limit", "Used up", "w1", { retry: { kind: "limit", resetsAt: at, at, attempt: 0 } }),
+        thread("busy", "Overloaded", "w1", { retry: { kind: "busy", attempt: 12 } }),
+        thread("fine", "Fine", "w1"),
+      ],
+    });
+    flush();
+    const badge = (title: string) =>
+      within(screen.getByText(title).closest("li") as HTMLElement).queryByTestId("thread-retry");
+    expect(badge("Used up")?.textContent).toMatch(/^limit · (2026-11-22 )?16:06$/);
+    expect(badge("Overloaded")?.textContent).toBe("busy");
+    expect(badge("Overloaded")?.getAttribute("aria-label")).toBe(
+      "The provider is overloaded or out of reach. 12 retries in a row got nowhere.",
+    );
+    expect(badge("Fine")).toBeNull();
+  });
 });

@@ -22,6 +22,7 @@ import {
   OverlaySnapshot,
   PaletteSnapshot,
   type ParsedTopic,
+  ProfileLimits,
   ProfileName,
   parseTopic,
   type ReleaseStatus,
@@ -31,6 +32,7 @@ import {
   TerminalEvent,
   TerminalState,
   type Theme,
+  ThreadRetry,
   type TopicEvent,
   type TransientEvent,
   type ViewsEvent,
@@ -122,6 +124,12 @@ function hasThread(value: unknown): boolean {
     if (!checked || value.agentMethods === undefined) return false;
     value.harness = Object.freeze(checked);
   }
+  if (value.retry !== undefined) {
+    // A reason this window does not know is none it can show: the thread stays listed without it (PRT-749).
+    const retry = decode.decodeOrUndefined(ThreadRetry, value.retry);
+    if (retry === undefined) delete value.retry;
+    else value.retry = Object.freeze(retry);
+  }
   const methods = value.agentMethods;
   if (methods === undefined) return true;
   if (
@@ -196,6 +204,9 @@ function isReleaseStatus(value: unknown): value is ReleaseStatus | null | undefi
   return isNullish(value.pending) || (isObject(value.pending) && isOptionalString(value.pending.title));
 }
 
+/** PRT-752. One profile or more: the user enrolls each by hand. */
+const profileLimits = decode.bounded(ProfileLimits, 256);
+
 const INDEX_EVENTS: Record<IndexEvent["kind"], (event: Record<string, unknown>) => boolean> = {
   workspace_upserted: (event) => hasId(event.workspace),
   workspace_removed: (event) => typeof event.workspaceId === "string",
@@ -208,6 +219,7 @@ const INDEX_EVENTS: Record<IndexEvent["kind"], (event: Record<string, unknown>) 
   models_changed: (event) => isSeq(event.models),
   login_changed: (event) => isLoginActivity(event.login),
   release_changed: (event) => isReleaseStatus(event.release),
+  limits_changed: (event) => decode.decodeOrUndefined(profileLimits, event.limits) !== undefined,
 };
 
 /** The theme when the daemon sends none (DMN-1273): the built-in themes only. */
@@ -560,7 +572,8 @@ export function decodeSubscribeResult(value: unknown): Decoded<SubscribeResult> 
 /** Decodes the state of an `index` snapshot; a missing `theme` is {@link NO_THEME}, missing `settings`
  * {@link NO_SETTINGS}, missing `widgets` none (the user host's widgets, PRT-470), a missing `init` (the user's init
  * file version, PRT-095), a missing `models` (the count of
- * usable models, PRT-141) and a missing `login` (the running login, DMN-290) `null`. */
+ * usable models, PRT-141) and a missing `login` (the running login, DMN-290) `null`; missing `limits`, or ones this
+ * client cannot read, are none (PRT-752). */
 export function decodeIndexSnapshot(value: unknown): Decoded<IndexSnapshot> {
   if (
     !isObject(value) ||
@@ -605,6 +618,7 @@ export function decodeIndexSnapshot(value: unknown): Decoded<IndexSnapshot> {
     models: value.models ?? null,
     login,
     release: value.release ?? null,
+    limits: [...(decode.decodeOrUndefined(profileLimits, value.limits) ?? [])],
   });
 }
 

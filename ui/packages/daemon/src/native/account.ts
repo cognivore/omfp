@@ -1,6 +1,6 @@
 /** A profile chooses the CLI home and optional identity checks for each admission (DMN-1730, DMN-1733, DMN-1766). */
 import { join } from "node:path";
-import { isObject } from "@omfp/core";
+import { isObject, type LimitWindow } from "@omfp/core";
 import type { HarnessIdentity } from "@omfp/protocol";
 import { RpcFailure } from "../rpc.ts";
 import type { Bridge } from "./bridge.ts";
@@ -21,6 +21,8 @@ export interface NativeOptions extends Invocation {
   readonly organization?: string;
   readonly bridge?: Bridge["config"];
   readonly authorize?: () => void;
+  /** Hears the windows of the account's allowance whenever the CLI reports a change (DMN-2103). */
+  readonly limits?: (windows: readonly LimitWindow[]) => void;
 }
 
 /** A local label selects a profile. Only the installed agent can report its active sign-in (DMN-1733). */

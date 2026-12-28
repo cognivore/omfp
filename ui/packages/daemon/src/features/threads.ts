@@ -23,8 +23,9 @@
  * with the thread; a thread whose list lacks `bash` takes a `!command` as a message (AGT-505, `userBashAllowed`).
  *
  * The other thread methods: `threads/manage.ts` (list, update, archive, delete, reorder, fork), `threads/agent.ts`
- * (steer, follow-up, abort, compact, tree, navigate, label, bash, commands, session, restart, resume) and
- * `threads/interrupted.ts` (turns a daemon stop or a crash interrupted).
+ * (steer, follow-up, abort, compact, tree, navigate, label, bash, commands, session, restart, resume),
+ * `threads/interrupted.ts` (turns a daemon stop or a crash interrupted) and `threads/retries.ts` (turns the provider
+ * stopped, gone on with once it answers again).
  */
 
 import { mkdir, rm, writeFile } from "node:fs/promises";
@@ -55,6 +56,7 @@ import { recordPrompt } from "./history.ts";
 import { installAgentMethods } from "./threads/agent.ts";
 import { clearInterrupted, installInterruptions } from "./threads/interrupted.ts";
 import { callingThread, installManagement, optionalApprovalMode } from "./threads/manage.ts";
+import { cancelRetry, installRetries } from "./threads/retries.ts";
 import { considerTitle } from "./titles.ts";
 import { createWorkspace } from "./workspaces.ts";
 
@@ -193,14 +195,19 @@ export function install(k: KernelContext): void {
           ...(thinkingLevel !== undefined && { thinkingLevel }),
         });
       }
-      return firstPrompt(
-        k,
-        thread,
-        call,
-        source || handoff ? { handoff: text, ...(chat && { chat }), ...(remoteChat && { remoteChat }) } : text,
-        images,
-        handoff ? () => handoff.rollback(thread.id) : undefined,
-      );
+      try {
+        return await firstPrompt(
+          k,
+          thread,
+          call,
+          source || handoff ? { handoff: text, ...(chat && { chat }), ...(remoteChat && { remoteChat }) } : text,
+          images,
+          handoff ? () => handoff.rollback(thread.id) : undefined,
+        );
+      } finally {
+        // The work goes on in the new thread, unless that one could not start: only one agent may do it (DMN-2108).
+        if (source && k.threads.get(thread.id) === thread) cancelRetry(k, source);
+      }
     },
     (threadId) => chatOf(k, threadId),
   );
@@ -217,6 +224,7 @@ export function install(k: KernelContext): void {
   installManagement(k);
   installAgentMethods(k);
   installInterruptions(k);
+  installRetries(k);
   k.threads.onEvent((thread, event) => {
     const step = activity(event);
     if (step?.type !== "agent_settled" || step.aborted) return;

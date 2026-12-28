@@ -465,6 +465,8 @@ test("agents.jobs and agents.subagents take whole-number knobs, no switch, merge
 // spec: DMN-1228
 test("threads, daemon and ui values are checked key by key; null restores a default", () => {
   expect(() => checkSettings({ threads: { autoResume: "yes" } })).toThrow("`threads.autoResume` must be true or false");
+  expect(() => checkSettings({ threads: { autoRetry: 1 } })).toThrow("`threads.autoRetry` must be true or false");
+  expect(checkSettings({ threads: { autoRetry: null } })).toEqual({ threads: { autoRetry: null } });
   expect(() => checkSettings({ threads: { autoResumeCrashLimit: -1 } })).toThrow(
     "`threads.autoResumeCrashLimit` must be a whole number from 0",
   );
@@ -472,7 +474,7 @@ test("threads, daemon and ui values are checked key by key; null restores a defa
     "`threads.autoResumeCrashWindowMinutes` must be a whole number from 1",
   );
   expect(() => checkSettings({ threads: { resume: true } })).toThrow(
-    "unknown key `threads.resume`: it takes autoResume, autoResumeCrashLimit, autoResumeCrashWindowMinutes, prewarm",
+    "unknown key `threads.resume`: it takes autoResume, autoResumeCrashLimit, autoResumeCrashWindowMinutes, autoRetry, prewarm",
   );
   expect(() => checkSettings({ threads: [] })).toThrow("`threads` must be an object");
   expect(

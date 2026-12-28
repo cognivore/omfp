@@ -66,7 +66,7 @@ export function configured() {
     },
     launch: (
       pi = false,
-      options: Pick<DaemonOptions, "clock" | "idleTimeoutMs" | "features" | "userInit" | "pi" | "log"> = {},
+      options: Pick<DaemonOptions, "clock" | "idleTimeoutMs" | "features" | "userInit" | "pi" | "log" | "model"> = {},
     ) =>
       testDaemon(
         {

@@ -827,6 +827,29 @@ describe("composer", () => {
     expect(client.callsTo("thread.abort").map((call) => call.params)).toEqual([{ threadId: THREAD }]);
   });
 
+  // spec: UI-2155
+  test("work without a name is timed from the last finished message, never across turns", () => {
+    const pi = (event: JsonObject): ThreadEvent => ({ kind: "pi", event }) as ThreadEvent;
+    const said = (role: string, timestamp: number) =>
+      pi({ type: "message_end", message: { role, content: [{ type: "text", text: "hi" }], timestamp } });
+    const clock = new ManualClock(1_000);
+    const { client, flush } = renderThread(<ComposerWidget />, [pi({ type: "agent_start" }), said("user", 1)], clock);
+    const time = () => screen.getByTestId("activity-duration").textContent;
+    act(() => clock.advance(5_000));
+    expect([screen.getByTestId("activity-label").textContent, time()]).toEqual(["Working…", "5.0 s"]);
+
+    client.threadEvents(THREAD, said("assistant", 2), pi({ type: "agent_settled" }));
+    flush();
+    expect(screen.queryByTestId("composer-activity")).toBeNull();
+    act(() => clock.advance(47 * 60_000));
+
+    client.threadEvents(THREAD, pi({ type: "agent_start" }), said("user", 3));
+    flush();
+    expect(time()).toBe("0 ms");
+    act(() => clock.advance(1_000));
+    expect(time()).toBe("1.0 s");
+  });
+
   // spec: UI-1274
   test("streamed reasoning previews its latest line as plain text above the composer until a tool or settling", () => {
     const update = (assistantMessageEvent: JsonObject): ThreadEvent =>

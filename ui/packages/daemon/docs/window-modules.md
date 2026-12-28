@@ -40,7 +40,7 @@ export default function init(omfp: InitApi) {
 | `views.transform(fn)` | `fn(views)` changes the views (or returns others): applied after `use`, the user's file's first; one that throws changes nothing. |
 | `workspace` | `{ id, folders }`: the current workspace and its visible top-level folders. |
 | `panel(id, node)` | Floats a layout node over every view; closing it hides it until the file runs again. |
-| `on(event, listener)` | `"attention"` (a thread needs the user), `"failed"`, `"finished"`: `listener(thread)`. `"job_started"`, `"job_ended"`, `"job_failed"`: `listener(run)`; notify or show, never start runs. |
+| `on(event, listener)` | `"attention"` (a thread needs the user), `"failed"`, `"finished"` (its turn ended; `thread.retry` is set when the provider stopped it): `listener(thread)`. `"job_started"`, `"job_ended"`, `"job_failed"`: `listener(run)`; notify or show, never start runs. |
 | `notify(request)` | Like `useNotify()`. Every open window runs the file, so give a listener's notification a `tag` (the thread id) so the copies replace each other. |
 | `run(name, args?)` | Runs any command by id or alias: `run("view.switch", ["logs"])`. |
 | `call(method, params)`, `callWorkspace(method, params?)` | Any protocol method; a method the init file defines. |

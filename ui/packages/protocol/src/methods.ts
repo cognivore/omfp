@@ -96,6 +96,10 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
   "thread.restart": "Restarts the thread host. Your own thread's host ends once your turn does (DMN-1078).",
   "thread.resume":
     "Continues a turn a daemon restart interrupted (`interruptedAt`, PRT-230): starts the thread host and sends a notice asking the agent to check what was in progress and continue; `conflict` when the thread has no interrupted turn.",
+  "thread.retry":
+    "Has the thread go on now after its provider stopped its last turn (`retry`, PRT-749): starts the thread host and sends a notice asking the agent to check what was in progress and continue; `conflict` when nothing waits for a retry (PRT-750).",
+  "thread.auto_retry":
+    "Whether the daemon does that by itself once the provider can answer again; `enabled: false` cancels it and keeps `thread.retry` (PRT-751).",
   "thread.stop":
     "Stops the thread host; with `cascade`, those of every thread it spawned too (PRT-085). Your own thread's host ends once your turn does (DMN-1078).",
   "interaction.respond": "Answers an interactive request; `already_resolved` if another client answered first.",

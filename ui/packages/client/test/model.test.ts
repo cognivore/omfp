@@ -557,6 +557,45 @@ describe("model", () => {
     ).toBe(false);
   });
 
+  // spec: PRT-752
+  test("the providers' limits: the index follows them; missing or unreadable ones read as none", () => {
+    const model = new Model();
+    model.track(INDEX_TOPIC);
+    expect(model.applySubscribed(INDEX_TOPIC, snapshot("i1", 1, indexState())).ok).toBe(true);
+    expect(model.index.limits).toEqual([]);
+    const weekly = { id: "codex/secondary", label: "Weekly", usedPercent: 31, resetsAt: 4_000_500_000_000 };
+    const limits = [{ profile: "Home", at: 5, windows: [weekly] }];
+    expect(model.applyEvent(indexFrame("i1", 2, { kind: "limits_changed", limits }))).toBe("applied");
+    expect(model.index.limits).toEqual(limits);
+    expect(model.takeDirty().index).toBe(true);
+    expect(model.applySubscribed(INDEX_TOPIC, snapshot("i2", 1, { ...indexState(), limits })).ok).toBe(true);
+    expect(model.index.limits).toEqual(limits);
+    // The list of threads never depends on them.
+    const odd = [{ profile: "Home", at: 5, windows: [{ ...weekly, usedPercent: "31" }] }];
+    expect(model.applySubscribed(INDEX_TOPIC, snapshot("i3", 1, { ...indexState(), limits: odd })).ok).toBe(true);
+    expect(model.index.limits).toEqual([]);
+    const changed = { ...indexFrame("i3", 2, { kind: "limits_changed", limits }), event: { kind: "limits_changed" } };
+    expect(decodeServerFrame(changed).ok).toBe(false);
+  });
+
+  // spec: PRT-749
+  test("a stopped turn that can go on: a summary keeps what this window reads and drops what it does not", () => {
+    const retry = { kind: "limit", resetsAt: 10, at: 40, attempt: 1 } as const;
+    const frame = (value: unknown) =>
+      indexFrame("i1", 2, { kind: "thread_upserted", thread: { ...summary("t1", "w1"), retry: value } as never });
+    const model = new Model();
+    model.track(INDEX_TOPIC);
+    expect(model.applySubscribed(INDEX_TOPIC, snapshot("i1", 1, indexState())).ok).toBe(true);
+    const known = decodeServerFrame(frame({ ...retry, later: "field" }));
+    if (!known.ok || known.value.type !== "event") throw new Error("the frame does not decode");
+    model.applyEvent(known.value);
+    expect(model.index.threads.get("t1")?.retry).toEqual(retry);
+    // A reason a newer daemon names must not cost this window the thread.
+    const newer = decodeServerFrame(frame({ ...retry, kind: "sign-in" }));
+    if (!newer.ok || newer.value.type !== "event") throw new Error("the frame does not decode");
+    expect(newer.value.event).not.toHaveProperty("thread.retry");
+  });
+
   // spec: DMN-290, UI-640
   test("the running login: the index follows it; snapshots without one have none, missing parts read as null", () => {
     const model = new Model();

@@ -225,6 +225,31 @@ for await (const line of console) {
         event("turn/completed", { turn: { id: turnId, status: "failed", error: { message: "sensitive diagnostic" } } });
         break;
       }
+      // As app-server 0.180 reports them: the account's windows without a thread, the error, then the failed turn.
+      if (text === "used up" || text === "overloaded" || text === "spending cap") {
+        const used = text === "used up" ? 100 : 40;
+        const windows = {
+          limitId: "codex",
+          limitName: null,
+          primary: { usedPercent: used, windowDurationMins: 300, resetsAt: 4_000_000_000 },
+          secondary: { usedPercent: 31, windowDurationMins: 10_080, resetsAt: 4_000_500_000 },
+        };
+        send({ method: "account/rateLimits/updated", params: { rateLimits: windows } });
+        const error = {
+          "used up": {
+            message: "You\u2019ve hit your usage limit. Try again at 1:13 PM.",
+            codexErrorInfo: "usageLimitExceeded",
+          },
+          overloaded: { message: "Selected model is at capacity.", codexErrorInfo: "serverOverloaded" },
+          "spending cap": {
+            message: "Your organization reached its spend limit.",
+            codexErrorInfo: "organizationSpendLimitExceeded",
+          },
+        }[text];
+        event("error", { error, willRetry: false });
+        event("turn/completed", { turn: { id: turnId, status: "failed", error } });
+        break;
+      }
       if (text === "incomplete-tool") {
         event("item/started", { item: { type: "commandExecution", id: "missing", command: "pwd" } });
         event("turn/completed", { turn: { id: turnId, status: "completed" } });

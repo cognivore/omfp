@@ -328,6 +328,13 @@ describe("marks", () => {
     expect(screen.getAllByRole("meter")).toHaveLength(2);
   });
 
+  // spec: UI-2153
+  test("a meter can say its value in the caller's words", () => {
+    render(<Meter value={96} max={100} label="Weekly limit" text="96% used" data-testid="limit" />);
+    expect(screen.getByTestId("limit").textContent).toBe("96% used");
+    expect(screen.getByRole("meter").getAttribute("aria-valuetext")).toBe("96% used");
+  });
+
   // spec: UI-165, UI-145, UI-446
   test("diff stats show their final numbers at once unless motion is full, a space apart", () => {
     document.documentElement.dataset.motion = "reduced";

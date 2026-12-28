@@ -56,6 +56,44 @@ export function query({ prompt, options }: { prompt: AsyncIterable<unknown>; opt
       };
       if (text === "lost") return;
       if (text === "wait") await interrupted.promise;
+      if (text === "used up" || text === "overloaded" || text === "recovers" || text === "throttled for long") {
+        const retry = { type: "system", subtype: "api_retry", max_retries: 10, retry_delay_ms: 500, session_id };
+        if (text === "used up") {
+          const window = { utilization: 1, resetsAt: 4_000_000_000, status: "rejected" };
+          const unifiedWindows = { five_hour: window, seven_day: { utilization: 0.42, status: "allowed" } };
+          const info = { status: "rejected", resetsAt: 4_000_000_000, rateLimitType: "five_hour", unifiedWindows };
+          yield { type: "rate_limit_event", rate_limit_info: info, session_id };
+        } else {
+          yield { ...retry, attempt: 1, error_status: 529, error: "overloaded" };
+          yield { ...retry, attempt: 2, error_status: 529, error: "overloaded" };
+        }
+        if (text === "throttled for long") await interrupted.promise;
+        if (text !== "recovers") {
+          const said =
+            text === "used up"
+              ? "You've hit your 5-hour limit \u00b7 resets 1:13pm (UTC)"
+              : "API Error: 529 Overloaded. This is a server-side issue, usually temporary.";
+          const error = { error: text === "used up" ? "rate_limit" : "overloaded", is_api_error_message: true };
+          const message = { model: "<synthetic>", content: [{ type: "text", text: said }] };
+          yield { type: "assistant", session_id, message, ...error };
+          yield {
+            type: "result",
+            subtype: "success",
+            is_error: true,
+            session_id,
+            terminal_reason: "api_error",
+            ...(text === "used up"
+              ? { api_error_status: 429, api_error: "usage_limit_reached" }
+              : { api_error_status: 529 }),
+            result: said,
+          };
+          continue;
+        }
+      }
+      if (text === "too many turns") {
+        yield { type: "result", subtype: "error_max_turns", is_error: true, session_id, errors: ["private detail"] };
+        continue;
+      }
       if (text === "native-agent") {
         const call = { type: "tool_use", name: "Agent", id: "native-id", input: { prompt: "private-agent-prompt" } };
         yield { type: "assistant", session_id, message: { content: [call] } };

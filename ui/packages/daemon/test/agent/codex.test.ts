@@ -4,7 +4,7 @@ import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { activity, type ThreadEvent } from "@omfp/core";
+import { activity, type LimitWindow, type ThreadEvent } from "@omfp/core";
 import { profileEnvironment } from "../../src/native/account.ts";
 import { type Bridge, openBridge } from "../../src/native/bridge.ts";
 import { openCodex } from "../../src/native/codex.ts";
@@ -21,6 +21,7 @@ async function setup(
 ) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-thread-")));
   const events: ThreadEvent[] = [];
+  const limits: (readonly LimitWindow[])[] = [];
   const settled = new Signals<boolean>();
   const requests = new Signals<string>();
   function send(event: ThreadEvent) {
@@ -39,6 +40,7 @@ async function setup(
         access: full ? "full" : "supervised",
         ...(bridge && { bridge }),
         ...(thinkingLevel && { thinkingLevel }),
+        limits: (windows) => limits.push(windows),
       },
       resume,
       send,
@@ -47,6 +49,7 @@ async function setup(
     return {
       agent,
       events,
+      limits,
       settled,
       requests,
       session,
@@ -137,6 +140,50 @@ test("Codex keeps the native thread on resume, filters old turns and duplicates,
   });
   await expect(setup(true, session.id, "wrong")).rejects.toMatchObject({ code: "conflict" });
   await expect(setup(true, undefined, "downgrade")).rejects.toMatchObject({ code: "unsupported" });
+});
+
+// spec: DMN-2099, DMN-2100, DMN-2103
+test("a turn Codex stops for its provider shows Codex's own reason, whether to wait, and the account's windows", async () => {
+  const { agent, events, limits, settled, close } = await setup(true);
+  const failure = async (text: string) => {
+    const at = events.length;
+    await agent.say({ text, when: "alone" });
+    expect(await settled.next()).toBe(false);
+    const replies = events.slice(at).flatMap((event) => {
+      const step = activity(event);
+      return step?.type === "message_end" && step.message.role === "assistant" ? [step.message] : [];
+    });
+    expect(replies).toHaveLength(1);
+    const [{ stopReason, errorMessage, failure } = {}] = replies;
+    return { stopReason, errorMessage, failure };
+  };
+  try {
+    expect(await failure("used up")).toEqual({
+      stopReason: "error",
+      errorMessage: "You\u2019ve hit your usage limit. Try again at 1:13 PM.",
+      failure: { kind: "limit", resetsAt: 4_000_000_000_000 },
+    });
+    expect(limits).toEqual([
+      [
+        { id: "codex/primary", label: "5-hour", usedPercent: 100, resetsAt: 4_000_000_000_000 },
+        { id: "codex/secondary", label: "Weekly", usedPercent: 31, resetsAt: 4_000_500_000_000 },
+      ],
+    ]);
+    expect(await failure("overloaded")).toEqual({
+      stopReason: "error",
+      errorMessage: "Selected model is at capacity.",
+      failure: { kind: "busy" },
+    });
+    expect(await failure("spending cap")).toEqual({
+      stopReason: "error",
+      errorMessage: "Your organization reached its spend limit.",
+      failure: undefined,
+    });
+    // The windows were published again only when they changed.
+    expect(limits.map((windows) => windows[0]?.usedPercent)).toEqual([100, 40]);
+  } finally {
+    await close();
+  }
 });
 
 // spec: DMN-1731

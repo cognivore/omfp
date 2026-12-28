@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 // DMN-1796, DMN-1797. A single stdio peer per ACP prompt. It knows no account and never contacts a provider.
 import { decode, isObject } from "@omfp/core";
+import { logSteps, STEP } from "./antigravity-log.ts";
 import { connectTools } from "./tool-client.ts";
 
 const server = decode.exact(
@@ -13,8 +14,16 @@ const server = decode.exact(
 );
 let tools: Awaited<ReturnType<typeof connectTools>>;
 
-const [variant, ...args] = process.argv[2] === "acp" ? ["normal", ...process.argv.slice(2)] : process.argv.slice(2);
+const own = process.argv[2] === "acp" || process.argv[2]?.startsWith("--");
+const [variant, ...args] = own ? ["normal", ...process.argv.slice(2)] : process.argv.slice(2);
 const home = process.env.GEMINI_HOME;
+if (home && args.join(" ") === "--app_data_dir=antigravity-acp usage --json") {
+  if (variant === "no-usage") process.exit(1);
+  const bucket = { id: "gemini-5h", window: "5h", remaining_fraction: 0.25, reset_time: "2096-10-02T07:06:40Z" };
+  const data = { groups: [{ name: "Gemini Models", buckets: [bucket] }] };
+  console.log(JSON.stringify({ status: "SUCCESS", command: { name: "usage", data } }));
+  process.exit(0);
+}
 if (
   !home ||
   home !== `${process.env.HOME}/.gemini` ||
@@ -213,7 +222,23 @@ for await (const line of console) {
             ],
           },
         });
-      } else if (request === "refuse") fail(-32602);
+      } else if (request === "used up" || request === "warning") {
+        // The provider's error is the last chunk of an ordinary reply, and the last step of the session's log.
+        const error =
+          "agent executor error: generating and executing: Error 429, Message: You exceeded your current quota., Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:5400s]]";
+        chunk("Looking");
+        chunk("\n\u26a0 Careful");
+        chunk(" now.");
+        if (request === "used up") {
+          logSteps(home, sessionId, [
+            [STEP.prompt, request],
+            [STEP.error, error],
+          ]);
+          chunk(`\n\u26a0 ${error}\n`);
+        } else chunk("\n\u26a0 Mind the gap");
+        done();
+      } else if (request === "quota") done("refusal");
+      else if (request === "refuse") fail(-32602);
       else if (request === "empty") done();
       else if (request.startsWith("failed-tool-")) {
         const call = {

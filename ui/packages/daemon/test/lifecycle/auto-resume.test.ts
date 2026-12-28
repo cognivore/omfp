@@ -4,53 +4,28 @@
 // window on the daemon's clock.
 
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { autoResumeSettings } from "../../src/features/settings.ts";
 import { CRASH_RESUME_NOTICE, RESUME_NOTICE } from "../../src/features/threads/interrupted.ts";
 import type { ThreadRuntime } from "../../src/kernel/threads.ts";
-import { within } from "../kernel/support.ts";
 import { cleanup } from "../threads/support.ts";
-import { answered, created, lifecycle, transcript, untilThread } from "./support.ts";
-
-const folders: string[] = [];
+import {
+  answered,
+  config,
+  created,
+  lifecycle,
+  logged,
+  removeConfigs,
+  transcript,
+  untilThread,
+  writeInit,
+} from "./support.ts";
 
 afterEach(async () => {
   await cleanup();
-  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+  removeConfigs();
 });
-
-/** A config folder whose user init file declares `threads`; the daemon options pointing at it. */
-function config(threads: Record<string, unknown>): { configDir: string; userInit: string } {
-  const configDir = mkdtempSync(join(tmpdir(), "omfp-config-"));
-  folders.push(configDir);
-  const userInit = join(configDir, "init.ts");
-  writeInit(userInit, threads);
-  return { configDir, userInit };
-}
-
-function writeInit(userInit: string, threads: Record<string, unknown>): void {
-  writeFileSync(userInit, `export default (ctx) => { ctx.settings({ threads: ${JSON.stringify(threads)} }); };`);
-}
-
-/** A daemon log that resolves `next(text)` on its first line containing `text` from then on. */
-function logged(): { log: (line: string) => void; next: (text: string) => Promise<void> } {
-  const waiting: { text: string; resolve: () => void }[] = [];
-  return {
-    log: (line) => {
-      for (const wait of waiting.filter(({ text }) => line.includes(text))) {
-        waiting.splice(waiting.indexOf(wait), 1);
-        wait.resolve();
-      }
-    },
-    next: (text) => {
-      const { promise, resolve } = Promise.withResolvers<void>();
-      waiting.push({ text, resolve });
-      return within(`a log line with ${text}`, promise);
-    },
-  };
-}
 
 /** Whether the thread's agent answered `notice`. */
 const answeredNotice = (thread: ThreadRuntime, notice: string) =>

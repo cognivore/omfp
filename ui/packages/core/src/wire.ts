@@ -22,6 +22,7 @@ import {
   withDefault,
 } from "./decode.ts";
 import { isObject, type JsonObject, type JsonValue } from "./json.ts";
+import type { TurnFailure } from "./limits.ts";
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Messages and content blocks (open records)
@@ -102,6 +103,8 @@ export interface AssistantMessage {
   timestamp?: number;
   responseId?: string;
   errorMessage?: string;
+  /** Why trying the failed turn again later can help (DMN-2099); read it with `turnFailure`. */
+  failure?: TurnFailure;
   [key: string]: unknown;
 }
 

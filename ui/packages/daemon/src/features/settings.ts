@@ -189,6 +189,15 @@ export async function autoResumeSettings(k: KernelContext): Promise<AutoResume> 
   };
 }
 
+/**
+ * Whether the daemon has a thread go on by itself after its provider stopped it (`threads.autoRetry`, DMN-2105). No
+ * thread runs before the user host's first load, so the declarations are known when a turn ends.
+ */
+export function autoRetry(k: KernelContext): boolean {
+  const state = states.get(k);
+  return state !== undefined && effective(k, state).threads?.autoRetry === true;
+}
+
 /** The user host's declared `ui.fonts`, before runtime overrides. */
 function declaredUiFonts(k: KernelContext) {
   const declared = k.user.registry.settings.reduce<DeclaredSettings>(

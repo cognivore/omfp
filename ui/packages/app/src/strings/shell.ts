@@ -1162,6 +1162,10 @@ export const shell = {
     attention: "needs you",
     failed: "failed",
     finished: "finished its turn",
+    /** A turn its provider stopped (UI-2157); `when`: the daemon's next try. */
+    stopped: { limit: "reached its usage limit", busy: "was stopped by a busy provider" },
+    retries: (stopped: string, when: string) => `${stopped}, retries at ${when}`,
+    gaveUp: (tries: number) => `gave up after ${tries} ${tries === 1 ? "retry" : "retries"}`,
     open: "Open the newest notice",
     announce: (title: string, body: string) => `${title} ${body}`,
     /** An agent's notification about a thread the window does not show: the thread, then the agent's title (UI-937). */
@@ -1225,6 +1229,10 @@ export const shell = {
     /** `:describe-command resume` (UI-934). */
     resumeDescription:
       "Starts the selected thread's agent and tells it that its previous turn was interrupted by a daemon restart, so it checks what was in progress and continues. Offered while the thread's last turn is marked interrupted; any message you send clears the mark too.",
+    retry: "Retry the turn its provider stopped",
+    /** `:describe-command retry` (UI-2156). */
+    retryDescription:
+      "Asks the selected thread's agent at once to check what was in progress and continue, without waiting for the daemon's own retry. Offered while the thread's last turn stands stopped by a usage limit or an overloaded provider. Your messages are not sent again: the agent has them.",
     fork: "Fork a new thread from the selected message (transcript) or entry (session tree)",
     /** `:describe-command fork` (UI-663). */
     forkDescription:

@@ -1,9 +1,13 @@
 /**
  * Helpers of the lifecycle tests: a daemon of the kernel tests on a {@link ManualClock} with a short idle timeout, its
- * kernel and a raw protocol socket, threads made through the protocol, and a wait on a thread's state that resolves
- * on the awaited event, failing after the guard timeout instead of sleeping.
+ * kernel and a raw protocol socket, a user's init file declaring `threads` settings, threads made through the
+ * protocol, and a wait on a thread's state that resolves on the awaited event, failing after the guard timeout instead
+ * of sleeping.
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { ThreadSummary } from "@omfp/protocol";
 import { ManualClock } from "../../src/features/jobs/clock.ts";
 import type { DaemonOptions } from "../../src/index.ts";
@@ -27,9 +31,51 @@ export interface Lifecycle {
   workspaceId: string;
 }
 
-/** Starts a daemon (fake hosts unless `overrides` says otherwise) on a manual clock with {@link IDLE_MS}. */
-export async function lifecycle(overrides: Partial<DaemonOptions> = {}, reuse?: TestDaemon): Promise<Lifecycle> {
-  const clock = new ManualClock(ORIGIN);
+/** The config folders made by {@link config}. */
+const folders: string[] = [];
+
+/** A config folder whose user init file declares `threads`; the daemon options pointing at it. */
+export function config(threads: Record<string, unknown>): { configDir: string; userInit: string } {
+  const configDir = mkdtempSync(join(tmpdir(), "omfp-config-"));
+  folders.push(configDir);
+  const userInit = join(configDir, "init.ts");
+  writeInit(userInit, threads);
+  return { configDir, userInit };
+}
+
+export function writeInit(userInit: string, threads: Record<string, unknown>): void {
+  writeFileSync(userInit, `export default (ctx) => { ctx.settings({ threads: ${JSON.stringify(threads)} }); };`);
+}
+
+/** Removes the folders of {@link config}; call it in `afterEach`, once the daemons stopped. */
+export function removeConfigs(): void {
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+}
+
+/** A daemon log that resolves `next(text)` on its first line containing `text` from then on. */
+export function logged(): { log: (line: string) => void; next: (text: string) => Promise<void> } {
+  const waiting: { text: string; resolve: () => void }[] = [];
+  return {
+    log: (line) => {
+      for (const wait of waiting.filter(({ text }) => line.includes(text))) {
+        waiting.splice(waiting.indexOf(wait), 1);
+        wait.resolve();
+      }
+    },
+    next: (text) => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      waiting.push({ text, resolve });
+      return within(`a log line with ${text}`, promise);
+    },
+  };
+}
+
+/** Starts a daemon (fake hosts unless `overrides` says otherwise) with {@link IDLE_MS} on a manual clock. */
+export async function lifecycle(
+  overrides: Partial<Omit<DaemonOptions, "clock">> = {},
+  reuse?: TestDaemon,
+  clock = new ManualClock(ORIGIN),
+): Promise<Lifecycle> {
   const { test, kernel: k } = await started({ clock, idleTimeoutMs: IDLE_MS, ...overrides }, reuse);
   const raw = await RawSocket.ready(test.daemon);
   const workspaceId = k.workspaces.list()[0]?.id;

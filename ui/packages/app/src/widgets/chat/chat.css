@@ -916,6 +916,46 @@
     flex: 1 1 auto;
   }
 
+  /* A turn its provider stopped, with the next try and the account's limits (UI-2151). */
+  .omfp-stopped {
+    align-items: center;
+    margin-block: var(--omfp-s2);
+    font-size: var(--omfp-fs-sm);
+    color: var(--omfp-on-surface);
+  }
+
+  .omfp-stopped > .omfp-ic {
+    color: var(--omfp-warn);
+  }
+
+  .omfp-stopped__text {
+    flex: 1 1 14rem;
+    margin: 0;
+  }
+
+  .omfp-stopped__wait {
+    margin-inline-start: var(--omfp-s1);
+    font-variant-numeric: tabular-nums;
+    color: var(--omfp-on-surface-variant);
+    white-space: nowrap;
+  }
+
+  .omfp-stopped__actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--omfp-s2);
+  }
+
+  .omfp-stopped > .omfp-limits {
+    flex-basis: 100%;
+  }
+
+  @media (pointer: coarse) {
+    .omfp-stopped__actions .omfp-button {
+      min-block-size: var(--omfp-touch);
+    }
+  }
+
   /* A command's output and the URLs omp opened (UI-345, UI-347). */
   .omfp-command {
     flex-direction: column;

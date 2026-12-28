@@ -94,6 +94,12 @@ export interface ThreadActions {
   /** Continues the turn a daemon restart interrupted (`thread.resume`, UI-933); a refusal or a failed start is
    * reported. */
   resume(threadId: string): Promise<void>;
+  /** Continues the turn the thread's provider stopped, at once (`thread.retry`, UI-2152); a refusal or a failed start is
+   * reported. */
+  retry(threadId: string): Promise<void>;
+  /** Whether the daemon continues that turn by itself: once the limit has reset, or in a while (`thread.auto_retry`,
+   * UI-2152). */
+  autoRetry(threadId: string, enabled: boolean): Promise<void>;
   /**
    * Forks `threadId` into a new thread of its workspace holding the conversation through entry `entryId` (the whole
    * session without one, `threads.fork`), then shows it with a success toast (UI-666). Resolves to the new thread's
@@ -859,6 +865,8 @@ export function threadActions(host: OmfpHost): ThreadActions {
     stop: (threadId) => attempt(() => client.call("thread.stop", { threadId })),
     restart: (threadId) => attempt(() => client.call("thread.restart", { threadId })),
     resume: (threadId) => attempt(() => client.call("thread.resume", { threadId })),
+    retry: (threadId) => attempt(() => client.call("thread.retry", { threadId })),
+    autoRetry: (threadId, enabled) => attempt(() => client.call("thread.auto_retry", { threadId, enabled })),
     fork: (threadId, entryId) => forkThread(host, threadId, entryId),
     forkAtMessage: async (threadId, { role, timestamp }) => {
       if (typeof timestamp !== "number") {

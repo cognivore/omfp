@@ -69,3 +69,12 @@ views.mount { id: "shell", widget: "omfp:terminal", props: { shell: "zsh" } }
 
 While a thread's summary carries `interruptedAt` (its last turn was cut by a daemon restart or a crash), the transcript
 ends with a notice whose Resume calls `thread.resume { threadId }`; any message to the thread clears the mark too.
+
+## `omfp:chat` after its provider stopped a turn
+
+While a thread's summary carries `retry` (`{ kind: "limit" | "busy", resetsAt?, at?, attempt }`), its last turn ended on
+a used up usage limit or an overloaded provider. The transcript ends with a notice: when the daemon continues the turn
+(`at`; `threads.autoRetry`, omfp://docs/settings), and the limits of the thread's account. Its buttons call
+`thread.retry { threadId }`, which continues at once, and `thread.auto_retry { threadId, enabled }`, which ends or sets
+the daemon's own retries. The agent has every message its provider refused: never send one again. `retry` goes when the
+next turn starts.

@@ -7,7 +7,7 @@ restarts or the next `:reload-init`.
 ctx.settings({
   ui: { theme: "nord", skin: "boring", density: "compact" },   // the user's init file only
   daemon: { deleteArchivedAfter: "30d" },                       // the user's init file only
-  threads: { autoResume: true },                                // the user's init file only
+  threads: { autoResume: true, autoRetry: true },               // the user's init file only
   agents: { model: "anthropic/claude-opus-5-6", maxDepth: 3, retry: { maxRetries: 5 } }, // per workspace
 });
 ```
@@ -38,6 +38,7 @@ user's init; see [Local and compatible models](https://omfp.dev/docs/humans/firs
 | `threads.prewarm` | `1` keeps one extra worker with pi loaded but no session open, reducing startup latency for new and restarted threads at the cost of idle memory. `0` or `null` turns it off (the core's default; the default flavor's is `1`). Set it in the user's `init.ts` and reload to apply it; running threads are unaffected. |
 | `threads.autoResume` | Whether the daemon resumes interrupted turns itself, as the chat's Resume does (default `false`; the default flavor's is `true`): every turn a daemon stop or a crash interrupted — Pi threads, child threads, and independent native threads (Claude Code, Codex, Antigravity), including under `--no-pi` — once the daemon starts again, and a turn whose agent process crashed once it is restarted. Native threads with an unresolved pending turn keep their mark without replaying. |
 | `threads.autoResumeCrashLimit`, `threads.autoResumeCrashWindowMinutes` | How many times one thread is resumed after crashes within how many minutes (3 in 10); past that its turn stays interrupted for you, so a crash loop stops. |
+| `threads.autoRetry` | Whether the daemon continues a turn that the thread's provider stopped, whichever agent runs it (default `false`; the default flavor's is `true`): shortly after the reset of a used up usage limit, else after 1, 2, 5, 10, 20, 30 and then every 60 minutes (at least 10 for a limit without a known reset), at most 12 times in a row without progress. It asks the agent to check what was in progress and continue, and sends no message again. Threads of a swarm, a subagent or a job are left alone. With `false` the chat still offers Retry now and Retry at reset. |
 | `telemetry` | OpenTelemetry export (off by default): `{ endpoint, protocol?, headers?, serviceName?, sampling?, includeContent?, metricsIntervalMs?, resourceAttributes?, signals? }`, the user's init file only, never shown by `settings.get`; `null` turns it off. See omfp://docs/telemetry. |
 
 `agents` is per workspace (the workspace's file overrides the user's; `compaction`, `retry`, `jobs`, `subagents` and

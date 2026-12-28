@@ -1,9 +1,9 @@
 /**
  * `omfp:header`, the selected thread's header (UI-030, UI-202): one row with the title (rename in place), the process
  * state, `N in background` while background work runs (UI-274), a tools mark for a thread with a tool list (UI-1241) and
- * a `⋯` popover holding the rest: rename, stop/restart, archive/unarchive/immediate delete (UI-026), context usage and
- * session cost. A draft thread (UI-023) shows its placeholder title. Account, model and effort stand in the message box
- * (UI-2052).
+ * a `⋯` popover holding the rest: rename, stop/restart, archive/unarchive/immediate delete (UI-026), context usage,
+ * session cost and the account's limits (UI-2153). A draft thread (UI-023) shows its placeholder title. Account, model
+ * and effort stand in the message box (UI-2052).
  * Saved access opens a linked chat for review, never a permission change in place (UI-1769, UI-1770).
  * When omp has no model it can use — its start failed saying so, or it lists no
  * model — it offers Log in (UI-388). A forked thread says where it comes from (UI-664). When a failed start's saved
@@ -29,6 +29,7 @@ import {
   TooltipTrigger,
 } from "omfp/kit";
 import {
+  AccountLimits,
   costLabel,
   DRAFT_THREAD,
   FRAME_LAYOUT,
@@ -300,6 +301,7 @@ function More({
             ) : (
               <ApprovalsChip view={view} />
             )}
+            <AccountLimits threadId={threadId} />
             <ToolsChip summary={summary} />
             <Chips summary={summary} onDone={close} />
             <div className="omfp-thread-header__actions">

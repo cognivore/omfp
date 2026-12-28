@@ -401,6 +401,42 @@ export const chat = {
     resumeHint:
       "Starts the thread's agent and tells it its previous turn was interrupted, to check what was in progress and continue",
   },
+  /** A turn its provider stopped (UI-2151, UI-2152, UI-2154). */
+  stopped: {
+    reason: { limit: "Usage limit reached.", busy: "The provider is overloaded or out of reach." },
+    retriesAt: (when: string) => `Retries automatically at ${when}.`,
+    retrying: "Retrying now…",
+    resetsAt: (when: string) => `It resets at ${when}.`,
+    wasReset: (when: string) => `It reset at ${when}.`,
+    resetUnknown: "The provider did not say when it resets.",
+    tries: (count: number) => (count === 1 ? "The last retry got nowhere." : `${count} retries in a row got nowhere.`),
+    wait: (duration: string) => `in ${duration}`,
+    units: {
+      minutes: (count: number) => `${count} min`,
+      hours: (count: number) => `${count} h`,
+      days: (count: number) => `${count} d`,
+    },
+    /** The mark in the thread list, before the time of the next try. */
+    hint: { limit: "limit", busy: "busy" },
+    now: "Retry now",
+    nowHint: "Asks the thread's agent at once to check what was in progress and continue",
+    offers: {
+      cancel: { label: "Cancel retry", hint: "Nothing retries until you say so" },
+      "at-reset": { label: "Retry at reset", hint: "The daemon has the agent continue once the limit has reset" },
+      "keep-trying": {
+        label: "Keep trying",
+        hint: "The daemon has the agent continue, waiting longer after each retry that gets nowhere",
+      },
+    },
+  },
+  /** What the provider allows the thread's account (UI-2153). */
+  limits: {
+    title: "Account limits",
+    used: (percent: number) => `${percent}% used`,
+    resets: (when: string) => `resets ${when}`,
+    asOf: (when: string) => `As of ${when}`,
+    window: (label: string) => `${label} limit`,
+  },
   interactions: {
     label: "Requests",
     dismiss: "Dismiss",

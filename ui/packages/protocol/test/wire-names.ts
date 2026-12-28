@@ -78,6 +78,8 @@ export const WIRE_NAMES: Readonly<
       "thread.session",
       "thread.restart",
       "thread.resume",
+      "thread.retry",
+      "thread.auto_retry",
       "thread.stop",
       "interaction.respond",
       "card.answer",

@@ -1909,7 +1909,42 @@
     white-space: nowrap;
   }
 
-  /* Live queue count and falling-behind backlog indicators in the left column (UI-2117). */
+  /* The limits of a thread's account, each with a small bar (UI-2153). */
+  .omfp-limits {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--omfp-s1) var(--omfp-s4);
+    font-size: var(--omfp-fs-2xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--omfp-on-surface-variant);
+  }
+
+  .omfp-limits__windows {
+    display: contents;
+    list-style: none;
+  }
+
+  .omfp-limits__window {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--omfp-s1) var(--omfp-s2);
+    max-inline-size: 100%;
+  }
+
+  .omfp-limits__window .omfp-gauge {
+    flex-wrap: wrap;
+    max-inline-size: 100%;
+  }
+
+  .omfp-limits__label {
+    color: var(--omfp-on-surface);
+    white-space: nowrap;
+  }
+
+  /* Live queue count and falling-behind backlog indicators in the left column (UI-2117), and a stopped turn's next try
+     (UI-2154). */
   .omfp-threads__queue {
     font-family: var(--omfp-font-code);
     font-size: var(--omfp-fs-2xs);

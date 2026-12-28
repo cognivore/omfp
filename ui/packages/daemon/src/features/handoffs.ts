@@ -39,6 +39,7 @@ import { reasonOf } from "../operator.ts";
 import { createModelRuntime, usableModels } from "../pi/models.ts";
 import { RpcFailure } from "../rpc.ts";
 import { systemClock } from "./jobs/clock.ts";
+import { cancelRetry } from "./threads/retries.ts";
 
 /** Called after any wait for workspace defaults, immediately before synchronous thread creation. */
 export type Admission = () => {
@@ -245,6 +246,8 @@ export function installHandoffs(
       active++;
       try {
         if (req.profile !== undefined) {
+          // Its agent may be at work there even when the start is never confirmed (DMN-2108).
+          cancelRetry(k, threadId);
           const remoteChat = req.context === "chat" ? remoteChatPayload(await snapshot(threadId)) : undefined;
           const receipt = await deliverStart(link, {
             id,

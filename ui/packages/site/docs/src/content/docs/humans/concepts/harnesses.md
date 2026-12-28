@@ -468,6 +468,29 @@ Use **Tab** to focus the strip, the left and right arrow keys to move between ca
 **End** to jump to either end and **Escape** to dismiss the details. Long strips wrap onto another line.
 Failures with details, running tools and calls with recorded inputs or output stay visible separately.
 
+## When a usage limit stops a turn
+
+When the plan behind a chat runs out of allowance, the chat shows what the provider said and when the limit resets. With
+the default flavor, omfp continues the chat by itself shortly after the reset, whether Codex, Claude Code, Antigravity or
+Pi runs it. The agent checks what was in progress and reads the messages you sent meanwhile, so you never need to send
+anything twice.
+
+An overloaded provider gets the same treatment. omfp tries again after 1, 2, 5, 10, 20 and 30 minutes, then every hour,
+and gives up after 12 tries without progress. Each try uses your plan like a message of yours.
+
+- **Retry now** does not wait.
+- **Cancel retry** leaves the chat alone until you press **Retry at reset** or **Keep trying**, or send a message.
+- Stopping, archiving or handing off the chat ends the retries too.
+
+The **⋯** in the chat's header shows how much of each limit the account has used. omfp hears of it while a chat runs, so
+use of the account elsewhere shows up later. Pi's providers do not report it.
+
+To decide each time yourself, turn the retries off in your own `init.ts`, after the flavor:
+
+```ts
+ctx.settings({ threads: { autoRetry: false } });
+```
+
 ## Continue or hand off
 
 Select **Supervised** or **Full YOLO** on the current chat, or enter `:access`. When there’s one

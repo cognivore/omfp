@@ -145,6 +145,8 @@ export interface MeterProps {
   max: number;
   /** Accessible name. */
   label: string;
+  /** What stands beside the bar, and is spoken as its value; `used/total` by default. */
+  text?: string;
   /** Fraction of `max` above which the meter turns warn (UI-158); 0.8 by default. */
   threshold?: number;
   /** Draw a tick at the threshold. Callers should also include its meaning in `label`. */
@@ -158,6 +160,7 @@ export function Meter({
   value,
   max,
   label,
+  text,
   threshold = 0.8,
   showThreshold = false,
   className,
@@ -169,6 +172,7 @@ export function Meter({
       value={value}
       maxValue={max}
       aria-label={label}
+      {...(text === undefined ? {} : { valueLabel: text })}
       className={cx("omfp-gauge", className)}
       data-high={high || undefined}
       {...(testId === undefined ? {} : { "data-testid": testId })}
@@ -185,9 +189,7 @@ export function Meter({
               />
             )}
           </span>
-          <span>
-            {compactNumber(value)}/{compactNumber(max)}
-          </span>
+          <span>{text ?? `${compactNumber(value)}/${compactNumber(max)}`}</span>
         </>
       )}
     </AriaMeter>

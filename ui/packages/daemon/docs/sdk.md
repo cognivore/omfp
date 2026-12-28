@@ -66,7 +66,7 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 
 | Export | What it gives |
 | --- | --- |
-| `useIndex()` | Workspaces, threads, theme and settings (the `index` topic), `models` (how many models pi can use) and `widgets` (those the user's init file declares). |
+| `useIndex()` | Workspaces, threads, theme and settings (the `index` topic), `models` (how many models pi can use), `limits` (what the providers last reported of each profile's account) and `widgets` (those the user's init file declares). |
 | `useThreads()`, `useThreadSummary(threadId)` | Thread summaries by id; one thread's (title, process state, workspace). |
 | `useThread(threadId)` | `{ state, closed }`: a thread's full state (transcript, tools, queue, pending interactions). Its image blocks carry `url` (an HTTP path of the daemon to load the image from) instead of base64 `data`. |
 | `useThreadCost(threadId)` | `{ session, subagents }` in US dollars, as the header shows. |
@@ -92,7 +92,7 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 
 | Export | What it does |
 | --- | --- |
-| `useThreadActions()` | `select`, `rename`, `archive`, `stop`, `restart`, `sendDraft(accepted?)`, `createDraft(created?)` (allows an empty draft), `compact(threadId, instructions?)`, … |
+| `useThreadActions()` | `select`, `rename`, `archive`, `stop`, `restart`, `retry(threadId)` and `autoRetry(threadId, enabled)` (a turn the provider stopped), `sendDraft(accepted?)`, `createDraft(created?)` (allows an empty draft), `compact(threadId, instructions?)`, … |
 | `useOpenFile()` | `openFile(path, { line?, diff? })`: opens a file in a tab of the `main` slot (else a panel); a bare or partial name finds the file. |
 | `useMissingFile(path, missing, { line?, diff? })` | While `missing`, finds the file `path` names and opens it or lets the user pick. |
 | `useFileTabs(workspaceId)` | `{ tabs, widgets, active, select(id), close(path), closeTab(id) }`: this window's tabs of the `main` slot. |
@@ -108,6 +108,7 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 | `onThreadSignal(host, threadId, name, listener)` | Hears a plugin's `ctx.threads.signal(threadId, name, data)`: `listener(data)` while this window follows the thread; returns its removal. |
 | `usePathSources()` | `{ complete(path) }` for the kit's `PathField`: directories on the daemon's machine. |
 | `ThreadLink` | `<Markdown text={…} threadLink={ThreadLink} />` renders session and message links as the chat does. Use `<ThreadReferences text={…} />` for plain text. |
+| `AccountLimits` | `<AccountLimits threadId={id} />` lists the usage limits of the thread's account, each with the share used and its reset, as the header's `⋯` does. It renders nothing when the provider reported none. |
 | `sessionSuggestions(index, self, query)` | Up to eight matches for `@@` from the current index. Pass the selected thread ID as `self`, or `undefined` for a new draft. Insert the selected `reference`. |
 | `parseChatLink(address, origin)` | Returns the thread ID and optional message anchor of a clean link from this origin, or `undefined`. `<ReferencePreview text={…} />` previews up to three distinct references in a draft. |
 | `useMessageTarget(threadId, state, reveal)` | The main transcript consumes a pending message link once the thread is live. `reveal(index)` should focus the entry and return whether it found a visible row. |

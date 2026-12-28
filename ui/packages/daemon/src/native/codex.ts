@@ -1,6 +1,7 @@
 /**
  * Codex app-server over stdio (DMN-1731). Bind a native thread once, then correlate every item and interruption
- * with the turn that accepted the input. A successful interrupt request is not a terminal event.
+ * with the turn that accepted the input. A successful interrupt request is not a terminal event. A failed turn shows
+ * Codex's own reason when it classified the error (DMN-2099, DMN-2100).
  */
 import { isObject, type ThreadEvent } from "@omfp/core";
 import type { AvailableModel } from "@omfp/protocol";
@@ -11,6 +12,7 @@ import { Approvals, type Decision } from "./approvals.ts";
 import { Cards } from "./cards.ts";
 import { allCodexModels, codexModels, inUse, levelFor } from "./catalog.ts";
 import { type NativeChoices, type Session, type Turn, unknownLevel } from "./conversation.ts";
+import { AccountLimits, codexFailure, codexWindows, failTurn } from "./limits.ts";
 import { requireTools } from "./readiness.ts";
 import { type Incoming, lost, requests } from "./requests.ts";
 import { NativeResources } from "./resources.ts";
@@ -18,7 +20,11 @@ import { NativeResources } from "./resources.ts";
 type Message = Parameters<Session["run"]>[0];
 type Publish = (event: ThreadEvent) => void;
 type Call = ReturnType<typeof requests>;
-type Finished = "completed" | "interrupted" | "failed" | "lost";
+interface Finished {
+  readonly status: "completed" | "interrupted" | "failed" | "lost";
+  /** The `TurnError` of a turn that failed. */
+  readonly error?: unknown;
+}
 
 function inputs({ text, images }: Message) {
   return [
@@ -57,12 +63,12 @@ class Running {
     this.#early.length = 0;
   }
 
-  end(reason: Finished) {
+  end(status: Finished["status"], error?: unknown) {
     if (this.#ended) return;
     this.#ended = true;
     clearTimeout(this.#interruptDeadline);
     this.questions.clear();
-    this.done.resolve(reason);
+    this.done.resolve({ status, error });
   }
 
   interrupt() {
@@ -90,8 +96,8 @@ class Running {
     if (method === "turn/completed") {
       const turn = params.turn;
       if (!isObject(turn) || turn.id !== this.#id) return;
-      const status = turn.status;
-      this.end(status === "completed" || status === "interrupted" || status === "failed" ? status : "lost");
+      const { status, error } = turn;
+      this.end(status === "completed" || status === "interrupted" || status === "failed" ? status : "lost", error);
       return;
     }
     if (params.turnId !== this.#id) {
@@ -191,9 +197,15 @@ export async function openCodex(options: NativeOptions, resume: string | undefin
   let active: Running | undefined;
   // The notification may arrive before thread/start returns the id. Retain one observation per process.
   let startup: Readonly<{ readyFor?: string }> = {};
+  const limits = new AccountLimits(options.limits);
   const rpc: Call = requests(
     { ...options, command: [...options.command, "app-server", "--listen", "stdio://"] },
     (frame) => {
+      // The windows of the account, which name no thread (DMN-2103).
+      if (frame.id === undefined && frame.method === "account/rateLimits/updated") {
+        limits.note(codexWindows(frame.params.rateLimits));
+        return;
+      }
       if (
         options.bridge &&
         frame.id === undefined &&
@@ -389,20 +401,17 @@ export async function openCodex(options: NativeOptions, resume: string | undefin
         running.start(accepted.turn.id);
         if (turn.signal.aborted) interrupt();
         else turn.signal.addEventListener("abort", interrupt, { once: true });
-        const status = await running.done.promise;
+        const { status, error } = await running.done.promise;
         if (status === "lost") throw lost("turn completion");
         if (status === "failed" || (status === "interrupted" && !turn.signal.aborted))
-          turn.emit({
-            type: "message_end",
-            message: {
-              role: "assistant",
-              content: [],
-              stopReason: "error",
-              timestamp: Date.now(),
-              errorMessage:
+          failTurn(
+            turn,
+            "codex",
+            codexFailure(error, limits.latest, Date.now()) ?? {
+              message:
                 "Codex stopped before finishing this turn. Check the native thread and its sign-in before continuing.",
             },
-          });
+          );
       } finally {
         turn.signal.removeEventListener("abort", interrupt);
         active = undefined;

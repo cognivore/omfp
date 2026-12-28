@@ -12,11 +12,13 @@
  *   with every delta. A `*_start` carries the block it opened as `block` instead (pi's `partial.content[index]`: a tool
  *   call's `id` and `name`). pi's `start`, `done` and `error` updates are dropped: `message_start` and `message_end`
  *   carry the same message.
+ * - A `message_end` of a failed reply gets `failure` when waiting can help it (DMN-2099, `limits.ts`).
  */
 
 import type { AgentSession, AgentSessionEvent, ExtensionError } from "@earendil-works/pi-coding-agent";
 import { agentEvent, agentMessage, type ThreadEvent, wireEvent } from "@omfp/core";
 import type { ThreadReady } from "../contracts.ts";
+import { piFailure } from "./limits.ts";
 
 /** A message of pi's transcript. */
 export type PiMessage = AgentSession["messages"][number];
@@ -33,8 +35,13 @@ export function piEvent(event: AgentSessionEvent): ThreadEvent | undefined {
     case "auto_retry_end":
       return pi(event);
     case "message_start":
-    case "message_end":
       return event.message.role === "system" ? undefined : pi(event);
+    case "message_end": {
+      const { message } = event;
+      if (message.role === "system") return undefined;
+      const failure = message.role === "assistant" ? piFailure(message) : undefined;
+      return pi(failure ? { ...event, message: { ...message, failure } } : event);
+    }
     case "message_update":
       return messageUpdate(event.assistantMessageEvent);
     case "tool_execution_start":
@@ -83,9 +90,11 @@ export function historyEvent(ready: ThreadReady, messages: readonly PiMessage[])
  * `stopReason: "error"`. It is not part of the session, so a resumed session does not show it again.
  */
 export function promptFailureEvent(errorMessage: string): ThreadEvent {
+  const failed = { stopReason: "error", errorMessage } as const;
+  const failure = piFailure(failed);
   return pi({
     type: "message_end",
-    message: { role: "assistant", content: [], stopReason: "error", errorMessage, timestamp: Date.now() },
+    message: { role: "assistant", content: [], ...failed, timestamp: Date.now(), ...(failure && { failure }) },
   });
 }
 

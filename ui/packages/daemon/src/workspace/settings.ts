@@ -406,16 +406,15 @@ function checkDaemon(value: unknown): DaemonSettings {
 }
 
 /**
- * `threads` (DMN-1228, DMN-1229): `autoResume` true or false, `autoResumeCrashLimit` a whole number from 0,
- * `autoResumeCrashWindowMinutes` one from 1, `prewarm` 0 or 1 (DMN-1447); `null` restores the default.
+ * `threads` (DMN-1228, DMN-1229, DMN-2105): `autoResume` and `autoRetry` true or false, `autoResumeCrashLimit` a whole
+ * number from 0, `autoResumeCrashWindowMinutes` one from 1, `prewarm` 0 or 1 (DMN-1447); `null` restores the default.
  */
 function checkThreads(value: unknown): ThreadsSettings {
   const threads: Record<string, boolean | number | null> = {};
   for (const [key, field] of Object.entries(table(value, "`threads`"))) {
     if (field === undefined) continue;
-    if (key === "autoResume") {
-      if (field !== null && typeof field !== "boolean")
-        throw new TypeError("`threads.autoResume` must be true or false");
+    if (key === "autoResume" || key === "autoRetry") {
+      if (field !== null && typeof field !== "boolean") throw new TypeError(`\`threads.${key}\` must be true or false`);
     } else if (key === "autoResumeCrashLimit" || key === "autoResumeCrashWindowMinutes") {
       const least = key === "autoResumeCrashLimit" ? 0 : 1;
       const whole = typeof field === "number" && Number.isSafeInteger(field) && field >= least;
@@ -424,7 +423,7 @@ function checkThreads(value: unknown): ThreadsSettings {
       if (field !== null && field !== 0 && field !== 1) throw new TypeError("`threads.prewarm` must be 0 or 1");
     } else {
       throw new TypeError(
-        `unknown key \`threads.${key}\`: it takes autoResume, autoResumeCrashLimit, autoResumeCrashWindowMinutes, prewarm`,
+        `unknown key \`threads.${key}\`: it takes autoResume, autoResumeCrashLimit, autoResumeCrashWindowMinutes, autoRetry, prewarm`,
       );
     }
     threads[key] = field as boolean | number | null;

@@ -10,7 +10,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, join } from "node:path";
-import type { ThreadEvent } from "@omfp/core";
+import type { LimitWindow, ThreadEvent } from "@omfp/core";
 import type { IndexEvent, IndexSnapshot, Settings, Theme, ThreadSummary, Workspace } from "@omfp/protocol";
 import { type Harnesses, narrowTools } from "../agent/harness.ts";
 import { readRequest } from "../capability.ts";
@@ -131,6 +131,7 @@ export class Kernel implements KernelContext {
   readonly #threads = new Map<string, ThreadRuntime>();
   readonly #threadListeners = new Set<(thread: ThreadRuntime, event: ThreadEvent) => void>();
   readonly #promptListeners = new Set<PromptListener>();
+  readonly #limitListeners = new Set<(thread: ThreadRuntime, windows: readonly LimitWindow[]) => void>();
   /** Listeners of one thread's events, by thread id: an event reaches only its own thread's. */
   readonly #threadEventListeners = new Map<string, Set<(event: ThreadEvent, thread: ThreadRuntime) => void>>();
   readonly #stoppedListeners = new Set<(thread: ThreadRuntime, how: ThreadStop) => void>();
@@ -375,6 +376,9 @@ export class Kernel implements KernelContext {
       prompt: (thread, promptId, change) => {
         for (const listener of this.#promptListeners) listener(thread, promptId, change);
       },
+      limits: (thread, windows) => {
+        for (const listener of this.#limitListeners) listener(thread, windows);
+      },
       event: (thread, event) => {
         // A listener may stop itself while it runs: a `Set` iteration skips the deleted entry.
         for (const listener of this.#threadListeners) listener(thread, event);
@@ -408,6 +412,7 @@ export class Kernel implements KernelContext {
       models: null,
       login: null,
       release: null,
+      limits: [],
     };
   }
 
@@ -589,6 +594,7 @@ export class Kernel implements KernelContext {
       },
       onEvent: (listener) => listening(this.#threadListeners, listener),
       onPrompt: (listener) => listening(this.#promptListeners, listener),
+      onLimits: (listener) => listening(this.#limitListeners, listener),
       onThreadEvent: (threadId, listener) => {
         let listeners = this.#threadEventListeners.get(threadId);
         if (listeners === undefined) {
@@ -727,6 +733,8 @@ function applyIndex(state: IndexSnapshot, event: IndexEvent): IndexSnapshot {
       return { ...state, login: event.login ?? null };
     case "release_changed":
       return { ...state, release: event.release };
+    case "limits_changed":
+      return { ...state, limits: event.limits };
   }
 }
 

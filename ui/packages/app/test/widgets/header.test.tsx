@@ -214,6 +214,43 @@ describe("omfp:header", () => {
     expect(screen.getByTestId("context-usage").getAttribute("aria-label")).toBe("Context window usage: 42% of 200k");
   });
 
+  // spec: UI-2153, PRT-752
+  test("the ⋯ shows what is used of each limit of the thread's account, as the provider last said", async () => {
+    const harness = {
+      id: "Codex-YOLO",
+      kind: "codex",
+      node: "desk",
+      account: "Codex-YOLO",
+      access: "full",
+      tools: "omfp",
+      checksLogin: true,
+    } as const;
+    const { client, flush, user } = setup(thread("t1", "checkout", "w1", { harness, agentMethods: [] }));
+    const more = await openMore(user);
+    expect(within(more).queryByTestId("account-limits")).toBeNull();
+    client.indexEvents({
+      kind: "limits_changed",
+      limits: [
+        {
+          profile: "Codex-YOLO",
+          at: 1,
+          windows: [
+            { id: "primary", label: "5-hour", usedPercent: 96 },
+            { id: "secondary", label: "Weekly", usedPercent: 46 },
+          ],
+        },
+      ],
+    });
+    flush();
+    const limits = within(more).getByTestId("account-limits");
+    expect(within(limits).getByRole("list").getAttribute("aria-label")).toBe("Account limits");
+    expect(
+      within(limits)
+        .getAllByTestId("account-limit")
+        .map((row) => row.textContent),
+    ).toEqual(["5-hour96% used", "Weekly46% used"]);
+  });
+
   // spec: UI-202
   test("the full header's title carries the full title as its tooltip, as the compact one does", () => {
     const long = "a thread title long enough to be cut with an ellipsis in the full header";

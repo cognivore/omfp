@@ -93,8 +93,30 @@ describe("composer", () => {
       name: "edit",
       intent: "Saturating the addition",
     });
-    expect(activityOf({ ...thinking, streaming: null })).toEqual({ key: "working", kind: "working" });
+    expect(activityOf({ ...thinking, streaming: null })?.kind).toBe("working");
     expect(activityOf(settled)).toBeUndefined();
+  });
+
+  // spec: UI-2155
+  test("generic work is one activity until the next finished message, also when a compaction shortened the transcript", () => {
+    const working = { ...fixture("text_reply"), settled: false, streaming: null, tools: [] };
+    const after = (...at: number[]) => {
+      const transcript = at.map((timestamp) => ({
+        message_id: null,
+        message: { role: "user" as const, content: "hi", timestamp },
+      }));
+      return activityOf({ ...working, transcript })?.key;
+    };
+    expect(after(1)).toBe(after(1));
+    expect(new Set([after(), after(1), after(1, 2), after(3), after(0), after(0, 0)]).size).toBe(6);
+    const writing = {
+      ...working,
+      streaming: {
+        message_id: "live",
+        message: { role: "assistant" as const, content: [{ type: "text" as const, text: "So" }] },
+      },
+    };
+    expect(activityOf(writing)).toEqual(activityOf(working));
   });
 
   // spec: UI-1051

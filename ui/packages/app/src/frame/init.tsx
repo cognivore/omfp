@@ -22,7 +22,7 @@ import {
 } from "../sdk/index.ts";
 import { strings } from "../strings/index.ts";
 import { useWidgetBase } from "../view/slot.tsx";
-import { threadNotices } from "./notifications.ts";
+import { threadChanges } from "./notifications.ts";
 
 const text = strings.init;
 
@@ -122,11 +122,8 @@ export function InitLoader({
     if (before === undefined) {
       return;
     }
-    for (const { threadId, tone } of threadNotices(before, threads)) {
-      const thread = threads.get(threadId);
-      if (thread !== undefined) {
-        init.emit(tone, thread);
-      }
+    for (const { thread, kind } of threadChanges(before, threads)) {
+      init.emit(kind, thread);
     }
   }, [threads, init]);
   useRunEvents();

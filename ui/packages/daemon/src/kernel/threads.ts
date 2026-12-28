@@ -22,8 +22,11 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   activity,
+  decode,
   emptyThreadState,
   isObject,
+  type LimitWindow,
+  LimitWindows,
   type ProcessState,
   reduce,
   type ThreadEvent,
@@ -98,6 +101,8 @@ export interface ThreadContext {
   /** An event was pushed to the thread's topic. */
   event(thread: ThreadRuntime, event: ThreadEvent): void;
   prompt: PromptListener;
+  /** The thread's worker reported windows of its account's allowance (DMN-2103). */
+  limits(thread: ThreadRuntime, windows: readonly LimitWindow[]): void;
   log(line: string): void;
   /** The kernel's telemetry, handed to the thread's host. */
   telemetry: TelemetryHub;
@@ -374,6 +379,12 @@ export class ThreadRuntime {
     this.#publishIfChanged();
   }
 
+  /** What the thread's worker reports of its account's allowance (DMN-2103). Its turn never depends on it. */
+  noteLimits(report: unknown): void {
+    const windows = decode.decodeOrUndefined(LimitWindows, report);
+    if (windows !== undefined) this.context.limits(this, windows);
+  }
+
   /** Starts the thread's host unless it runs; fails with `thread_failed` when it cannot start. */
   async start(): Promise<Host> {
     if (this.#closed !== undefined) throw this.#closed;
@@ -631,6 +642,7 @@ export class ThreadRuntime {
           endpoint.onNotice(ThreadNotices.continuing, (payload) => {
             this.#continuing = new Continuation(payload);
           });
+          endpoint.onNotice(ThreadNotices.limits, (payload) => this.noteLimits(payload));
           harness.tools?.attach(endpoint, this);
         },
         accept: (value) => {

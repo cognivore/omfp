@@ -25,6 +25,7 @@ export type {
 } from "./event.ts";
 export { resolution } from "./event.ts";
 export { isObject, type JsonObject, type JsonValue } from "./json.ts";
+export { LimitWindow, LimitWindows, MAX_LIMIT_WINDOWS, type TurnFailure, turnFailure } from "./limits.ts";
 export { applyActivity, reduce, replay } from "./reducer.ts";
 export {
   type BackgroundJob,

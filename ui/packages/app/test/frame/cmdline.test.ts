@@ -1,8 +1,9 @@
 /** L1: the `:` line's parsing and completion (UI-095) and what deserves a notification (UI-096). */
 
 import { describe, expect, test } from "bun:test";
+import type { ThreadRetry } from "@omfp/protocol";
 import { completions, onlyScope, parseCommandLine } from "../../src/frame/cmdline.ts";
-import { threadNotices } from "../../src/frame/notifications.ts";
+import { threadChanges, threadNotices } from "../../src/frame/notifications.ts";
 import type { Command } from "../../src/sdk/index.ts";
 import { thread } from "../support/fixtures.ts";
 
@@ -73,5 +74,33 @@ describe("notifications", () => {
       ["t3", "failed", "fail", "failed"],
     ]);
     expect(threadNotices(after, after)).toEqual([]);
+  });
+
+  // spec: UI-2157, UI-266
+  test("a turn its provider stopped is no finished one: it says why, then nothing more until the daemon gives up", () => {
+    const now = new Date(2026, 10, 22, 13, 4).getTime();
+    const at = new Date(2026, 10, 22, 16, 6).getTime();
+    const retries: Record<string, ThreadRetry> = {
+      limit: { kind: "limit", resetsAt: at, at, attempt: 0 },
+      manual: { kind: "limit", attempt: 0 },
+      busy: { kind: "busy", at, attempt: 0 },
+      trying: { kind: "busy", at, attempt: 2 },
+      over: { kind: "busy", attempt: 12 },
+    };
+    const threads = (settled: boolean) =>
+      new Map(
+        Object.entries(retries).map(([id, retry]) => [id, thread(id, id, "w", { settled, ...(settled && { retry }) })]),
+      );
+    const [before, after] = [threads(false), threads(true)];
+    expect(threadNotices(before, after, now).map(({ title, tone, body }) => [title, tone, body])).toEqual([
+      ["limit", "failed", "reached its usage limit, retries at 16:06"],
+      ["manual", "failed", "reached its usage limit"],
+      ["busy", "failed", "was stopped by a busy provider, retries at 16:06"],
+      ["over", "failed", "gave up after 12 retries"],
+    ]);
+    // Init files hear of every turn that settles.
+    expect(threadChanges(before, after).map(({ thread, kind }) => [thread.id, kind])).toEqual(
+      Object.keys(retries).map((id) => [id, "finished"]),
+    );
   });
 });

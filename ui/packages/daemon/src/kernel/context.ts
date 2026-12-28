@@ -42,7 +42,7 @@
  */
 
 import type { Database } from "bun:sqlite";
-import type { ThreadEvent } from "@omfp/core";
+import type { LimitWindow, ThreadEvent } from "@omfp/core";
 import type {
   CreatedBy,
   ForkOrigin,
@@ -272,6 +272,8 @@ export interface ThreadRegistry {
   onEvent(listener: (thread: ThreadRuntime, event: ThreadEvent) => void): () => void;
   /** Prompt acceptance and withdrawal, ordered with turn events before the call returns (DMN-1914, DMN-1915). */
   onPrompt(listener: PromptListener): () => void;
+  /** Calls `listener` with what a native worker reports of its account's allowance (DMN-2103). */
+  onLimits(listener: (thread: ThreadRuntime, windows: readonly LimitWindow[]) => void): () => void;
   /** Calls `listener` with every event pushed to thread `threadId`'s topic only; returns the function that stops it. */
   onThreadEvent(threadId: string, listener: (event: ThreadEvent, thread: ThreadRuntime) => void): () => void;
 }

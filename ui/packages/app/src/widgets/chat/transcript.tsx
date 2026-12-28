@@ -98,6 +98,7 @@ import type { WidgetProps } from "./props.ts";
 import { collapsedThinkingHints, NO_MARKS, revealInline, textRanges, useSearchHighlights } from "./search.ts";
 import { useDelivery } from "./sending.tsx";
 import { measurementsKey, pinKey, useChatDetail, useClock, useExpandCards, useSelectedThread } from "./state.ts";
+import { StoppedTurn } from "./stopped.tsx";
 
 /** Height assumed for an item before it is measured. */
 const ESTIMATED_ITEM_PX = 120;
@@ -162,6 +163,7 @@ export function TranscriptWidget(_props: WidgetProps) {
         <>
           <PendingMessages threadId={threadId} state={view.state} />
           <InterruptedTurn threadId={threadId} />
+          <StoppedTurn threadId={threadId} />
         </>
       }
     />

@@ -122,6 +122,8 @@ export const ThreadNotices = {
   stranded: "thread.stranded",
   /** The prompt IDs that remain after this turn, including the next one (DMN-1750, DMN-1913). */
   continuing: "thread.continuing",
+  /** `LimitWindow[]`: what the provider just said of the account's allowance (DMN-2103). */
+  limits: "thread.limits",
 } as const;
 
 export const MAX_WAITING = 64;

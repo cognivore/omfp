@@ -52,7 +52,7 @@ Props are typed; the table names the main ones.
 | `Button` | `onPress`, `variant` (`primary`, `secondary`, `quiet`, `danger`), `size` (`sm`, `md`), `isDisabled`. |
 | `IconButton` | An icon-only button: `label`, `icon`, `onPress`. |
 | `Progress` | `label` (required), `value` (omit for indeterminate), `max` (default 100), `hideLabel`. |
-| `Meter` | A usage bar: `value`, `max`, `label`, `threshold`. |
+| `Meter` | A usage bar: `value`, `max`, `label`, `threshold`, `text` (beside the bar instead of `value/max`). |
 | `Log` | Monospace lines that follow the end: `lines`. |
 | `Badge`, `Chip` | A status label (`tone`); a compact item (`tone`, `onRemove`). |
 | `StateMark` | A state's glyph in its color: `state` (`running`, `awaiting`, `failed`, `unread`, `idle`, `done`), `label`. |

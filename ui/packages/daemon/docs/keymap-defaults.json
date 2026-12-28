@@ -1148,6 +1148,14 @@
       "description": "Starts the selected thread's agent and tells it that its previous turn was interrupted by a daemon restart, so it checks what was in progress and continues. Offered while the thread's last turn is marked interrupted; any message you send clears the mark too."
     },
     {
+      "id": "thread.retry",
+      "title": "Retry the turn its provider stopped",
+      "aliases": [
+        "retry"
+      ],
+      "description": "Asks the selected thread's agent at once to check what was in progress and continue, without waiting for the daemon's own retry. Offered while the thread's last turn stands stopped by a usage limit or an overloaded provider. Your messages are not sent again: the agent has them."
+    },
+    {
       "id": "thread.stop",
       "title": "Stop process",
       "aliases": [

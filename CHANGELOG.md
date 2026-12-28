@@ -16,6 +16,14 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Chats continue by themselves after a usage limit. When Codex, Claude Code, Antigravity or Pi stops a turn because the
+  plan's allowance is used up, the chat says when the limit resets, and the daemon has the agent go on shortly after. An
+  overloaded provider is tried again after longer and longer waits, at most 12 times in a row. **Retry now** (`:retry`),
+  **Cancel retry** and **Retry at reset** decide for one chat, the chat list marks the chats that wait, and no message is
+  sent twice. `threads.autoRetry` turns it on; the default flavor does (`ThreadSummary.retry`, `thread.retry`,
+  `thread.auto_retry`).
+- The header's **⋯** and the notice of a stopped turn show how much of each usage limit of the chat's Codex, Claude Code
+  or Antigravity account is used and when it resets (`limits` in the `index` topic, `AccountLimits` in `omfp/sdk`).
 - One-click T3-style blessed native connectors (`:connect`, `omfp connect`, `harnesses.connectors`, `harnesses.connect`):
   automatically discovers locally installed Claude Code, Codex and Antigravity CLIs (preferring self-updating user-space
   installs over immutable `/nix/store` binaries), warns when an outdated CLI hides newer models (`codex < 0.180.0`,
@@ -159,6 +167,12 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- A turn that Codex, Claude Code or Antigravity could not finish shows what the provider said, such as a used up limit
+  and its reset, instead of a request to check the session and its sign-in. A used up Antigravity quota no longer looks
+  like a finished answer, and Claude Code's own retries show while they wait.
+- Notifications no longer say that a chat finished its turn when its provider stopped it.
+- The time beside **Working…** counts from the last finished step. It ran on from an earlier turn, so that a new turn
+  could show more than an hour.
 - Native agents can receive several photos in a single message, including messages with files. When more photos would
   exceed the inline image budget, the composer uploads the originals as files and shows their names.
 - A phone can always open the command palette. When the bottom bar is covered by the keyboard, left out by an init file or

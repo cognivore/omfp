@@ -79,12 +79,13 @@ export type ThreadActivity =
   | { readonly key: string; readonly kind: "awaiting" }
   | { readonly key: string; readonly kind: "thinking"; readonly preview?: string }
   | { readonly key: string; readonly kind: "tool"; readonly name: string; readonly intent?: string }
-  | { readonly key: "working"; readonly kind: "working" };
+  | { readonly key: string; readonly kind: "working" };
 
 /**
  * The most specific live activity known for a busy thread: a question waiting for the user (an approval, `ask`, …,
  * UI-1051), then an executing tool, then its streamed thinking block (with a plain-text preview of its latest line
- * when it has one), otherwise generic work. Settled history has no live activity (UI-1274).
+ * when it has one), otherwise generic work. Settled history has no live activity (UI-1274). `key` names one activity,
+ * so its elapsed time is its own: generic work lasts until the next finished message (UI-2155).
  */
 export function activityOf(state: ThreadState): ThreadActivity | undefined {
   if (state.settled) {
@@ -123,7 +124,9 @@ export function activityOf(state: ThreadState): ThreadActivity | undefined {
       }
     }
   }
-  return { key: "working", kind: "working" };
+  // The last message's time too: a compaction shortens the transcript, which then grows to the same lengths again.
+  const last = state.transcript.at(-1)?.message.timestamp;
+  return { key: `working/${state.transcript.length}/${last ?? ""}`, kind: "working" };
 }
 
 /** Longest reasoning preview kept; the activity row ellipsizes it further to its width (UI-1274). */

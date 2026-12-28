@@ -7,6 +7,7 @@
  * - `task <text>`: delegates `<text>` to one subagent, `Helper`, a child thread running this same model; its result
  *   comes back as a message starting with "Subagent `Helper`", answered `you said …`;
  * - `slow <path>`: answers `slow done` only once the file `<path>` exists (a gate the journey opens);
+ * - `used up`: fails as a provider does when an account's usage limit is reached, with a 90-minute reset;
  * - `work <path>`: thinks, then calls `read` on `<path>`, on a file that is not there and on `<path>` again, saying
  *   nothing between them;
  * - anything else: `you said <prompt>`.
@@ -90,6 +91,12 @@ const reply: FauxResponseFactory = async (context) => {
   if (verb === "slow" && argument !== "") {
     await gate(argument);
     return fauxAssistantMessage(`slow done ${basename(argument)}`);
+  }
+  if (prompt === "used up") {
+    return fauxAssistantMessage([], {
+      stopReason: "error",
+      errorMessage: "You have hit your ChatGPT usage limit (plus plan). Try again in ~90 min.",
+    });
   }
   return fauxAssistantMessage(`you said ${prompt}`);
 };

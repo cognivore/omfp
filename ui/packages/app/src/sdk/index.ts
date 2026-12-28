@@ -296,6 +296,7 @@ export {
   stepSearch,
 } from "../vm/search.ts";
 export { type SlashRoute, slashAction, slashLineCommands, withSlashCommand } from "../vm/slash.ts";
+export { type StoppedTurn, stoppedTurn } from "../vm/stopped.ts";
 export {
   isSwarmSuspended,
   readPlan,
@@ -390,6 +391,7 @@ export {
   scrollPosition,
 } from "../vm/virtual.ts";
 export { type FolderRow, type WorkspaceRow, workspaceRow } from "../vm/workspaces.ts";
+export { AccountLimits } from "./account-limits.tsx";
 export {
   canSendPrompt,
   closeThread,

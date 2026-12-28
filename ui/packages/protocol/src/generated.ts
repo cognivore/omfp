@@ -22,6 +22,7 @@ import type {
   TerminalInfo,
   TerminalStatus,
 } from "./jobs.ts";
+import type { ProfileLimits, ThreadRetry } from "./limits.ts";
 import type * as Changes from "./overlay.ts";
 import type {SwarmTarget} from "./publication.ts";
 import type { SwarmControl, SwarmPlan, SwarmSummary, SwarmView } from "./swarm.ts";
@@ -837,6 +838,11 @@ export type IndexEvent =
   | {
     kind: "release_changed";
     release: ReleaseStatus | null;
+  }
+  /** A provider said something new of an account's allowance, or a window of it was reset (PRT-752): replaces `limits`. */
+  | {
+    kind: "limits_changed";
+    limits: ProfileLimits[];
   };
 
 /** What a window needs to know of updates (PRT-670). */
@@ -876,6 +882,8 @@ export type IndexSnapshot = {
    * with their files); `null` when it loads none and did not fail.
    */
   init?: string | null;
+  /** The allowances the providers reported, by harness profile (PRT-752); missing reads as none. */
+  limits?: ProfileLimits[];
   /** The login running now (DMN-290), whichever connection started it; `null` when none runs. */
   login?: LoginActivity | null;
   /**
@@ -1463,7 +1471,7 @@ export type PromptParams = {
   threadId: string;
 };
 
-/** `thread.prompt` and `thread.resume` result, sent once pi accepted the prompt, before its run ends. */
+/** `thread.prompt`, `thread.resume` and `thread.retry` result, sent once pi accepted the prompt, before its run ends. */
 export type PromptResult = {
   /**
    * `false` when no run of the agent follows: pi handled the prompt itself (a `/` command) or it was a `!command`,
@@ -1929,6 +1937,13 @@ export type ThreadRef = {
   threadId: string;
 };
 
+/** `thread.auto_retry` params (PRT-751). */
+export type AutoRetryParams = {
+  /** Whether the daemon has the thread go on by itself, whatever `threads.autoRetry` says. */
+  enabled: boolean;
+  threadId: string;
+};
+
 /** `threads.tag` params (DMN-2091): single words, stored lowercase and without a leading `#`. */
 export type TagThreadParams = {
   add?: readonly string[] | null;
@@ -2058,6 +2073,8 @@ export type ThreadSummary = {
   queue?: ThreadQueueSummary;
   /** A child that windows may show but not send anything (AGT-421); absent when they may. */
   readOnly?: boolean;
+  /** Its last turn was stopped by the provider and waiting can help (PRT-749, DMN-2104); absent otherwise. */
+  retry?: ThreadRetry;
   /** Idle with nothing queued or pending (pi's `agent_settled`). */
   settled: boolean;
   /** The user's tags (`threads.tag`, PRT-745): lowercase, without `#`, in alphabetical order; absent without any. */
@@ -2105,6 +2122,11 @@ export type ThreadsSettings = {
   autoResumeCrashLimit?: number | null;
   /** The window of `autoResumeCrashLimit`, in minutes (default 10). */
   autoResumeCrashWindowMinutes?: number | null;
+  /**
+   * Whether the daemon has a thread go on by itself, as `thread.retry` does, once its provider can answer again
+   * (default `false`, DMN-2105).
+   */
+  autoRetry?: boolean | null;
   /** Number of unbound thread workers to keep ready (default 0, DMN-1447). */
   prewarm?: 0 | 1 | null;
 };
@@ -2784,6 +2806,8 @@ export interface Methods {
   "thread.session": { params: ThreadRef; result: ThreadSession };
   "thread.restart": { params: ThreadRef; result: Empty };
   "thread.resume": { params: ThreadRef; result: PromptResult };
+  "thread.retry": { params: ThreadRef; result: PromptResult };
+  "thread.auto_retry": { params: AutoRetryParams; result: Empty };
   "thread.stop": { params: StopThreadParams; result: ThreadsStopped };
   "interaction.respond": { params: RespondParams; result: Empty };
   "card.answer": { params: CardAnswerParams; result: Empty };

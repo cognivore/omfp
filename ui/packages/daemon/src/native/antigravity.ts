@@ -2,6 +2,7 @@
  * The installed Antigravity CLI owns authentication and session history (DMN-1813, DMN-1796, DMN-1811).
  * ACP 1 tags callbacks with a session, not a turn. Use each pipe for a single prompt, then
  * resume the same native ID on a fresh pipe. Never attribute a late callback to the next turn.
+ * An error of the provider arrives as reply text and an ordinary end: `antigravity-outcome.ts` tells it (DMN-2101).
  */
 import { isObject, type ThreadEvent } from "@omfp/core";
 import { LONG_CALL_DEADLINE_MS } from "../agent/conversation.ts";
@@ -9,11 +10,14 @@ import type { ModelChoiceState } from "../agent/operations.ts";
 import { RpcFailure } from "../rpc.ts";
 import { admission, type NativeOptions } from "./account.ts";
 import { omfpTool, permission } from "./acp-permission.ts";
+import { antigravityStop, isBanner, SessionLog } from "./antigravity-outcome.ts";
+import { AntigravityUsage } from "./antigravity-usage.ts";
 import { Approvals, type Decision } from "./approvals.ts";
 import type { Bridge } from "./bridge.ts";
 import { Cards } from "./cards.ts";
 import { type AcpSelect, acpChoices, antigravityModel } from "./catalog.ts";
 import { type ModelPick, type NativeChoices, type Session, type Turn, unknownLevel } from "./conversation.ts";
+import { AccountLimits, failTurn } from "./limits.ts";
 import { type Incoming, lost, requests } from "./requests.ts";
 import { NativeResources } from "./resources.ts";
 
@@ -43,10 +47,13 @@ class Reply {
   readonly cards: Cards;
   readonly #chunks: string[] = [];
   #length = 0;
+  /** The last chunk, held back while it can be an error instead of a part of the reply. */
+  #banner: string | undefined;
   #unansweredFailure = false;
   constructor(
     readonly turn: Turn,
     readonly connected: boolean,
+    private readonly log: SessionLog,
   ) {
     this.cards = new Cards("antigravity", turn);
   }
@@ -61,26 +68,13 @@ class Reply {
       this.#length += content.text.length;
       if (this.#length > 2_097_152 || this.#chunks.length >= 65536) throw lost("Antigravity output limit");
       this.turn.accept();
-      if (!this.#chunks.length)
-        this.turn.emit({
-          type: "message_start",
-          message: {
-            role: "assistant",
-            provider: "antigravity",
-            timestamp: Date.now(),
-            content: [],
-            stopReason: "pending",
-          },
-        });
-      this.#chunks.push(content.text);
-      if (this.#unansweredFailure && /\S/.test(content.text)) this.#unansweredFailure = false;
-      this.turn.emit({
-        type: "message_update",
-        assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: content.text },
-      });
+      this.#release();
+      if (isBanner(content.text)) this.#banner = content.text;
+      else this.#write(content.text);
     } else if (sessionUpdate === "tool_call" || sessionUpdate === "tool_call_update") {
       if (typeof toolCallId !== "string") throw lost("Antigravity tool ID");
       this.turn.accept();
+      this.#release();
       this.flush();
       if (sessionUpdate === "tool_call") {
         const tool = this.connected ? omfpTool(raw) : undefined;
@@ -90,6 +84,31 @@ class Reply {
         if (this.cards.finish(toolCallId, status) && status === "failed") this.#unansweredFailure = true;
       }
     }
+  }
+  #write(text: string) {
+    if (!this.#chunks.length)
+      this.turn.emit({
+        type: "message_start",
+        message: {
+          role: "assistant",
+          provider: "antigravity",
+          timestamp: Date.now(),
+          content: [],
+          stopReason: "pending",
+        },
+      });
+    this.#chunks.push(text);
+    if (this.#unansweredFailure && /\S/.test(text)) this.#unansweredFailure = false;
+    this.turn.emit({
+      type: "message_update",
+      assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text },
+    });
+  }
+  /** What was held back is part of the reply after all. */
+  #release() {
+    const text = this.#banner;
+    this.#banner = undefined;
+    if (text !== undefined) this.#write(text);
   }
   flush() {
     if (!this.#chunks.length) return;
@@ -106,7 +125,8 @@ class Reply {
       },
     });
   }
-  finish(reason: unknown) {
+  /** Answers whether a limit of the account stopped the turn. */
+  finish(reason: unknown): boolean {
     if (
       reason !== "end_turn" &&
       reason !== "cancelled" &&
@@ -116,24 +136,18 @@ class Reply {
     )
       throw lost("Antigravity terminal reason");
     this.turn.accept();
+    const { aborted } = this.turn.signal;
+    const stopped = aborted ? undefined : antigravityStop(reason, this.#banner, this.log, Date.now());
+    if (stopped) this.#banner = undefined;
+    this.#release();
     this.flush();
-    if (reason === "cancelled" && this.turn.signal.aborted) return;
-    if (reason === "end_turn" && (!this.#unansweredFailure || this.turn.signal.aborted)) return;
-    const errorMessage =
-      reason === "end_turn"
-        ? "Antigravity returned no answer after a tool failed. Earlier actions may already have run. Check the workspace before retrying."
-        : "Antigravity stopped before finishing this turn. Check the native session and its limits before continuing.";
-    this.turn.emit({
-      type: "message_end",
-      message: {
-        role: "assistant",
-        provider: "antigravity",
-        timestamp: Date.now(),
-        content: [],
-        stopReason: "error",
-        errorMessage,
-      },
-    });
+    if (stopped) failTurn(this.turn, "antigravity", stopped);
+    else if (!aborted && this.#unansweredFailure)
+      failTurn(this.turn, "antigravity", {
+        message:
+          "Antigravity returned no answer after a tool failed. Earlier actions may already have run. Check the workspace before retrying.",
+      });
+    return stopped?.failure?.kind === "limit";
   }
 }
 
@@ -190,6 +204,8 @@ export async function openAntigravity(
   ];
   const check = admission("antigravity", options, async () => undefined);
   const questions = new Approvals(check, publish);
+  const usage = options.limits && new AntigravityUsage(options, new AccountLimits(options.limits));
+  const openLog = (session: string) => new SessionLog(store, session);
   let modelOption: AcpSelect | undefined;
   let thoughtOption: AcpSelect | undefined;
   let desiredModel = options.model;
@@ -299,6 +315,7 @@ export async function openAntigravity(
     } catch (error) {
       return owned.failed(error);
     }
+    const log = openLog(id);
     return {
       id,
       close: owned.close,
@@ -308,7 +325,7 @@ export async function openAntigravity(
         applyConfigOptions(updated.configOptions);
       },
       async run({ text, images }: Message, turn: Turn) {
-        const response = new Reply(turn, bridge !== undefined);
+        const response = new Reply(turn, bridge !== undefined, log);
         let leave: (() => void) | undefined;
         let timer: Timer | undefined;
         const interrupt = () => {
@@ -322,6 +339,7 @@ export async function openAntigravity(
         };
         try {
           const result = await check(() => {
+            log.mark();
             reply = response;
             leave = bridge?.enter(turn.signal);
             turn.signal.addEventListener("abort", interrupt, { once: true });
@@ -332,7 +350,7 @@ export async function openAntigravity(
               { acceptWithinMs: LONG_CALL_DEADLINE_MS, turn },
             );
           }, turn.signal);
-          response.finish(result.stopReason);
+          return response.finish(result.stopReason);
         } finally {
           leave?.();
           turn.signal.removeEventListener("abort", interrupt);
@@ -420,14 +438,14 @@ export async function openAntigravity(
     ...(choices === undefined ? {} : { choices }),
     answer: questions.answer,
     close: async () => {
-      await live?.close();
+      await Promise.all([live?.close(), usage?.close()]);
     },
     async run(input: Message, turn: Turn) {
       const current = live ?? (await connect(id, turn.signal));
       live = current;
       inTurn = true;
       try {
-        await current.run(input, turn);
+        usage?.refresh(await current.run(input, turn));
       } catch (error) {
         return await current.failed(error);
       } finally {
