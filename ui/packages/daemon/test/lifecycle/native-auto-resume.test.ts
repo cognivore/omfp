@@ -17,13 +17,14 @@ function writeAutoResume(dir: string, enabled: boolean): string {
   return userInit;
 }
 
-// spec: DMN-2043, DMN-1228, DMN-1735
+// spec: DMN-2043, DMN-1228, DMN-1735, DMN-2119
 test.each([
   ["claude", "wait", "resumed"],
   ["codex", "hang", `reply ${RESUME_NOTICE}`],
+  ["codex", "open tools", `reply ${RESUME_NOTICE}`],
   ["antigravity", "wait", "resume reply"],
 ] as const)(
-  "%s mid-turn is marked on daemon stop, stays stopped when autoResume is off, and resumes its session when on",
+  "%s mid-turn (%s) is marked on daemon stop, stays stopped when autoResume is off, and resumes its session when on",
   async (kind, holdPrompt, expectedReply) => {
     const f = configured();
     f.write([f[kind]]);
@@ -42,7 +43,10 @@ test.each([
       });
       c.subscribe(threadTopic(threadId));
       await until(c, `${kind} turn running`, (m) => m.thread(threadId)?.state.settled === false);
+      if (holdPrompt === "open tools")
+        await until(c, "all tools open before shutdown", (m) => m.thread(threadId)?.state.tools.length === 256);
       const originalSessionId = c.model.thread(threadId)?.state.session?.session_id;
+      const openIds = c.model.thread(threadId)?.state.tools.map((tool) => tool.tool_call_id);
       expect(originalSessionId).toBeTruthy();
 
       // Graceful daemon stop interrupts the running turn and drains cleanly (pending=0 in native.sqlite).
@@ -82,6 +86,13 @@ test.each([
       });
       const state = c.model.thread(threadId)?.state;
       expect(state?.session?.session_id).toBe(originalSessionId);
+      if (holdPrompt === "open tools") {
+        const missing = state?.transcript.flatMap(({ message }) =>
+          message.role === "toolResult" && message.isError ? [message.toolCallId] : [],
+        );
+        expect(openIds).toHaveLength(256);
+        expect(missing).toEqual(openIds);
+      }
       expect(JSON.stringify(state?.transcript)).toContain(RESUME_NOTICE);
       expect(JSON.stringify(state?.transcript)).not.toContain("stopped before completing");
     } finally {
@@ -265,7 +276,22 @@ test("a daemon stop during a native queued-turn continuation gap marks and auto-
   });
   f.write([{ ...f.codex, command: [...f.codex.command, `gate-${gate.port}`] }]);
   const userInit = writeAutoResume(f.paths.dir, true);
-  let t = await f.launch(false, { userInit, pi: false });
+  let sawGap = false;
+  let t = await f.launch(false, {
+    userInit,
+    pi: false,
+    features: [
+      {
+        install(k) {
+          k.onStop(() => {
+            // Shutdown first awaits workspace hooks. Keep the receipt held until the kernel marks cut turns.
+            sawGap = k.threads.list().some((thread) => thread.state.settled && thread.continues());
+            release.resolve();
+          });
+        },
+      },
+    ],
+  });
   let c = client(t.daemon);
   try {
     const workspaceId = (await c.call("workspaces.list", {})).workspaces[0]?.id ?? "";
@@ -278,9 +304,8 @@ test("a daemon stop during a native queued-turn continuation gap marks and auto-
     await within("the queued turn to ask for its receipt", asked.promise);
     // The first turn settled and the second turn is still waiting for its receipt (in the continuation gap).
     c.close();
-    const stopping = t.stop();
-    release.resolve();
-    await stopping;
+    await t.stop();
+    expect(sawGap).toBe(true);
 
     // Keep the same profile binding (the gate is already released and RESUME_NOTICE bypasses it).
     t = await f.launch(false, { userInit, pi: false });
