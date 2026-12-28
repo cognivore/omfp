@@ -193,7 +193,7 @@ test("the window stays on the daemon's origin and widget pages off it", () => {
   expect(guestNavigation("file:///etc/passwd", origin)).toBe(false);
 });
 
-// spec: UI-045, UI-2146
+// spec: UI-045, UI-2146, UI-2149
 test("a new desktop window keeps a message target and obtains its login from the window owner", () => {
   const origin = "https://omfp.test";
   const launch = linkedThread(`${origin}/#thread=th-1&message=u-26-0&token=untrusted&prompt=private`, origin);
@@ -203,6 +203,12 @@ test("a new desktop window keeps a message target and obtains its login from the
   expect(linkedThread(`${origin}/#thread=th-1&message=u-26-0&message=u-26-1`, origin)).toBeUndefined();
   expect(linkedThread(`${origin}/#thread=th-1&message=a-1-0%26prompt%3Dbad`, origin)).toBeUndefined();
   expect(linkedThread("https://other.test/#thread=th-1&message=a-1-0", origin)).toBeUndefined();
+  for (const anchor of ["u-x-1", "a-0-0", "a-9007199254740991-4294967295"]) {
+    expect(linkedThread(`${origin}/#thread=01K&message=${anchor}`, origin)?.message).toBe(anchor);
+  }
+  for (const anchor of ["u-01-0", "u-1-00", "u-9007199254740992-0", "a-7-4294967296"]) {
+    expect(linkedThread(`${origin}/#thread=01K&message=${anchor}`, origin)).toBeUndefined();
+  }
 });
 
 // spec: UI-045

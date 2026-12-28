@@ -7,21 +7,33 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
 /** Where a window of omfp is: at a chat, or at the new chat of a workspace. omfp tells it (UI-2112) and opens on it. */
-class Place private constructor(val kind: Kind, val id: String) {
+class Place private constructor(val kind: Kind, val id: String, internal val message: String? = null) {
     enum class Kind(val key: String) { Thread("thread"), Workspace("workspace") }
 
     /** The fragment omfp opens on: `thread=…` or `workspace=…` (UI-214). */
-    val fragment: String get() = "${kind.key}=${Percent.encode(id)}"
+    val fragment: String get() = "${kind.key}=${Percent.encode(id)}" + (message?.let { "&message=$it" } ?: "")
 
-    override fun equals(other: Any?): Boolean = other is Place && other.kind == kind && other.id == id
+    /** Only new windows and their saved state may add a message (UI-2145, UI-2149). */
+    internal fun atMessage(anchor: String): Place? {
+        if (kind != Kind.Thread || anchor.length > 29) return null
+        val match = anchorShape.matchEntire(anchor) ?: return null
+        val (time, occurrence) = match.destructured
+        if (time != "x" && time.toLong() > 9_007_199_254_740_991L) return null
+        if (occurrence.toLong() > 4_294_967_295L) return null
+        return Place(kind, id, anchor)
+    }
 
-    override fun hashCode(): Int = 31 * kind.hashCode() + id.hashCode()
+    override fun equals(other: Any?): Boolean =
+        other is Place && other.kind == kind && other.id == id && other.message == message
+
+    override fun hashCode(): Int = 31 * (31 * kind.hashCode() + id.hashCode()) + message.hashCode()
 
     override fun toString(): String = "${kind.key} $id"
 
     companion object {
         /** Longer than any id omfp makes; a window's place is kept by the system. */
         private const val MAX_ID_BYTES = 256
+        private val anchorShape = Regex("[ua]-(x|0|[1-9][0-9]{0,15})-(0|[1-9][0-9]{0,9})")
 
         fun of(kind: Kind, id: String): Place? =
             if (id.isEmpty() || id.toByteArray(Charsets.UTF_8).size > MAX_ID_BYTES) null else Place(kind, id)
@@ -36,11 +48,15 @@ class Place private constructor(val kind: Kind, val id: String) {
         }
 
         internal fun fromFragment(fragment: String): Place? {
-            val cut = fragment.indexOf('=')
+            val target = fragment.substringBefore('&')
+            val cut = target.indexOf('=')
             if (cut < 0) return null
-            val id = fragment.substring(cut + 1)
-            if (id.contains('&')) return null
-            return named(fragment.substring(0, cut), Percent.decode(id) ?: return null)
+            val id = Percent.decode(target.substring(cut + 1)) ?: return null
+            val place = named(target.substring(0, cut), id) ?: return null
+            if (target == fragment) return place
+            val field = fragment.substringAfter('&')
+            if (!field.startsWith("message=")) return null
+            return place.atMessage(field.removePrefix("message="))
         }
     }
 }
@@ -68,17 +84,20 @@ class WindowPlace internal constructor(val window: WindowId, val origin: String,
         put("window", window.text)
         put("origin", origin)
         put(place.kind.key, place.id)
+        place.message?.let { put("message", it) }
     }.toString()
 
     companion object {
         /** The place [kept] stands for; `null` when it is not one, as after an update that keeps places otherwise. */
         fun fromKept(kept: String): WindowPlace? {
             val fields = Json.objectOrNull(kept) ?: return null
-            if (fields.size != 3) return null
+            if (fields.size !in 3..4) return null
             val window = Json.string(fields["window"])?.let(WindowId::of) ?: return null
             val origin = Json.string(fields["origin"]) ?: return null
-            val place = Place.fromMessage(JsonObject(fields - "window" - "origin")) ?: return null
-            return WindowPlace(window, origin, place)
+            val place = Place.fromMessage(JsonObject(fields - "window" - "origin" - "message")) ?: return null
+            if ("message" !in fields) return WindowPlace(window, origin, place)
+            val target = place.atMessage(Json.string(fields["message"]) ?: return null) ?: return null
+            return WindowPlace(window, origin, target)
         }
     }
 }

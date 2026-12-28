@@ -63,6 +63,33 @@ class PlaceTest {
         }
     }
 
+    // spec: UI-2149, UI-2145
+    @Test fun aNewWindowKeepsTheSpecificMessage() {
+        for (anchor in listOf("a-1798460833551-0", "u-x-1", "u-0-0", "a-9007199254740991-4294967295")) {
+            val address = "${server.origin}#thread=01K&message=$anchor"
+            val place = server.place(opened = url(address)) ?: fail("missing message target")
+            assertNotEquals(thread("01K"), place)
+            val kept = server.at(place, first).kept()
+            assertEquals(address, server.page(WindowPlace.fromKept(kept)))
+            assertNull(WindowPlace.fromKept(kept.replace(anchor, "u-bad-2")))
+            assertNull(Place.fromMessage(buildJsonObject { put("thread", "01K"); put("message", anchor) }))
+            val other = server("other.example")
+            assertEquals(other.origin, other.page(WindowPlace.fromKept(kept)))
+        }
+    }
+
+    // spec: UI-2149
+    @Test fun aBrokenMessageLinkNeverOpensTheWholeThread() {
+        for (fragment in listOf(
+            "workspace=01K&message=a-0-0", "thread=&message=u-7-0", "thread=01K&message=",
+            "thread=01K&message=a-0-0&token=x", "thread=01K&message=a-0-0&message=u-x-2",
+            "thread=01K&message=t-1-0", "thread=01K&message=a-01-0", "thread=01K&message=u-1-00",
+            "thread=01K&message=u-9007199254740992-0", "thread=01K&message=a-7-4294967296",
+        )) {
+            assertNull(server.place(opened = url("${server.origin}#$fragment")), fragment)
+        }
+    }
+
     @Test fun twoWindowsAtOneChatAreTwo() {
         assertNotEquals(server.at(thread("01K"), first), server.at(thread("01K"), second))
         assertEquals(server.at(thread("01K"), first), server.at(thread("01K"), first))

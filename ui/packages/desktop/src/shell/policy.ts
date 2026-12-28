@@ -161,8 +161,11 @@ export function guestNavigation(url: string, origin: string): boolean {
   return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.origin !== origin;
 }
 
-/** Carry only the thread and optional message into the new window. Login comes from the owning window. */
-export function linkedThread(url: string, origin: string): Launch | undefined {
+/** Carry only the thread and optional message into the new window (UI-2149). Login comes from the owning window. */
+export function linkedThread(
+  url: string,
+  origin: string,
+): Readonly<{ thread: string; root?: true; message?: string }> | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -176,7 +179,11 @@ export function linkedThread(url: string, origin: string): Launch | undefined {
   const messages = params.getAll("message");
   const message = messages[0];
   if (!thread || threads.length !== 1 || messages.length > 1) return;
-  if (message !== undefined && !/^[ua]-(?:x|\d{1,16})-\d{1,10}$/.test(message)) return;
+  if (message !== undefined) {
+    // Electron runs this file without the web bundle. Keep the ranges aligned with parseMessageAnchor (UI-2145).
+    const match = /^[ua]-(x|0|[1-9]\d{0,15})-(0|[1-9]\d{0,9})$/.exec(message);
+    if (!match || (match[1] !== "x" && !Number.isSafeInteger(Number(match[1]))) || Number(match[2]) >= 2 ** 32) return;
+  }
   return Object.freeze({
     thread,
     ...(parsed.pathname === "/" && { root: true as const }),
