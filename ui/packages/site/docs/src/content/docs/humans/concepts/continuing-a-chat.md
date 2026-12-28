@@ -14,7 +14,7 @@ Claude is working on your laptop. You have your phone with you. Where should the
 | Keep talking to Claude on Work | Open the same chat link on your phone. | The original session, sign-in, running turn and project. |
 | Cite an earlier chat on Work | Type `@@` in the new chat or paste a message link. | A reference to the source on Work. You choose when to send it. |
 | Ask Codex to pick up on Work | In **Continue this chat**, select a local account. | The text you review and the same project files. Codex starts a new session. |
-| Continue on Home | In **Continue this chat**, select **Home · atlas** and send a draft. | The text you review. You choose the account on Home and use Home's copy of the project. |
+| Review on Home first | In **Continue this chat**, select **Home**, then **Send draft only**. | The text you review. You choose the account on Home and use Home's copy of the project. |
 
 ## Keep the same session
 
@@ -74,7 +74,9 @@ output stays behind.
 needs a local edit, share it separately through your usual Git workflow and check the branch on Home.
 The messages alone cannot tell omfp whether the two copies match.
 
-1. On Work, open **Continue this chat**. Pick **Home · atlas**. Check the address and the text.
+1. On Work, open **Continue this chat**. Under **Machine**, pick **Home**. If several projects
+   use that machine, pick **Home · atlas**. Under **Profile**, choose **Send draft only**.
+   Check the address and the text. Choosing a profile on Home here would start a new chat there.
 2. Tap **Send draft**. Home stores the text for review. Delivery starts no agent and consumes no
    model turn. Work keeps its own session. The machines exchange the edited text, a random reference
    and the machine and project labels. Login details, vendor session IDs, files and diffs stay local.
@@ -89,8 +91,8 @@ The messages alone cannot tell omfp whether the two copies match.
 
 Say Codex on Home found a problem and you want Claude on Work to fix it.
 
-1. In Codex's chat, tap **Continue this chat → Last reply**. Check the text. Choose **Work · atlas**,
-   tap **Send draft**, then open Work. You can also find the draft in Work's inbox.
+1. In Codex's chat, tap **Continue this chat → Last reply**. Check the text. Choose **Work** and
+   **Send draft only**, then tap **Send draft** and open Work. You can also find the draft in Work's inbox.
 2. On Work, tap **Use existing chat**. Select the original Claude conversation. Check the title,
    account and access before tapping **Copy into chat**.
 3. You should now see the original conversation with the reply waiting in its message box. Review

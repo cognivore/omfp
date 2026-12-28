@@ -20,7 +20,7 @@ const threads = "[data-testid=area-button][data-area=threads]";
 const input = ".omfp-handoff textarea";
 const send = "[data-testid=handoff-send]:not([disabled])";
 
-// spec: UI-1754, UI-1755, UI-1756, UI-1759, UI-1760, UI-1761, UI-1762, DMN-1801
+// spec: UI-1754, UI-1755, UI-1756, UI-1759, UI-1760, UI-1761, UI-1762, UI-2090, DMN-1801
 test(
   "continue on a phone, change computers and harness, then reopen the original chat",
   async () => {
@@ -106,8 +106,9 @@ test(
         "the selected exchange in the editable handoff",
         "document.querySelector('.omfp-handoff textarea')?.value.includes('resumed')",
       );
+      await screen.tap("[data-testid=handoff-machine-peer]", "Home");
       await screen.tap(choices);
-      await screen.tap("[role=option]", "Home · atlas");
+      await screen.tap("[role=option]", "Send draft only");
       await j.element(".omfp-handoff", homeOrigin);
       await capture("source");
       const excerpt = await session.execute("return document.querySelector(arguments[0]).value", [input]);
@@ -169,8 +170,9 @@ test(
       const reply = await session.execute("return document.querySelector(arguments[0]).value", [input]);
       if (typeof reply !== "string" || !reply.startsWith("Assistant\nreply"))
         throw new Error("Expected just the last finished answer");
+      await second.tap("[data-testid=handoff-machine-peer]", "Work");
       await second.tap(choices);
-      await second.tap("[role=option]", "Work · atlas");
+      await second.tap("[role=option]", "Send draft only");
       await j.element(".omfp-handoff", j.origin);
       await second.tap(send);
       await j.element(link, "Open Work");

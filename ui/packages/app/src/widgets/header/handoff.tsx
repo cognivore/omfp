@@ -75,6 +75,7 @@ function Link({
     <a
       className="omfp-handoff__link"
       data-testid="handoff-link"
+      data-omfp-external=""
       href={handoffAddress(peer.origin, id)}
       target="_blank"
       rel="noopener noreferrer"
