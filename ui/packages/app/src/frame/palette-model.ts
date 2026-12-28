@@ -1,4 +1,4 @@
-/** UI-1775, UI-1777. Index the active window once. Ranking never executes a command or fetches a preview. */
+/** UI-1775, UI-1777, UI-2158. Index the active window once. Ranking never executes a command or fetches a preview. */
 import type { IconName } from "@omfp/kit";
 import type { ThreadSummary } from "@omfp/protocol";
 import { type Binding, keyLabel, MAC } from "../keymap/keymap.ts";
@@ -37,7 +37,14 @@ type Intent =
       readonly takesArgs: boolean;
     }
   | { readonly kind: "view" }
-  | { readonly kind: "thread"; readonly archived: boolean; readonly tags: readonly string[] }
+  | {
+      readonly kind: "thread";
+      readonly archived: boolean;
+      readonly tags: readonly string[];
+      readonly workspace: string;
+      readonly updatedAt: number;
+      readonly matchedConversation?: boolean;
+    }
   | {
       readonly kind: "provider";
       readonly providerId: string;
@@ -62,7 +69,10 @@ interface Index {
   readonly scopes: readonly string[];
   readonly bindings: readonly Binding[];
   readonly threads: readonly ThreadSummary[];
-  readonly workspaces: ReadonlyMap<string, { readonly name: string }>;
+  readonly workspaces: ReadonlyMap<
+    string,
+    { readonly name: string; readonly folders?: readonly { readonly name: string }[] }
+  >;
   readonly views: readonly { readonly id: string; readonly title: string }[];
   readonly providers?: readonly PaletteProvider[];
   readonly recent: readonly string[];
@@ -244,18 +254,26 @@ export function buildChoices(index: Index): readonly Choice[] {
       );
     }
   }
-  const sorted = [...index.threads].sort((a, b) => b.updatedAt - a.updatedAt);
-  for (const [i, t] of sorted.entries()) {
+  const sorted = [...index.threads].sort((a, b) => b.updatedAt - a.updatedAt || (a.id < b.id ? -1 : 1));
+  let activeIndex = 0;
+  let archivedIndex = 0;
+  for (const t of sorted) {
     const title = displayTitle(t);
-    const workspace = index.workspaces.get(t.workspaceId)?.name ?? "";
+    const ws = index.workspaces.get(t.workspaceId);
+    const workspace = ws?.name ?? "";
     const queueTag =
       t.queue === undefined ? "" : strings.shell.threads.queueBadge(queueDepth(t.queue), t.queue.lagging);
     const detail = queueTag === "" ? workspace : workspace === "" ? queueTag : `${workspace} · ${queueTag}`;
+    const archived = isArchived(t);
+    const rank = archived ? 90 + archivedIndex++ : activeIndex < 5 ? 50 + activeIndex++ : 90 + activeIndex++;
     const names = words([title, t.id]);
     const search = words([
       ...names,
       workspace,
+      ...(ws?.folders?.map((f) => f.name) ?? []),
       t.harness?.id ?? "",
+      t.harness?.kind ?? "",
+      t.harness?.account ?? "",
       ...(t.queue === undefined
         ? []
         : ["queued", ...(t.queue.lagging ? ["lagging", "behind", "slow", "backlog"] : [])]),
@@ -266,9 +284,11 @@ export function buildChoices(index: Index): readonly Choice[] {
         id: t.id,
         title,
         detail,
-        archived: isArchived(t),
+        workspace,
+        updatedAt: t.updatedAt,
+        archived,
         tags: t.tags ?? none,
-        rank: i < 5 ? 50 + i : 90,
+        rank,
         keys: none,
         names,
         search,
@@ -412,18 +432,28 @@ export function filterChoices(
     if (item.kind === "thread" && query.shelf === "all" && !query.search && item.rank >= 90) continue;
     if (item.kind === "provider" && query.shelf === "all" && !query.search) continue;
     const hit = score(item, query, false);
+    const threadSnippet = item.kind === "thread" && query.words ? snippets.get(item.id) : undefined;
     if (hit !== undefined) {
-      const snippet =
-        item.kind === "provider" && hit.bodyTerms.length > 0
-          ? bodySnippet(item.searchText, item.searchTextNormal, hit.bodyTerms)
-          : undefined;
+      if (item.kind === "thread" && threadSnippet !== undefined) {
+        scored.push({
+          order: hit.order,
+          value: Object.freeze({ ...item, detail: threadSnippet, matchedConversation: true }),
+        });
+      } else {
+        const snippet =
+          item.kind === "provider" && hit.bodyTerms.length > 0
+            ? bodySnippet(item.searchText, item.searchTextNormal, hit.bodyTerms)
+            : undefined;
+        scored.push({
+          order: hit.order,
+          value: snippet === undefined ? item : Object.freeze({ ...item, detail: snippet }),
+        });
+      }
+    } else if (item.kind === "thread" && threadSnippet !== undefined) {
       scored.push({
-        order: hit.order,
-        value: snippet === undefined ? item : Object.freeze({ ...item, detail: snippet }),
+        order: 6,
+        value: Object.freeze({ ...item, detail: threadSnippet, matchedConversation: true }),
       });
-    } else if (item.kind === "thread" && query.words) {
-      const snippet = snippets.get(item.id);
-      if (snippet !== undefined) scored.push({ order: 6, value: Object.freeze({ ...item, detail: snippet }) });
     }
   }
   if (!scored.length && query.terms.length) {
