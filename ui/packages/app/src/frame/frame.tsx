@@ -48,7 +48,7 @@ import {
   useViews,
   useWindowState,
 } from "../sdk/index.ts";
-import { WORKSPACE_APP } from "../sdk/keys.ts";
+import { MESSAGE_TARGET, REVEAL_WIDGET, WORKSPACE_APP } from "../sdk/keys.ts";
 import { APP_VIEW, LAUNCHING } from "../sdk/launch.ts";
 import { indexLive } from "../sdk/launch-cache.ts";
 import { GENERAL, MODUS, modiOf, withModus } from "../sdk/modus.ts";
@@ -259,6 +259,20 @@ export function Frame({
   const [whichKey] = useState(() => new WhichKeyState());
   useKeymap(bindings, now, keyTimers, whichKey);
   const [selectedThread] = useWindowState(SELECTED_THREAD);
+  // UI-2146. A remembered file or Thinking tab can hide the transcript and pause its effects.
+  // Reveal the conversation in this view without closing the user's other tabs.
+  const [target] = useWindowState(MESSAGE_TARGET);
+  const canReveal = !standalone && state !== undefined && view !== undefined && mainSlot === undefined;
+  const conversation =
+    shownWidgets.includes("omfp:transcript") && !shownWidgets.includes("omfp:chat") ? "omfp:transcript" : "omfp:chat";
+  useLayoutEffect(() => {
+    if (!target || target.threadId !== selectedThread) return;
+    host.window.set(LEFT_OPEN, false);
+    host.window.set(MOBILE_AREA, "chat");
+    if (canReveal && host.window.get(MESSAGE_TARGET) === target) {
+      host.window.set(REVEAL_WIDGET, { reference: conversation, nonce: Date.now() });
+    }
+  }, [host, target, selectedThread, canReveal, conversation]);
   const welcome = useWelcome(selectedThread, !standalone);
   const focused = useWindowFocus(hasFocus);
   useWindowStateReport({

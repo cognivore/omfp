@@ -5,7 +5,7 @@ import { JOURNEY_MS, start, stopJourneys } from "./support.ts";
 
 afterEach(stopJourneys);
 
-// spec: UI-2142, UI-2144, UI-2145, UI-2146, UI-1757
+// spec: UI-2142, UI-2144, UI-2145, UI-2146, UI-1757, UI-204, UI-2133
 test(
   "copy both authors and their links by mouse and touch, then open the same links in a running and a fresh page",
   async () => {
@@ -48,6 +48,13 @@ test(
     const click = (css: string) => j.click(css);
     await j.screenshot("desktop");
     const desktop = await messages(click);
+    const [question, answer] = desktop;
+    if (!question || !answer) throw new Error("Expected links for both the question and the answer");
+    const inChat = `(() => {
+      const row = document.querySelector('[data-testid=thread] ${item}');
+      const box = row?.getBoundingClientRect();
+      return box?.height && row.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+    })()`;
     const touch = await phone(j, 320, { mobile: true });
     try {
       await j.element("[data-testid=message] [data-testid=copy-message-link]");
@@ -82,10 +89,11 @@ test(
       await tap("[data-testid=header-more]");
       expect(await copy("[data-testid=copy-chat-link]", tap)).toBe(chat);
       await j.gone("[data-testid=copy-chat-link]");
-      const [question, answer] = desktop;
-      if (!question || !answer) throw new Error("Expected links for both the question and the answer");
+      await tap("[data-testid=area-button][data-area=threads]");
+      await j.element("[data-testid=left-column][data-open]");
       await session.navigate(question);
       await j.element(`${item} [data-role=user]`, prompt);
+      await j.until("the phone returns from Threads to the linked prompt", inChat);
       await session.navigate("about:blank");
       await session.navigate(answer);
       await j.element(`${item} [data-role=assistant]`, "you said Compare");
@@ -104,6 +112,14 @@ test(
     } finally {
       touch.close();
     }
+    await j.command("thinking");
+    await j.element("[data-testid=thinking-view] [data-role=assistant]");
+    await j.element("[data-slot=main] [role=tab][aria-selected=true]", "Thinking");
+    await session.navigate(answer);
+    await j.element(`[data-testid=thread] ${item} [data-role=assistant]`, "you said Compare");
+    await j.until("the linked reply is in front of the Thinking tab", inChat);
+    await j.element("[data-slot=main] [role=tab][aria-selected=true]", "Chat");
+    await j.element("[data-slot=main] [role=tab][aria-selected=false]", "Thinking");
   },
   JOURNEY_MS,
 );
