@@ -188,6 +188,12 @@ for await (const line of console) {
         process.exit(17);
       }
       if (gate && text === "before follow-up") await waitForGate("end");
+      if (text === "photos?" && Array.isArray(params.input)) {
+        // Codex can echo the entire prompt in one notification.
+        event("item/completed", { item: { id: "prompt", type: "userMessage", content: params.input } });
+        finish(`photos=${Bun.hash(JSON.stringify(params.input.slice(1)))}`);
+        break;
+      }
       if (text === "model?") {
         finish(`model=${currentModel} effort=${currentEffort}`);
         break;

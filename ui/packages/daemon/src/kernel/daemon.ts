@@ -16,6 +16,7 @@
  */
 
 import { timingSafeEqual } from "node:crypto";
+import { MAX_FRAME_BYTES } from "@omfp/protocol";
 import { adapters } from "../adapters.ts";
 import type { ModelChoice } from "../contracts.ts";
 import { MAX_UPLOAD_BYTES, UPLOAD_IDLE_S } from "../features/files/upload.ts";
@@ -34,8 +35,6 @@ import { claimDataDir, type DataDirClaim } from "./ownership.ts";
 import { scriptVariables } from "./script-env.ts";
 import type { HostTiming } from "./workspaces.ts";
 
-/** The largest frame a client may send (`omfp_protocol::MAX_FRAME_BYTES`). */
-const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 /** What a client may have buffered before its topics are dropped with `resync_required`. */
 const OUTBOUND_LIMIT_BYTES = 8 * 1024 * 1024;
 /** What a client's socket may buffer before the daemon closes it instead of writing more (PRT-630). */

@@ -4,12 +4,16 @@ import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MAX_FRAME_BYTES } from "@omfp/protocol";
 import { admission, profileEnvironment } from "../../src/native/account.ts";
 import { readFrames } from "../../src/native/frames.ts";
 import { type Channel, openPipe } from "../../src/native/pipe.ts";
 import { Signals } from "../workspace/harness.ts";
 
-async function withPipe(check: (channel: Channel, inbox: Signals<unknown>, cwd: string) => Promise<void>) {
+async function withPipe(
+  check: (channel: Channel, inbox: Signals<unknown>, cwd: string) => Promise<void>,
+  limit?: number,
+) {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "omfp-native-")));
   const inbox = new Signals<unknown>();
   const command = [process.execPath, fileURLToPath(new URL("../fixtures/native-pipe.ts", import.meta.url))];
@@ -20,7 +24,7 @@ async function withPipe(check: (channel: Channel, inbox: Signals<unknown>, cwd: 
       env: profileEnvironment("codex", { home: cwd }, { PATH: "/usr/bin", OMFP_TEST_SHOULD_STAY_PRIVATE: "hidden" }),
     },
     (v) => inbox.push(v),
-    512,
+    limit,
   );
   try {
     await check(channel, inbox, cwd);
@@ -54,6 +58,18 @@ test("only the chosen account reaches a native process and records survive a spl
   });
 });
 
+// spec: DMN-1730, DMN-2097
+test("the native pipe fits a full client frame plus framing and rejects one byte more before writing", async () => {
+  await withPipe(async (channel, inbox) => {
+    const frame = { op: "split", data: "" };
+    const size = MAX_FRAME_BYTES + 64 * 1024;
+    frame.data = "x".repeat(size - Buffer.byteLength(JSON.stringify(frame)));
+    expect(() => channel.send({ op: "large", data: `${frame.data}x` })).toThrow("too large");
+    channel.send(frame);
+    expect(await inbox.next()).toEqual({ reply: "☀" });
+  });
+}, 15000);
+
 // spec: DMN-1730
 test("oversize input never writes, and malformed, oversized or truncated output retires just its child", async () => {
   for (const [op, reason] of [
@@ -70,7 +86,7 @@ test("oversize input never writes, and malformed, oversized or truncated output 
       if (op === "exit") expect(outcome.code).toBe(12);
       expect(inbox.pending).toBe(0);
       expect(JSON.stringify(outcome)).not.toContain("private");
-    });
+    }, 512);
   }
 });
 
