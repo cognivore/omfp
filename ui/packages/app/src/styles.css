@@ -558,6 +558,10 @@
     --app-h: calc(var(--vvh, 100%) - 58px);
   }
 
+  .omfp-icon-button[data-copied] {
+    color: var(--omfp-ok);
+  }
+
   /* A phone (UI-205, UI-1984): compact peripheral bars and controls so meaningful I/O dominates the screen. */
   .omfp-app[data-layout="mobile"] {
     --omfp-ctl-h: max(var(--omfp-ctl-touch), 1.5rem);
@@ -1328,6 +1332,12 @@
     align-items: center;
     gap: var(--omfp-s2);
     margin: 0;
+  }
+
+  @media (pointer: coarse) {
+    .omfp-thread-header__actions .omfp-button {
+      min-block-size: var(--omfp-touch);
+    }
   }
 
   /* The summary's focus (UI-912) takes the row's room beside its button. */

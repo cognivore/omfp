@@ -193,10 +193,27 @@ test("the window stays on the daemon's origin and widget pages off it", () => {
   expect(guestNavigation("file:///etc/passwd", origin)).toBe(false);
 });
 
+// spec: UI-045, UI-2146
+test("a new desktop window keeps a message target and obtains its login from the window owner", () => {
+  const origin = "https://omfp.test";
+  const launch = linkedThread(`${origin}/#thread=th-1&message=u-26-0&token=untrusted&prompt=private`, origin);
+  expect(launch).toEqual({ thread: "th-1", root: true, message: "u-26-0" });
+  if (!launch) throw new Error("A thread link must yield a desktop launch");
+  expect(windowUrl(`${origin}/app/x/y`, "own", false, launch)).toBe(`${origin}/#token=own&thread=th-1&message=u-26-0`);
+  expect(linkedThread(`${origin}/#thread=th-1&message=u-26-0&message=u-26-1`, origin)).toBeUndefined();
+  expect(linkedThread(`${origin}/#thread=th-1&message=a-1-0%26prompt%3Dbad`, origin)).toBeUndefined();
+  expect(linkedThread("https://other.test/#thread=th-1&message=a-1-0", origin)).toBeUndefined();
+});
+
+// spec: UI-045
 test("a thread link opened in a new window names its thread", () => {
   const origin = "http://127.0.0.1:7420";
-  expect(linkedThread("http://127.0.0.1:7420/#thread=th-1", origin)).toBe("th-1");
-  expect(linkedThread("http://127.0.0.1:7420/#token=t&thread=%20th-2%20", origin)).toBe("th-2");
+  expect(linkedThread("http://127.0.0.1:7420/#thread=th-1", origin)).toEqual({ thread: "th-1", root: true });
+  expect(linkedThread("http://127.0.0.1:7420/#token=t&thread=%20th-2%20", origin)).toEqual({
+    thread: "th-2",
+    root: true,
+  });
+  expect(linkedThread("http://127.0.0.1:7420/sub/#thread=t2", origin)).toEqual({ thread: "t2" });
   expect(linkedThread("http://127.0.0.1:7420/#thread=", origin)).toBeUndefined();
   expect(linkedThread("https://example.com/#thread=th-1", origin)).toBeUndefined();
 });

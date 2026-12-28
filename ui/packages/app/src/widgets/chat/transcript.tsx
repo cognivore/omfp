@@ -17,11 +17,12 @@
  * jump to the bottom or a clamp), and lets it scroll to a row for the user (UI-1250).
  */
 
-import type { ThreadState } from "@omfp/core";
+import type { AgentMessage, AssistantMessage, ThreadState } from "@omfp/core";
 import { Button, Icon, IconButton, SearchField } from "omfp/kit";
 import {
   arrivalScroll,
   atBottom,
+  CopyButton,
   type DayMark,
   daySeparator,
   elementScroll,
@@ -71,6 +72,7 @@ import {
   useAnnounce,
   useCommand,
   useConversationActions,
+  useMessageTarget,
   useReportError,
   useSupports,
   useThreadActions,
@@ -907,6 +909,16 @@ export function Transcript({
   // What the rail slot's widget reads (UI-1250): the latest functions behind stable ones, so a scroll renders nothing.
   const latestRail = useRef({ topRow, scrollToRow });
   latestRail.current = { topRow, scrollToRow };
+  // Links name saved messages, not virtual rows. Only the main transcript consumes the launch (UI-2146).
+  useMessageTarget(place === threadId ? threadId : undefined, state, (index) => {
+    const row = rows.findIndex(
+      ({ kind }) => kind.type === "message" && (kind.index === index || kind.joined.includes(index)),
+    );
+    if (row < 0) return false;
+    dispatch({ type: "userScrollUp" });
+    latestRail.current.scrollToRow(row, true);
+    return true;
+  });
   const outline = transcriptOutline(state, rows);
   const railMatches = searching ? matches : NO_MATCHES;
   const railView = useMemo<TranscriptView>(
@@ -1081,6 +1093,14 @@ export function Transcript({
                       threadId={threadId}
                       cardKey={`${threadId}/${row.key}`}
                       content={content}
+                      source={
+                        row.kind.type === "message"
+                          ? state.transcript[row.kind.index]?.message
+                          : row.kind.type === "streaming"
+                            ? state.streaming?.message
+                            : undefined
+                      }
+                      index={row.kind.type === "message" ? row.kind.index : undefined}
                       forkIndex={canFork ? forkIndex(state, row) : undefined}
                       turn={turnOf(state, row)}
                       onFork={forkAt}
@@ -1180,6 +1200,8 @@ const Row = memo(function Row({
   threadId,
   cardKey,
   content,
+  source,
+  index,
   forkIndex,
   turn,
   onFork,
@@ -1189,6 +1211,8 @@ const Row = memo(function Row({
   threadId: string;
   cardKey: string;
   content: RowContent;
+  source: AgentMessage | AssistantMessage | undefined;
+  index: number | undefined;
   forkIndex: number | undefined;
   turn: Turn;
   onFork: (index: number) => void;
@@ -1197,7 +1221,7 @@ const Row = memo(function Row({
   today?: number;
 }) {
   const separator = day === undefined || today === undefined ? undefined : daySeparator(day, today);
-  const body = rowBody(threadId, cardKey, content, forkIndex, turn, onFork);
+  const body = rowBody(threadId, cardKey, content, source, index, forkIndex, turn, onFork);
   return separator === undefined ? (
     body
   ) : (
@@ -1215,13 +1239,15 @@ function rowBody(
   threadId: string,
   cardKey: string,
   content: RowContent,
+  source: AgentMessage | AssistantMessage | undefined,
+  index: number | undefined,
   forkIndex: number | undefined,
   turn: Turn,
   onFork: (index: number) => void,
 ): ReactNode {
   switch (content.type) {
     case "message": {
-      const actions =
+      const fork =
         forkIndex === undefined ? undefined : (
           <Button
             size="sm"
@@ -1233,6 +1259,21 @@ function rowBody(
           >
             {strings.shell.fork.action}
           </Button>
+        );
+      const author = source?.role === "user" || source?.role === "assistant";
+      const hasText =
+        author &&
+        (typeof source.content === "string"
+          ? source.content.length > 0
+          : source.content?.some((block) => block.type === "text" && !!block.text));
+      const actions =
+        author && (hasText || source.role === "user") ? (
+          <>
+            <MessageCopy threadId={threadId} source={source} index={index} hasText={!!hasText} />
+            {fork}
+          </>
+        ) : (
+          fork
         );
       return (
         <MessageRow
@@ -1251,4 +1292,40 @@ function rowBody(
     case "notice":
       return <NoticeRowView cardKey={cardKey} row={content.row} />;
   }
+}
+
+/** UI-2144. Streaming text can already be copied. Only a saved message has a durable address. */
+function MessageCopy({
+  threadId,
+  source,
+  index,
+  hasText,
+}: {
+  threadId: string;
+  source: AgentMessage | AssistantMessage;
+  index: number | undefined;
+  hasText: boolean;
+}) {
+  const conversation = useConversationActions();
+  const text = strings.shell.conversation;
+  return (
+    <>
+      {hasText && (
+        <CopyButton
+          label={text.messageText}
+          data-testid="copy-message-text"
+          icon="copy"
+          copy={(confirm) => conversation.copyText(source, confirm)}
+        />
+      )}
+      {index !== undefined && (
+        <CopyButton
+          label={text.messageLink}
+          data-testid="copy-message-link"
+          icon="link-2"
+          copy={(confirm) => conversation.copyMessageLink(threadId, index, source, confirm)}
+        />
+      )}
+    </>
+  );
 }

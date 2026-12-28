@@ -1,4 +1,11 @@
-import { threadLinkId } from "@omfp/core";
+import {
+  type MessageAnchor,
+  parseThreadReference,
+  THREAD_LINK_PREFIX,
+  threadLinkId,
+  threadLinkUrl,
+  threadReferences,
+} from "@omfp/core";
 import {
   type ComponentProps,
   type ComponentType,
@@ -32,6 +39,42 @@ import {
 } from "./paths.tsx";
 
 const REMARK_PLUGINS = [remarkGfm, remarkClosedFences, remarkMath];
+const WITH_REFERENCES = [...REMARK_PLUGINS, remarkThreadLinks];
+
+/** The part of the Markdown tree needed to link plain references (UI-2143). Code, math and links are opaque. */
+interface MarkdownNode {
+  readonly type: string;
+  readonly value?: string;
+  readonly url?: string;
+  children?: MarkdownNode[];
+}
+
+function remarkThreadLinks() {
+  return function visit(node: MarkdownNode): void {
+    if (!node.children || node.type === "link" || node.type === "linkReference") return;
+    node.children = node.children.flatMap((child): MarkdownNode[] | MarkdownNode => {
+      const text = child.value;
+      if (child.type !== "text" || text === undefined) {
+        visit(child);
+        return child;
+      }
+      let from = 0;
+      const parts: MarkdownNode[] = [];
+      for (const { start, end, reference } of threadReferences(text)) {
+        if (start > from) parts.push({ type: "text", value: text.slice(from, start) });
+        parts.push({
+          type: "link",
+          url: threadLinkUrl(reference.threadId, reference.message),
+          children: [{ type: "text", value: text.slice(start, end) }],
+        });
+        from = end;
+      }
+      if (from === 0) return child;
+      if (from < text.length) parts.push({ type: "text", value: text.slice(from) });
+      return parts;
+    });
+  };
+}
 
 const FENCE_LANGUAGE = /(?:^|\s)language-(\S+)/;
 const MATH_CLASS = /(?:^|\s)math-(inline|display)(?:\s|$)/;
@@ -200,6 +243,7 @@ function withPaths(onOpen: OpenPath, linkBase: string | undefined): MarkdownComp
 
 /** A link to a thread in Markdown (UI-045, UI-046): `omfp://thread/<id>`. */
 export interface MarkdownThreadLinkProps {
+  readonly message?: MessageAnchor | undefined;
   /** The id the link names. */
   readonly threadId: string;
   /** The link's text is the bare id or the link itself (`<omfp://thread/<id>>`), so it should show the thread's own
@@ -219,13 +263,14 @@ function withThreads(
     ...components,
     a: (props) => {
       const threadId = threadLinkId(props.href);
-      if (threadId === undefined) {
+      const message = props.href ? parseThreadReference(props.href)?.message : undefined;
+      if (threadId === undefined || (props.href?.includes("#message=") && !message)) {
         return <Link {...props} />;
       }
       const text = plainText(props.children);
       return (
         <InLink.Provider value={true}>
-          <ThreadLink threadId={threadId} bare={text === threadId || text === props.href}>
+          <ThreadLink threadId={threadId} message={message} bare={text === threadId || text === props.href}>
             {props.children}
           </ThreadLink>
         </InLink.Provider>
@@ -320,7 +365,11 @@ export function Markdown({
   }, [onOpenPath, linkBase, image, absoluteImages, threadLink]);
   return (
     <div {...props} className={cx("omfp-prose omfp-markdown", className)}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components} urlTransform={urlTransform}>
+      <ReactMarkdown
+        remarkPlugins={threadLink && text.includes(THREAD_LINK_PREFIX) ? WITH_REFERENCES : REMARK_PLUGINS}
+        components={components}
+        urlTransform={urlTransform}
+      >
         {text}
       </ReactMarkdown>
     </div>

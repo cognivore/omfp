@@ -35,6 +35,7 @@ import {
   runningJobProgress,
   strings,
   ThreadLink,
+  ThreadReferences,
   useFileUrl,
   useOpenFile,
   useThreadSummary,
@@ -215,7 +216,7 @@ const BlockView = memo(function BlockView({
       if (role !== "assistant") {
         return (
           <div className="omfp-message__plain omfp-prose" data-testid="plain-text">
-            {block.text}
+            {role === "user" ? <ThreadReferences text={block.text} /> : block.text}
           </div>
         );
       }

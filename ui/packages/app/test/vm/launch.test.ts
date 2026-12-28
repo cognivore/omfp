@@ -1,7 +1,7 @@
 /** L1: what a window opens on, from its address bar (`omfp desktop --thread/--workspace/--view/--prompt`). */
 
 import { describe, expect, test } from "bun:test";
-import { appPath, appRoute, findWorkspace, takeLaunch } from "../../src/vm/launch.ts";
+import { appPath, appRoute, findWorkspace, parseChatLink, takeLaunch } from "../../src/vm/launch.ts";
 import { workspace } from "../support/fixtures.ts";
 
 function pages() {
@@ -16,6 +16,39 @@ function pages() {
 }
 
 describe("launch", () => {
+  // spec: UI-2146, UI-1757
+  test("only exact chat links for this server are eligible for an in-place jump or paste", () => {
+    const origin = "https://omfp.test:7420";
+    const url = `${origin}/#thread=t1`;
+    expect(parseChatLink(url, origin)).toEqual({ threadId: "t1" });
+    expect(parseChatLink(`${url}&message=u-22-1`, origin)).toEqual({ threadId: "t1", message: "u-22-1" });
+    for (const bad of [
+      "https://other.test/#thread=t1",
+      "https://omfp.test/#thread=t1",
+      `${url}&token=private`,
+      `${url}&prompt=other`,
+      `${url}&message=bad`,
+      `${url}#message=u-22-1`,
+      `${url}&thread=t2`,
+      `${origin}/?extra#thread=t1`,
+      `${url} trailing`,
+      `${url}\n`,
+    ])
+      expect(parseChatLink(bad, origin)).toBeUndefined();
+  });
+
+  // spec: UI-2146, UI-218
+  test("a message travels with exactly one thread and is consumed once, without seeding a draft", () => {
+    const { replaced, page } = pages();
+    expect(takeLaunch(page("#local=1&thread=t1&message=u-7-2"))).toEqual({ thread: "t1", message: "u-7-2" });
+    expect(replaced).toEqual(["/?x=1#local=1"]);
+    expect(takeLaunch(page("#message=a-1-1"))).toEqual({});
+    expect(takeLaunch(page("#workspace=w1&message=a-1-1"))).toEqual({ workspace: "w1" });
+    for (const invalid of ["", "bogus", "a-1-1%2Fx", "a-1-1&message=u-1-0", "a-1-1&thread=t1"]) {
+      expect(takeLaunch(page(`#thread=t1&message=${invalid}`))).toEqual({ thread: "t1", message: null });
+    }
+  });
+
   // spec: UI-218
   test("`thread=<id>` selects a thread once: it is read and removed from the address bar", () => {
     const { replaced, page } = pages();

@@ -1,6 +1,6 @@
 /** Window state slots shared by several widgets and the frame. Widget-private slots live next to their widget. */
 
-import type { ImageContent } from "@omfp/core";
+import type { ImageContent, MessageAnchor } from "@omfp/core";
 import type { DefaultSelection, HarnessOption, InboxEntry, RunInfo } from "@omfp/protocol";
 import type { Binding } from "../keymap/keymap.ts";
 import { type DraftPin, decodeDraftPin, decodeModelChoices, type ModelChoice } from "../vm/header.ts";
@@ -11,6 +11,23 @@ import { type WindowKey, type WindowStore, windowKey } from "./window-store.ts";
 
 /** The thread this window shows; `undefined` for none. */
 export const SELECTED_THREAD = windowKey<string | undefined>("selectedThread", undefined);
+
+/** A one-shot destination (UI-2146). A later visit to the same chat must not replay an abandoned jump. */
+export const MESSAGE_TARGET = windowKey<{ readonly threadId: string; readonly message: MessageAnchor } | undefined>(
+  "messageTarget",
+  undefined,
+);
+
+export function targetMessage(window: WindowStore, threadId: string, message: MessageAnchor): void {
+  window.set(MESSAGE_TARGET, Object.freeze({ threadId, message }));
+  const stop = window.subscribe(SELECTED_THREAD, () => {
+    if (window.get(SELECTED_THREAD) !== threadId) window.reset(MESSAGE_TARGET);
+  });
+  const done = window.subscribe(MESSAGE_TARGET, () => {
+    stop();
+    done();
+  });
+}
 
 /** A view app opened straight on a workspace, with no selected thread or draft (UI-1703). */
 export const WORKSPACE_APP = windowKey<{ readonly viewId: string; readonly workspaceId?: string } | undefined>(

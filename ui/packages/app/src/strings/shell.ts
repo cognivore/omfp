@@ -740,6 +740,13 @@ export const shell = {
     copyLink: (title: string) => `Copy chat link for “${title}”`,
     copiedReference: "Copied session reference",
     copiedLink: "Copied chat link",
+    messageLink: "Copy message link",
+    messageText: "Copy message text",
+    copiedMessageLink: "Copied message link",
+    messageMissing:
+      "Couldn’t find the linked message. Check that the conversation is still available or ask for a new link.",
+    messageChanged: "The conversation changed before the link could be copied. Find the message and try again.",
+    linkedMessage: (title: string) => `Message in “${title}”`,
     unavailable: "Clipboard unavailable",
     manual: "Copy manually",
     selectToCopy: "Select the text and choose Copy on your device.",

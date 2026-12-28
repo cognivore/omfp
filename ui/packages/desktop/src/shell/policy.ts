@@ -15,6 +15,8 @@ export type Launch =
       /** Whether a new window follows a link to the normal app's root. */
       root?: true;
       thread?: string | undefined;
+      /** Opaque fragment passed to the renderer for message resolution (UI-2146). */
+      message?: string;
       workspace?: string | undefined;
       view?: string | undefined;
       prompt?: string | undefined;
@@ -84,7 +86,7 @@ export function windowUrl(base: string, token: string | undefined, local: boolea
       url.pathname = "/";
       url.search = "";
     }
-    for (const key of ["thread", "workspace", "view", "prompt", "modus"] as const) {
+    for (const key of ["thread", "message", "workspace", "view", "prompt", "modus"] as const) {
       const value = launch[key];
       if (value !== undefined) parameters.push(`${key}=${fragmentValue(value)}`);
     }
@@ -159,8 +161,8 @@ export function guestNavigation(url: string, origin: string): boolean {
   return (parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.origin !== origin;
 }
 
-/** The thread a new-window request of the daemon's own page names (`#thread=<id>`). */
-export function linkedThread(url: string, origin: string): string | undefined {
+/** Carry only the thread and optional message into the new window. Login comes from the owning window. */
+export function linkedThread(url: string, origin: string): Launch | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -168,8 +170,18 @@ export function linkedThread(url: string, origin: string): string | undefined {
     return undefined;
   }
   if (parsed.origin !== origin) return undefined;
-  const thread = new URLSearchParams(parsed.hash.slice(1)).get("thread")?.trim();
-  return thread === "" ? undefined : thread;
+  const params = new URLSearchParams(parsed.hash.slice(1));
+  const threads = params.getAll("thread");
+  const thread = threads[0]?.trim();
+  const messages = params.getAll("message");
+  const message = messages[0];
+  if (!thread || threads.length !== 1 || messages.length > 1) return;
+  if (message !== undefined && !/^[ua]-(?:x|\d{1,16})-\d{1,10}$/.test(message)) return;
+  return Object.freeze({
+    thread,
+    ...(parsed.pathname === "/" && { root: true as const }),
+    ...(message && { message }),
+  });
 }
 
 /** Whether the window saves a download of `url` (UI-791): a file its daemon page made itself (`blob:` of `origin`). */

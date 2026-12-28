@@ -453,6 +453,7 @@ export {
   THREAD_ATTRIBUTE,
 } from "./context-menu.ts";
 export { type ConversationActions, conversationActions, useConversationActions } from "./conversation.ts";
+export { CopyButton } from "./copy-button.tsx";
 export { useThreadCost } from "./cost.ts";
 export type { FileViewer, FileViewerFailure, FileViewerProps } from "./file-viewers.ts";
 export {
@@ -666,7 +667,7 @@ export {
   useToolRun,
 } from "./sources.ts";
 export { useHeaderView, usePiLogin, useThreadDetails } from "./thread-details.ts";
-export { ThreadLink, threadLaunchPath } from "./thread-link.tsx";
+export { ThreadLink, ThreadReferences, threadLaunchPath, useMessageTarget } from "./thread-link.tsx";
 export {
   type TranscriptScrollListener,
   type TranscriptView,

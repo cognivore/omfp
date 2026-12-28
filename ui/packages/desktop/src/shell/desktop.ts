@@ -188,10 +188,9 @@ class Windows {
     contents.on("will-frame-navigate", leave);
     contents.on("will-redirect", leave);
     contents.setWindowOpenHandler(({ url: target }) => {
-      const thread = linkedThread(target, origin);
-      if (thread !== undefined) {
-        const root = new URL(target).pathname === "/";
-        setImmediate(() => this.openBeside(window, root ? { thread, root: true } : { thread }));
+      const launch = linkedThread(target, origin);
+      if (launch !== undefined) {
+        setImmediate(() => this.openBeside(window, launch));
       } else if (navigation(target, origin) === "external") openExternal(target);
       return { action: "deny" };
     });

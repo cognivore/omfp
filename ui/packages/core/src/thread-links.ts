@@ -5,7 +5,7 @@
 
 import { isObject } from "./json.ts";
 import type { TranscriptEntry } from "./state.ts";
-import type { AgentMessage } from "./wire.ts";
+import type { AgentMessage, AssistantMessage } from "./wire.ts";
 
 /** The scheme and path every thread link starts with. */
 export const THREAD_LINK_PREFIX = "omfp://thread/";
@@ -76,7 +76,7 @@ export function messageIndex(entries: readonly TranscriptEntry[], anchor: Messag
 }
 
 /** Only what the author wrote. Keep whitespace and Markdown source, omit tools, reasoning, attachments and errors. */
-export function messageText(message: AgentMessage): string {
+export function messageText(message: AgentMessage | AssistantMessage): string {
   if (message.role !== "user" && message.role !== "assistant") return "";
   // The wire decoder checks the role but deliberately leaves content open to extensions.
   const content: unknown = message.content;

@@ -100,13 +100,15 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 | `useReportError()` | `report(error)`: an error toast, kept in `:messages`. Use it in the `catch` of every user action. |
 | `useReportSuccess()` | `report(text)`: a success toast for the result of a user action. |
 | `useAnnounce()` | `announce(message)` for screen readers. |
-| `useConversationActions()` | `{ copy(threadId), copyMessage(view), export(threadId) }`: a conversation as Markdown. |
+| `useConversationActions()` | `copy(threadId)`, `copyMessage(view)` and `export(threadId)` use Markdown. `copyText(message)` copies just the author’s text. `copyReference(threadId)` copies an OMFP reference. `copyLink(threadId)` and `copyMessageLink(threadId, index, message)` copy web links. Pass the saved message from the current transcript. |
+| `CopyButton` | An icon button that confirms a successful copy in place. Pass the `confirm` callback from `copy` as the last argument to `copyText`, `copyLink` or `copyMessageLink`. |
 | `useUrlActions()` | `{ open(url), copy(url) }`. |
 | `useSettings()`, `useSetSettings()` | The daemon's effective settings, live; `set(patch)` changes them until restart (omfp://docs/settings). |
 | `callUser(host, method, params?)` | Calls a daemon-wide method of the user's `init.ts` (`user.call`); the method learns this window as its `caller`. |
 | `onThreadSignal(host, threadId, name, listener)` | Hears a plugin's `ctx.threads.signal(threadId, name, data)`: `listener(data)` while this window follows the thread; returns its removal. |
 | `usePathSources()` | `{ complete(path) }` for the kit's `PathField`: directories on the daemon's machine. |
-| `ThreadLink` | `<Markdown text={…} threadLink={ThreadLink} />`: renders `omfp://thread/<id>` links as the chat does. |
+| `ThreadLink` | `<Markdown text={…} threadLink={ThreadLink} />` renders session and message links as the chat does. Use `<ThreadReferences text={…} />` for plain text. |
+| `useMessageTarget(threadId, state, reveal)` | The main transcript consumes a pending message link once the thread is live. `reveal(index)` should focus the entry and return whether it found a visible row. |
 
 Both draft actions take an optional synchronous function of the new thread ID. It runs after creation succeeds,
 before the window selects the thread. If the function throws, the window reports the problem and still retires

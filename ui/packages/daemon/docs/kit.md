@@ -59,7 +59,7 @@ Props are typed; the table names the main ones.
 | `Icon` | A decorative Lucide icon: `name` (`archive`, `check`, `copy`, `file`, `folder`, `inbox`, `play`, `plus`, `search`, `x`, …). |
 | `Kbd`, `KeyHint` | A key chip (`spc n`); a hint teaching keys, hidden on touch-only screens: wrap every key hint in one. |
 | `Markdown` | Renders Markdown (no raw HTML): `text`; draws ```` ```mermaid ```` fences and TeX math (`$…$`, `$$…$$`); `threadLink` renders thread links. |
-| `threadLinkUrl` | `threadLinkUrl(id)` → `"omfp://thread/<id>"`; `threadLinkId(href)` reads it back. |
+| `threadLinkUrl` | `threadLinkUrl(id)` yields `omfp://thread/<id>`. An optional second argument names a message. `threadLinkId(href)` reads the thread ID. |
 | `MermaidDiagram`, `MathFormula` | A Mermaid diagram (`source`); a TeX formula (`source`, `display`). |
 | `Code` | `code`, `block`, `language` (a name or extension). |
 | `Diff` | A unified patch as numbered lines: `patch`, `language`. |

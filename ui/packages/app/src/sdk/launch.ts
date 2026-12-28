@@ -13,7 +13,7 @@ import { type AppRoute, findWorkspace, type Launch } from "../vm/launch.ts";
 import { reportError, threadActions } from "./actions.ts";
 import { chooseView } from "./active-view.ts";
 import type { OmfpHost } from "./host.tsx";
-import { DRAFT_MESSAGE, DRAFT_THREAD, SELECTED_THREAD, WORKSPACE_APP } from "./keys.ts";
+import { DRAFT_MESSAGE, DRAFT_THREAD, MESSAGE_TARGET, SELECTED_THREAD, targetMessage, WORKSPACE_APP } from "./keys.ts";
 import { windowKey } from "./window-store.ts";
 
 /** The window opens on a thread or a workspace whose views it does not show yet (UI-223): the frame hides its shell
@@ -71,6 +71,12 @@ export function applyLaunch(host: OmfpHost, launch: Launch): void {
   host.window.set(LAUNCHING, true);
   if (workspace === undefined) {
     host.window.set(SELECTED_THREAD, thread);
+    if (thread !== undefined && launch.message) {
+      targetMessage(host.window, thread, launch.message);
+    } else {
+      host.window.reset(MESSAGE_TARGET);
+      if (launch.message === null) reportError(host, strings.shell.conversation.messageMissing);
+    }
     if (view !== undefined) {
       chooseView(host, view);
     }
@@ -95,6 +101,10 @@ export function applyLaunch(host: OmfpHost, launch: Launch): void {
     if (workspace === undefined) {
       // A thread the index lacks has no workspace whose views could show.
       if (thread !== undefined && !snapshot.index.threads.has(thread)) {
+        if (host.window.get(MESSAGE_TARGET)?.threadId === thread) {
+          host.window.reset(MESSAGE_TARGET);
+          reportError(host, strings.shell.conversation.messageMissing);
+        }
         if (host.browserStartup && host.window.get(SELECTED_THREAD) === thread) {
           host.window.set(SELECTED_THREAD, undefined);
         }

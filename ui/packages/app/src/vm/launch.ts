@@ -8,12 +8,30 @@
  * unit tested.
  */
 
+import {
+  type MessageAnchor,
+  parseMessageAnchor,
+  parseThreadReference,
+  THREAD_LINK_PREFIX,
+  type ThreadReference,
+} from "@omfp/core";
 import type { Workspace } from "@omfp/protocol";
 import { viewAppMode } from "../../index-html.ts";
 import { fragmentParameters } from "./token.ts";
 
+/** Only a clean link copied by this server. A general launch can carry other parameters and must stay literal. */
+export function parseChatLink(address: string, origin: string): ThreadReference | undefined {
+  const prefix = `${origin}/#thread=`;
+  if (address.length > prefix.length + 192 || !address.startsWith(prefix)) return;
+  const tail = address.slice(prefix.length);
+  if (tail.includes("#")) return;
+  return parseThreadReference(THREAD_LINK_PREFIX + tail.replace("&message=", "#message="));
+}
+
 export interface Launch {
   readonly thread?: string;
+  /** UI-2146. Null records a requested but invalid or ambiguous target. */
+  readonly message?: MessageAnchor | null;
   readonly workspace?: string;
   readonly view?: string;
   readonly prompt?: string;
@@ -21,7 +39,7 @@ export interface Launch {
   readonly modus?: string;
 }
 
-const KEYS = ["thread", "workspace", "view", "prompt", "modus"] as const;
+const KEYS = ["thread", "workspace", "view", "prompt", "modus", "message"] as const;
 type Key = (typeof KEYS)[number];
 
 function launchKey(parameter: string): Key | undefined {
@@ -58,15 +76,24 @@ export function takeLaunch(page: {
     "",
     `${location.pathname}${location.search}${rest.length === 0 ? "" : `#${rest.join("&")}`}`,
   );
-  const launch: { -readonly [key in Key]?: string } = {};
+  const launch: { -readonly [key in Exclude<Key, "message">]?: string } = {};
+  let threads = 0;
+  let message: MessageAnchor | null | undefined;
   for (const parameter of all) {
     const key = launchKey(parameter);
+    if (key === "message") {
+      message = message === undefined ? (parseMessageAnchor(parameter.slice("message=".length)) ?? null) : null;
+      continue;
+    }
+    if (key === "thread") threads++;
     const value = key === undefined ? undefined : launchValue(key, parameter);
     if (key !== undefined && value !== undefined) {
       launch[key] = value;
     }
   }
-  return launch;
+  return message !== undefined && launch.thread !== undefined && launch.workspace === undefined
+    ? { ...launch, message: threads === 1 ? message : null }
+    : launch;
 }
 
 /**

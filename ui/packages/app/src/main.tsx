@@ -40,7 +40,7 @@ import { browserImporter } from "./sdk/modules.ts";
 import { openModus } from "./sdk/modus.ts";
 import { followPlace, restorePlace } from "./sdk/place.ts";
 import { OFFLINE_WIDGET_PREFIX } from "./view/offline-widget.ts";
-import { appRoute, takeLaunch } from "./vm/launch.ts";
+import { appRoute, parseChatLink, takeLaunch } from "./vm/launch.ts";
 import { TOKEN_KEY, takeToken } from "./vm/token.ts";
 
 /** The client name recorded as provenance. */
@@ -101,7 +101,16 @@ function Connection({ token, onToken }: { token: string; onToken: (token: string
     host.frames.start();
     const release = host.topics.retain(INDEX_TOPIC);
     const stopWaking = onWake({ window, document }, () => client.wake());
+    // A copied link pasted into this tab can change just the fragment, without a page load (UI-2146).
+    const follow = () => {
+      const { location, history } = window;
+      if (!parseChatLink(location.href, location.origin)) return;
+      const launch = takeLaunch({ location, history });
+      if (launch) applyLaunch(host, launch);
+    };
+    window.addEventListener("hashchange", follow);
     return () => {
+      window.removeEventListener("hashchange", follow);
       stopWaking();
       release();
       host.frames.stop();

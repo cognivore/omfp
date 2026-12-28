@@ -30,6 +30,11 @@ opens the thread and the job in `omfp:background`.
 
 `Space /` (`:threads`) is a fuzzy thread picker with live preview; `/` (`:search`) searches the current conversation.
 
+On a phone or desktop, the copy icon beside a prompt or reply copies its original text, including Markdown.
+The chain icon copies a link to that message. The same icon on a thread row copies the chat link.
+Open a link on a device that can reach the same server and sign in as usual. In the chat’s **⋯** menu,
+choose **Copy session reference** to cite the session in another chat without including the web address.
+
 ## Command palette
 
 Open **Commands**, press `Cmd-K` on Mac or `Ctrl-K` outside a text field, or enter `:palette`.

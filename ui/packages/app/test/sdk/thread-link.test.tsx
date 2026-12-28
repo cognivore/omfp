@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { SELECTED_THREAD } from "../../src/sdk/index.ts";
-import { WORKSPACE_APP } from "../../src/sdk/keys.ts";
+import { MESSAGE_TARGET, WORKSPACE_APP } from "../../src/sdk/keys.ts";
 import { threadWindowUrl } from "../../src/sdk/thread-link.tsx";
 import { MessageRow } from "../../src/widgets/chat/message.tsx";
 import { thread } from "../support/fixtures.ts";
@@ -12,7 +12,12 @@ import { renderWithHost, type TestHost, testHost } from "../support/host.tsx";
 afterEach(cleanup);
 
 /** An assistant reply saying `markdown` in thread `t1`, with `t1` selected and `t2` (`Fix the parser`) in the index. */
-function reply(markdown: string, streaming = false, test = testHost()): TestHost {
+function reply(
+  markdown: string,
+  streaming = false,
+  test = testHost(),
+  role: "assistant" | "user" = "assistant",
+): TestHost {
   test.client.connected();
   test.client.index({
     threads: [thread("t1", "Current", "w1"), thread("t2", "Fix the parser", "w1", { settled: false })],
@@ -25,8 +30,8 @@ function reply(markdown: string, streaming = false, test = testHost()): TestHost
       streaming={streaming}
       continues={false}
       view={{
-        role: "assistant",
-        label: "Assistant",
+        role,
+        label: role === "assistant" ? "Assistant" : "You",
         blocks: [{ type: "text", text: markdown }],
         error: undefined,
         steering: false,
@@ -54,6 +59,73 @@ function withOpen(body: (opened: unknown[][]) => void): void {
 }
 
 describe("thread links", () => {
+  // spec: UI-2143, UI-2146
+  test.each(["user", "assistant"] as const)("a %s can link to one exact message, even in a new window", (role) => {
+    const test = reply("Read omfp://thread/t2#message=a-20-1.", false, testHost(), role);
+    const link = screen.getByTestId("thread-link");
+    expect(link.getAttribute("href")).toBe("#thread=t2&message=a-20-1");
+    withOpen((opened) => {
+      fireEvent.click(link, { metaKey: true });
+      expect(opened).toEqual([[threadWindowUrl(window.location.href, "t2", "a-20-1"), "_blank", "noopener"]]);
+      expect(test.host.window.get(MESSAGE_TARGET)).toBeUndefined();
+    });
+    fireEvent.click(link);
+    expect(test.host.window.get(SELECTED_THREAD)).toBe("t2");
+    expect(test.host.window.get(MESSAGE_TARGET)).toEqual({ threadId: "t2", message: "a-20-1" });
+    act(() => test.host.window.set(SELECTED_THREAD, "t1"));
+    expect(test.host.window.get(MESSAGE_TARGET)).toBeUndefined();
+  });
+
+  // spec: UI-2143, UI-2146
+  test("named references keep their own label and malformed message targets stay plain", () => {
+    const test = reply("[the decision](omfp://thread/t2#message=u-6-0) [missing](omfp://thread/t2#message=no)");
+    const link = screen.getByTestId("thread-link");
+    expect(link.textContent).toBe("the decision");
+    fireEvent.click(link);
+    expect(test.host.window.get(MESSAGE_TARGET)).toEqual({ threadId: "t2", message: "u-6-0" });
+  });
+
+  // spec: UI-2143, UI-046
+  test("plain prompts retain their formatting around references and follow renames and deletion", () => {
+    const prompt = "**See** (omfp://thread/t2),\n<omfp://thread/t2> and omfp://thread/gone.";
+    const test = reply(prompt, false, testHost(), "user");
+    const plain = screen.getByTestId("plain-text");
+    expect(plain.textContent).toBe("**See** (Fix the parser),\nFix the parser and omfp://thread/gone.");
+    expect(plain.querySelector("strong")).toBeNull();
+    expect(screen.getAllByTestId("thread-link").map((item) => item.dataset.threadId)).toEqual(["t2", "t2"]);
+    act(() => {
+      test.client.indexEvents({ kind: "thread_upserted", thread: thread("t2", "A better parser", "w1") });
+    });
+    test.flush();
+    expect(plain.textContent).toContain("A better parser");
+    fireEvent.click(screen.getAllByTestId("thread-link")[0] ?? plain);
+    expect(test.host.window.get(SELECTED_THREAD)).toBe("t2");
+    act(() => test.client.indexEvents({ kind: "thread_removed", threadId: "t2" }));
+    test.flush();
+    expect(plain.textContent).toBe(prompt);
+    expect(plain.querySelector("a")).toBeNull();
+  });
+
+  // spec: UI-2143
+  test("a reference is a whole token, never a piece of another address or a malformed URI", () => {
+    const prompt =
+      "xomfp://thread/t2 https://host/omfp://thread/t2 omfp://thread/t2/more omfp://thread/t2%ZZ omfp://thread/t2?token=private omfp://thread/";
+    reply(prompt, false, testHost(), "user");
+    expect(screen.getByTestId("plain-text").textContent).toBe(prompt);
+    expect(screen.queryByTestId("thread-link")).toBeNull();
+  });
+
+  // spec: UI-2143, UI-045
+  test.each([false, true])(
+    "bare references work in replies but leave code and link labels intact (streaming: %p)",
+    (streaming) => {
+      reply("See omfp://thread/t2. `omfp://thread/t2` [omfp://thread/t2](https://example.com/)", streaming);
+      expect(screen.getAllByTestId("thread-link").map((item) => item.textContent)).toEqual(["Fix the parser"]);
+      expect(document.querySelector("code")?.textContent).toBe("omfp://thread/t2");
+      expect(document.querySelector("a[href='https://example.com/']")?.textContent).toBe("omfp://thread/t2");
+    },
+  );
+
   // spec: UI-045
   test.each([false, true])("a click on a link to a thread selects it in this window (streaming: %p)", (streaming) => {
     const test = reply("Fixed in [the parser thread](omfp://thread/t2).", streaming);

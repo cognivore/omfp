@@ -3138,6 +3138,7 @@
   .omfp-row__delete,
   .omfp-thread__link {
     display: none;
+    flex: none;
   }
 
   /* A thread row (UI-442): the select button fills it; unread titles are bold, placeholder titles italic; archived
@@ -3260,6 +3261,11 @@
 
   /* Touch screens (UI-416): the section's toggle is a full touch target. */
   @media (pointer: coarse) {
+    /* A link and a close button must stay inside their own row even at the compact phone density. */
+    .omfp-thread:has(.omfp-thread__link) {
+      min-block-size: var(--omfp-touch);
+    }
+
     .omfp-wsection__toggle {
       align-self: stretch;
       min-inline-size: var(--omfp-touch);
@@ -3678,43 +3684,43 @@
     min-inline-size: 0;
   }
 
-  /* A message's actions (UI-660): at the end of its name line, shown while it is hovered or holds the focus. On touch
-     screens, where nothing hovers, they always show and take their room on the name line (as tall as a touch target)
-     instead of lying over the body. */
+  /* Keep the copy controls discoverable without covering text (UI-2144). A continuation has no name line, so
+     its actions follow the body. Wrapping also leaves room for the fork action in a narrow split view. */
+  .omfp-msg:has(> .omfp-msg__actions) {
+    display: grid;
+    grid-template-columns: minmax(min-content, auto) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--omfp-s1) var(--omfp-s2);
+  }
+
+  .omfp-msg:has(> .omfp-msg__actions) > :not(.omfp-msg__name, .omfp-msg__actions) {
+    grid-column: 1 / -1;
+  }
+
   .omfp-msg__actions {
-    position: absolute;
-    inset-block-start: 0;
-    inset-inline-end: 0;
-    display: inline-flex;
+    grid-column: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
     gap: var(--omfp-s1);
-    opacity: 0;
   }
 
-  .omfp-msg:hover > .omfp-msg__actions,
-  .omfp-msg:focus-within > .omfp-msg__actions {
-    opacity: 1;
+  .omfp-msg:not(:has(> .omfp-msg__name)) > .omfp-msg__actions {
+    grid-column: 1 / -1;
+    order: 1;
   }
 
-  @media (hover: none) {
-    .omfp-msg:has(> .omfp-msg__actions) {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-      gap: var(--omfp-s1) var(--omfp-s2);
+  @media (hover: hover) and (pointer: fine) {
+    .omfp-msg:not(:hover, :focus-within) > .omfp-msg__actions > .omfp-button:not(.omfp-icon-button) {
+      opacity: 0;
     }
+  }
 
-    .omfp-msg:has(> .omfp-msg__actions) > :not(.omfp-msg__name, .omfp-msg__actions) {
-      grid-column: 1 / -1;
-    }
-
-    .omfp-msg:has(> .omfp-msg__actions) > .omfp-msg__name {
-      align-self: center;
-    }
-
-    .omfp-msg__actions {
-      position: static;
-      grid-column: 2;
-      opacity: 1;
+  @media (pointer: coarse) {
+    .omfp-msg__actions > .omfp-button {
+      min-block-size: var(--omfp-touch);
+      min-inline-size: var(--omfp-touch);
     }
   }
 
@@ -3722,6 +3728,10 @@
     align-self: flex-start;
     font-size: var(--omfp-fs-xs);
     font-weight: var(--omfp-fw-strong);
+  }
+
+  .omfp-msg:has(> .omfp-msg__actions) > .omfp-msg__name {
+    align-self: center;
   }
 
   /* The name's glyph (UI-122): `▸` for the user, `◆` for the assistant, inside the gradient text. */
