@@ -27,6 +27,7 @@ import { RpcFailure } from "../../rpc.ts";
 import { systemClock } from "../jobs/clock.ts";
 import { autoRetry } from "../settings.ts";
 import { promptAccepted } from "../threads.ts";
+import { replaySavedQueue } from "./queue-store.ts";
 
 const GO_ON = "Check what was in progress, including every message since then that has no answer yet, and continue.";
 
@@ -211,6 +212,7 @@ export function installRetries(k: KernelContext): void {
       });
       if (waits.get(id) === retry) keep(id, undefined);
       promptAccepted(k, thread, taken);
+      await replaySavedQueue(k, thread);
       return taken;
     } catch (error) {
       asking.delete(id);

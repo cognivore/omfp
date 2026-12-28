@@ -45,6 +45,7 @@ export class Cards {
       type: "tool_execution_start",
       toolName: call.name,
       toolCallId: id,
+      startedAt: Date.now(),
       ...(command !== undefined && { args: { command } }),
     });
     return call;

@@ -45,6 +45,7 @@ export function piEvent(event: AgentSessionEvent): ThreadEvent | undefined {
     case "message_update":
       return messageUpdate(event.assistantMessageEvent);
     case "tool_execution_start":
+      return pi({ ...event, startedAt: Date.now() });
     case "tool_execution_update":
     case "tool_execution_end":
       return pi(event);

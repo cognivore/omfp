@@ -272,6 +272,8 @@ interface ToolEventFields {
 
 export interface ToolExecutionStartEvent extends ToolEventFields {
   args?: JsonValue;
+  /** Unix ms when the daemon observed this tool call start, so reconnecting windows show accurate live duration. */
+  startedAt?: number;
 }
 
 export interface ToolExecutionUpdateEvent extends ToolEventFields {
@@ -328,6 +330,7 @@ export const toolExecutionStartEvent = record<ToolExecutionStartEvent>({
   toolName: str,
   parentToolCallId: optional(str),
   args: optional(json),
+  startedAt: optional(num),
 });
 
 export const toolExecutionUpdateEvent = record<ToolExecutionUpdateEvent>({

@@ -115,7 +115,7 @@ test.each([
         "thread.set_thinking",
         "thread.queue.remove",
         "thread.queue.promote",
-        ...(kind === "codex" ? ["thread.steer"] : []),
+        ...(kind === "codex" || kind === "claude" ? ["thread.steer"] : []),
       ]);
       const threadId = saved.id;
       c.subscribe(threadTopic(threadId));
@@ -539,10 +539,11 @@ test("a new Codex thread sends three full-size photos in order and survives thei
 }, 15000);
 
 // spec: DMN-1068, DMN-1251, DMN-1772, PRT-649
-test.each(["claude", "codex"])(
+test.each(["claude", "codex", "antigravity"] as const)(
   "a %s turn keeps queued images with the first matching draft across promotion and removal",
   async (kind) => {
     const f = configured();
+    if (kind === "antigravity") f.write([f.claude, f.antigravity]);
     const t = await f.launch();
     const c = client(t.daemon);
     try {
@@ -554,7 +555,7 @@ test.each(["claude", "codex"])(
         workspaceId,
         offer: profile.offer,
         access: "full",
-        prompt: kind === "codex" ? "hang" : "wait",
+        prompt: kind === "codex" || kind === "antigravity" ? "hang" : "wait",
       });
       c.subscribe(threadTopic(threadId));
       await until(c, "a running native turn", (m) => m.thread(threadId)?.state.settled === false);
@@ -562,7 +563,7 @@ test.each(["claude", "codex"])(
       const duplicate = { threadId, text: "same" };
       await c.call("thread.follow_up", { ...duplicate, images: [image] });
       await c.call("thread.follow_up", duplicate);
-      const steering = kind === "codex";
+      const steering = kind === "codex" || kind === "claude";
       const issued = { threadId, text: "early" };
       if (!steering)
         await expect(c.call("thread.steer", { ...issued, onlyWhileRunning: true })).rejects.toMatchObject({
@@ -596,6 +597,135 @@ test.each(["claude", "codex"])(
   },
   20000,
 );
+
+// spec: DMN-2114
+test("queued native drafts with images survive daemon restart, stay editable while stopped, and land on resume", async () => {
+  const f = configured();
+  f.write([f.claude, f.antigravity]);
+  let t = await f.launch();
+  let c = client(t.daemon);
+  try {
+    const workspaceId = (await c.call("workspaces.list", {})).workspaces[0]?.id;
+    if (!workspaceId) throw new Error("Missing test workspace");
+    const profile = (await c.call("harnesses.list", { workspaceId })).profiles.find(
+      (p) => p.identity.kind === "antigravity",
+    );
+    if (!profile) throw new Error("Missing Antigravity profile");
+    const { id: threadId } = await c.call("harnesses.create", {
+      workspaceId,
+      offer: profile.offer,
+      access: "full",
+      prompt: "hang",
+    });
+    c.subscribe(threadTopic(threadId));
+    await until(c, "running antigravity turn", (m) => m.thread(threadId)?.state.settled === false);
+    const image = { type: "image", mimeType: "image/png", data: "YWJj" } as const;
+    await c.call("thread.prompt", { threadId, text: "drop-me", behavior: "steer", images: [image] });
+    await c.call("thread.follow_up", { threadId, text: "follow" });
+    await until(c, "queued drafts published", (m) => {
+      const q = m.thread(threadId)?.state.queue;
+      return q?.steering.join(",") === "drop-me" && q.follow_up.join(",") === "follow";
+    });
+
+    // Restart the daemon cleanly while the turn is running and drafts are queued.
+    c.close();
+    await t.stop();
+    t = await f.launch();
+    c = client(t.daemon);
+    c.subscribe(INDEX_TOPIC);
+    c.subscribe(threadTopic(threadId));
+    await until(c, "persisted queue restored on cold read", (m) => {
+      const q = m.thread(threadId)?.state.queue;
+      return q?.steering.join(",") === "drop-me" && q.follow_up.join(",") === "follow";
+    });
+    expect(c.model.index.threads.get(threadId)?.interruptedAt).toBeDefined();
+
+    // Remove the steering draft while stopped (returns its image) and promote the follow-up.
+    expect(await c.call("thread.queue.remove", { threadId, message: "drop-me", queue: "steering" })).toEqual({
+      removed: true,
+      images: [image],
+    });
+    expect(await c.call("thread.queue.promote", { threadId, message: "follow" })).toEqual({ promoted: true });
+    await until(c, "edited persisted queue", (m) => {
+      const q = m.thread(threadId)?.state.queue;
+      return q?.steering.join(",") === "follow" && q.follow_up.length === 0;
+    });
+
+    // Resuming delivers both the resume notice and the surviving queued draft.
+    await c.call("thread.resume", { threadId });
+    await until(c, "surviving draft delivered after resume", (m) => {
+      const state = m.thread(threadId)?.state;
+      if (!state?.settled) return false;
+      const texts = state.transcript.map((entry) => JSON.stringify(entry.message));
+      return (
+        texts.some((line) => line.includes("interrupted by a daemon restart")) &&
+        texts.some((line) => line.includes("resume reply")) &&
+        state.queue.steering.length === 0 &&
+        state.queue.follow_up.length === 0
+      );
+    });
+  } finally {
+    c.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 20000);
+
+// spec: DMN-2114
+test("aborting a stopped thread with persisted drafts returns them with images and clears disk state", async () => {
+  const f = configured();
+  f.write([f.claude, f.antigravity]);
+  let t = await f.launch();
+  let c = client(t.daemon);
+  try {
+    const workspaceId = (await c.call("workspaces.list", {})).workspaces[0]?.id;
+    if (!workspaceId) throw new Error("Missing test workspace");
+    const profile = (await c.call("harnesses.list", { workspaceId })).profiles.find(
+      (p) => p.identity.kind === "antigravity",
+    );
+    if (!profile) throw new Error("Missing Antigravity profile");
+    const { id: threadId } = await c.call("harnesses.create", {
+      workspaceId,
+      offer: profile.offer,
+      access: "full",
+      prompt: "hang",
+    });
+    c.subscribe(threadTopic(threadId));
+    await until(c, "running antigravity turn", (m) => m.thread(threadId)?.state.settled === false);
+    const image = { type: "image", mimeType: "image/png", data: "YWJj" } as const;
+    await c.call("thread.prompt", { threadId, text: "saved-steer", behavior: "steer", images: [image] });
+    await c.call("thread.follow_up", { threadId, text: "saved-follow" });
+    await until(c, "queued drafts published", (m) => {
+      const q = m.thread(threadId)?.state.queue;
+      return q?.steering.join(",") === "saved-steer" && q.follow_up.join(",") === "saved-follow";
+    });
+    c.close();
+    await t.stop();
+    t = await f.launch();
+    c = client(t.daemon);
+    c.subscribe(threadTopic(threadId));
+    await until(c, "persisted queue visible", (m) => m.thread(threadId)?.state.queue.steering[0] === "saved-steer");
+    expect(await c.call("thread.abort", { threadId })).toEqual({
+      steering: [{ text: "saved-steer", images: [image] }],
+      followUp: [{ text: "saved-follow" }],
+    });
+    await until(c, "queue cleared after abort", (m) => {
+      const q = m.thread(threadId)?.state.queue;
+      return q?.steering.length === 0 && q.follow_up.length === 0;
+    });
+    // Another restart must not resurrect aborted drafts.
+    c.close();
+    await t.stop();
+    t = await f.launch();
+    c = client(t.daemon);
+    const state = await c.call("thread.state", { threadId });
+    expect(state).toMatchObject({ queue: { steering: [], follow_up: [] } });
+  } finally {
+    c.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 20000);
 
 // spec: PRT-639, DMN-1735
 test("a raw client cannot invent an offer, widen access or reuse an offer for a replacement profile", async () => {

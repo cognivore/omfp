@@ -34,9 +34,28 @@ export function query({ prompt, options }: { prompt: AsyncIterable<unknown>; opt
   let probes = 0;
   let currentEffort = options.effort ?? "high";
   let currentModel = options.model;
-  const interrupted = Promise.withResolvers<void>();
+  let interrupted = Promise.withResolvers<void>();
+  const iterator = prompt[Symbol.asyncIterator]();
+  let buffered: unknown | undefined;
+  let nextInput: Promise<IteratorResult<unknown>> | undefined;
+  const pull = () => {
+    if (buffered !== undefined) {
+      const value = buffered;
+      buffered = undefined;
+      return Promise.resolve({ done: false as const, value });
+    }
+    if (nextInput !== undefined) {
+      const pending = nextInput;
+      nextInput = undefined;
+      return pending;
+    }
+    return iterator.next();
+  };
   async function* events() {
-    for await (const input of prompt) {
+    for (;;) {
+      const step = await pull();
+      if (step.done) return;
+      const input = step.value;
       if (
         !isObject(input) ||
         input.session_id !== session_id ||
@@ -46,6 +65,7 @@ export function query({ prompt, options }: { prompt: AsyncIterable<unknown>; opt
         throw new Error("Missing user content");
       if (options.model === "withdraw") writeFileSync(join(options.cwd, "unexpected-request"), "paid");
       const text = input.message.content[0]?.text;
+      const uuid = typeof input.uuid === "string" ? input.uuid : undefined;
       yield {
         type: "system",
         subtype: "init",
@@ -55,7 +75,64 @@ export function query({ prompt, options }: { prompt: AsyncIterable<unknown>; opt
         ...(options.model !== "no-effort" && { effort: currentEffort }),
       };
       if (text === "lost") return;
-      if (text === "wait") await interrupted.promise;
+      if (text === "wait") {
+        await interrupted.promise;
+        interrupted = Promise.withResolvers<void>();
+      }
+      if (text === "wait-steer" || text === "wait-steer-late") {
+        // Wait for a steered mid-turn message (or an interrupt).
+        nextInput = iterator.next();
+        const raced = await Promise.race([
+          nextInput.then((res) => ({ kind: "input" as const, res })),
+          interrupted.promise.then(() => ({ kind: "interrupted" as const })),
+        ]);
+        if (raced.kind === "input") {
+          nextInput = undefined;
+          const steered = raced.res.done ? undefined : raced.res.value;
+          const steerText =
+            isObject(steered) && isObject(steered.message) && Array.isArray(steered.message.content)
+              ? steered.message.content[0]?.text
+              : undefined;
+          const steerUuid = isObject(steered) && typeof steered.uuid === "string" ? steered.uuid : undefined;
+          const steerPriority = isObject(steered) ? steered.priority : undefined;
+          if (text === "wait-steer") {
+            const reply = `folded:${String(steerPriority)}:${String(steerText)}`;
+            yield {
+              type: "assistant",
+              session_id,
+              uuid: crypto.randomUUID(),
+              message: { content: [{ type: "text", text: reply }] },
+            };
+            yield {
+              type: "result",
+              subtype: "success",
+              session_id,
+              result: reply,
+              queued_turn_count: 0,
+              user_message_uuids: [uuid, steerUuid].filter((u): u is string => u !== undefined),
+            };
+            continue;
+          }
+          // Late steer: current turn finishes with queued_turn_count: 1, then the steered message runs next.
+          buffered = steered;
+          yield {
+            type: "assistant",
+            session_id,
+            uuid: crypto.randomUUID(),
+            message: { content: [{ type: "text", text: "first-done" }] },
+          };
+          yield {
+            type: "result",
+            subtype: "success",
+            session_id,
+            result: "first-done",
+            queued_turn_count: 1,
+            user_message_uuids: uuid ? [uuid] : [],
+          };
+          continue;
+        }
+        interrupted = Promise.withResolvers<void>();
+      }
       if (text === "used up" || text === "overloaded" || text === "recovers" || text === "throttled for long") {
         const retry = { type: "system", subtype: "api_retry", max_retries: 10, retry_delay_ms: 500, session_id };
         if (text === "used up") {
@@ -67,7 +144,10 @@ export function query({ prompt, options }: { prompt: AsyncIterable<unknown>; opt
           yield { ...retry, attempt: 1, error_status: 529, error: "overloaded" };
           yield { ...retry, attempt: 2, error_status: 529, error: "overloaded" };
         }
-        if (text === "throttled for long") await interrupted.promise;
+        if (text === "throttled for long") {
+          await interrupted.promise;
+          interrupted = Promise.withResolvers<void>();
+        }
         if (text !== "recovers") {
           const said =
             text === "used up"
@@ -117,9 +197,11 @@ export function query({ prompt, options }: { prompt: AsyncIterable<unknown>; opt
               : text === "permission"
                 ? (await options.canUseTool("Bash", { command: "pwd" }, { signal: new AbortController().signal }))
                     .behavior
-                : options.resume
-                  ? "resumed"
-                  : "started");
+                : text === "steer-second"
+                  ? `second:${String(input.priority)}`
+                  : options.resume
+                    ? "resumed"
+                    : "started");
       const id = options.model === "wrong" ? "other" : session_id;
       yield {
         type: "assistant",
@@ -127,7 +209,13 @@ export function query({ prompt, options }: { prompt: AsyncIterable<unknown>; opt
         uuid: crypto.randomUUID(),
         message: { content: [{ type: "text", text: reply }] },
       };
-      yield { type: "result", subtype: "success", session_id: id, result: reply };
+      yield {
+        type: "result",
+        subtype: "success",
+        session_id: id,
+        result: reply,
+        ...(uuid ? { user_message_uuids: [uuid], queued_turn_count: 0 } : {}),
+      };
     }
   }
   let closed = false;

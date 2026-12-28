@@ -1100,15 +1100,23 @@ describe("composer", () => {
     });
   });
 
-  // spec: UI-1742
+  // spec: UI-1742, UI-2160
   test("the busy composer distinguishes a priority draft from live steering", async () => {
-    const test = renderThread(<ComposerWidget />, busyEvents());
+    const test = renderThread(<ComposerWidget />, [
+      ...busyEvents(),
+      { kind: "pi", event: { type: "queue_update", steering: ["first"], followUp: ["second"] } },
+    ]);
     const set = (agentMethods: string[]) => {
       test.client.index({ threads: [{ ...summary(THREAD), agentMethods }] });
       test.flush();
     };
     set(["thread.queue.promote"]);
     expect(screen.getByTestId("send").textContent).toBe("Queue nextenter");
+    expect(input().placeholder).toBe("Queue next message (ctrl+enter queues after, ctrl+c interrupts)");
+    const chipsBefore = screen.getAllByTestId("queue-chip");
+    expect(chipsBefore[0]?.textContent).toContain("next");
+    expect(chipsBefore[0]?.textContent).not.toContain("steer");
+    expect(screen.getByTestId("queue-promote").textContent).toBe("Queue next");
     await userEvent.click(input());
     await userEvent.keyboard("Please focus here{Enter}");
     expect(test.client.callsTo("thread.prompt")[0]?.params).toEqual({
@@ -1118,6 +1126,35 @@ describe("composer", () => {
     });
     set(["thread.steer"]);
     expect(screen.getByTestId("send").textContent).toBe("Steer nowenter");
+    expect(input().placeholder).toBe("Steer the agent (ctrl+enter queues, ctrl+c interrupts)");
+    const chipsAfter = screen.getAllByTestId("queue-chip");
+    expect(chipsAfter[0]?.textContent).toContain("steer");
+    expect(screen.getByTestId("queue-promote").textContent).toBe("Steer now");
+  });
+
+  // spec: UI-2159
+  test("a running tool anchors its live composer elapsed timer to the daemon's startedAt and refreshes on visibility", () => {
+    // Daemon started the tool 5 minutes 43 seconds before this window opened.
+    const startedAt = 1_000_000;
+    const clock = new ManualClock(startedAt + 343_000);
+    renderThread(
+      <ComposerWidget />,
+      [
+        ...busyEvents(),
+        {
+          kind: "pi",
+          event: { type: "tool_execution_start", toolCallId: "t1", toolName: "claude.Bash", startedAt },
+        },
+      ],
+      clock,
+    );
+    expect(screen.getByTestId("activity-duration").textContent).toBe("5 min 43 s");
+    // Simulate a backgrounded phone whose interval was paused while wall-clock time jumped by 60 seconds.
+    act(() => {
+      clock.now = () => startedAt + 403_000;
+      window.dispatchEvent(new Event("pageshow"));
+    });
+    expect(screen.getByTestId("activity-duration").textContent).toBe("6 min 43 s");
   });
 
   // spec: UI-061, UI-148, UI-172

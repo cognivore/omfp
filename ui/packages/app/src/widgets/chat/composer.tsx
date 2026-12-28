@@ -228,7 +228,14 @@ export function ComposerWidget(_props: WidgetProps) {
           commands={state.commands}
           {...(activity === undefined || activityLabel === undefined
             ? {}
-            : { activityKey: activity.key, activityKind: activity.kind, activityLabel })}
+            : {
+                activityKey: activity.key,
+                activityKind: activity.kind,
+                activityLabel,
+                ...(activity.kind === "tool" && activity.startedAt !== undefined
+                  ? { activityStartedAt: activity.startedAt }
+                  : {}),
+              })}
         />
       )}
     </div>
@@ -1353,6 +1360,7 @@ export const Composer = memo(function Composer({
   activityKey,
   activityKind,
   activityLabel,
+  activityStartedAt,
 }: {
   threadId: string;
   busy: boolean;
@@ -1361,6 +1369,7 @@ export const Composer = memo(function Composer({
   activityKey?: string;
   activityKind?: ThreadActivity["kind"];
   activityLabel?: string;
+  activityStartedAt?: number;
 }) {
   const host = useHost();
   const call = useCall();
@@ -1387,7 +1396,12 @@ export const Composer = memo(function Composer({
   const [shell, setShell] = useState<{ readonly key: string; readonly command: string } | undefined>(undefined);
   const row =
     activityKey !== undefined && activityKind !== undefined && activityLabel !== undefined
-      ? { key: activityKey, kind: activityKind, label: activityLabel }
+      ? {
+          key: activityKey,
+          kind: activityKind,
+          label: activityLabel,
+          ...(activityStartedAt === undefined ? {} : { startedAt: activityStartedAt }),
+        }
       : shell === undefined
         ? undefined
         : { key: shell.key, kind: "tool" as const, label: text.activity.tool(shell.command) };
@@ -1616,13 +1630,18 @@ export const Composer = memo(function Composer({
   });
 
   const { onPaste, onDrop } = fileInput(attach, pastes.onPaste);
+  const live = useSupports("thread.steer", threadId);
   const placeholder =
     layout === "mobile"
       ? text.label
       : busy
-        ? keyless
-          ? text.placeholderBusyTouch
-          : text.placeholderBusy
+        ? live
+          ? keyless
+            ? text.placeholderBusyTouch
+            : text.placeholderBusy
+          : keyless
+            ? text.placeholderBusyQueueTouch
+            : text.placeholderBusyQueue
         : text.placeholderIdle;
 
   return (
@@ -1674,6 +1693,7 @@ export const Composer = memo(function Composer({
           activityKey={row.key}
           kind={row.kind}
           label={row.label}
+          {...(row.startedAt === undefined ? {} : { startedAt: row.startedAt })}
           short={keyless || tight}
           onAbort={abort}
         />
@@ -1745,6 +1765,7 @@ function ActivityRow({
   activityKey,
   kind,
   label,
+  startedAt,
   short,
   onAbort,
 }: {
@@ -1752,10 +1773,11 @@ function ActivityRow({
   activityKey: string;
   kind: ThreadActivity["kind"];
   label: string;
+  startedAt?: number;
   short: boolean;
   onAbort: () => void;
 }) {
-  const elapsed = useObservedElapsed(`activity/${threadId}/${activityKey}`, true) ?? 0;
+  const elapsed = useObservedElapsed(`activity/${threadId}/${activityKey}`, true, startedAt) ?? 0;
   return (
     <div className="omfp-composer__activity" data-testid="composer-activity" data-kind={kind}>
       {kind === "awaiting" ? (

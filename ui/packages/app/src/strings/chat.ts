@@ -245,6 +245,9 @@ export const chat = {
     placeholderBusy: "Steer the agent (ctrl+enter queues, ctrl+c interrupts)",
     /** A touch screen has none of those keys (UI-1273). */
     placeholderBusyTouch: "Steer the agent, or queue a follow-up",
+    /** Busy thread that cannot accept mid-turn steering (UI-1742). */
+    placeholderBusyQueue: "Queue next message (ctrl+enter queues after, ctrl+c interrupts)",
+    placeholderBusyQueueTouch: "Queue a message for after this turn",
     next: "Queue next",
     nextShort: "Next",
     send: { prompt: "Send", "follow-up": "Queue follow-up", steer: "Steer now" },
@@ -373,8 +376,10 @@ export const chat = {
   queue: {
     label: "Queued messages",
     kind: { steering: "steer", "follow-up": "follow-up" },
+    kindNext: "next",
     remove: "Remove",
     promote: "Steer now",
+    promoteNext: "Queue next",
     count: (count: number) => `${count} queued`,
     lagging: "falling behind",
     pace: (enqueued: number, processed: number) => `${enqueued} in / ${processed} out`,

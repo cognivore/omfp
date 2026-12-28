@@ -250,6 +250,7 @@ export function applyActivity(state: ThreadState, event: AgentEvent): ThreadStat
         ...run,
         status: "running",
         args: start.args ?? null,
+        ...(start.startedAt === undefined ? {} : { started_at: run.started_at ?? start.startedAt }),
       }));
     }
     case "tool_execution_update": {

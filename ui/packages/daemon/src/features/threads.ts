@@ -56,6 +56,7 @@ import { recordPrompt } from "./history.ts";
 import { installAgentMethods } from "./threads/agent.ts";
 import { clearInterrupted, installInterruptions } from "./threads/interrupted.ts";
 import { callingThread, installManagement, optionalApprovalMode } from "./threads/manage.ts";
+import { installQueuePersistence, noteQueuedImages, replaySavedQueue } from "./threads/queue-store.ts";
 import { cancelRetry, installRetries } from "./threads/retries.ts";
 import { considerTitle } from "./titles.ts";
 import { createWorkspace } from "./workspaces.ts";
@@ -141,9 +142,11 @@ export async function promptThread(
   call?: CallContext,
   initial?: { titleText: string; say: typeof thread.conversation.say },
 ): Promise<Taken> {
+  noteQueuedImages(k, thread, said.text, said.images);
   const accepted = await (initial ?? thread.conversation).say(said);
   admitMessage(k, thread, said.text, call, initial?.titleText);
   promptAccepted(k, thread, accepted);
+  if (!initial) await replaySavedQueue(k, thread);
   return accepted;
 }
 
@@ -223,6 +226,7 @@ export function install(k: KernelContext): void {
   });
   installManagement(k);
   installAgentMethods(k);
+  installQueuePersistence(k);
   installInterruptions(k);
   installRetries(k);
   k.threads.onEvent((thread, event) => {

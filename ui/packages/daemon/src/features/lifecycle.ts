@@ -31,7 +31,14 @@ export const DEFAULT_IDLE_TIMEOUT_MS = 15 * 60_000;
  * threads of their own (AGT-422).
  */
 export function hasPendingWork(k: KernelContext, thread: ThreadRuntime): boolean {
-  return !thread.state.settled || thread.continues() || agentJobsOf(k)?.pending(thread.id) === true;
+  const { settled, queue } = thread.state;
+  return (
+    !settled ||
+    thread.continues() ||
+    queue.steering.length > 0 ||
+    queue.follow_up.length > 0 ||
+    agentJobsOf(k)?.pending(thread.id) === true
+  );
 }
 
 /** Whether `thread`'s host runs with nothing to do (see the module's comment), whoever watches it. */

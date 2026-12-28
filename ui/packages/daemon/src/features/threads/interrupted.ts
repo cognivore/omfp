@@ -28,6 +28,7 @@ import { systemClock } from "../jobs/clock.ts";
 import { hasPendingWork } from "../lifecycle.ts";
 import { autoResumeSettings } from "../settings.ts";
 import { promptAccepted } from "../threads.ts";
+import { replaySavedQueue } from "./queue-store.ts";
 
 /** What `thread.resume` sends after a daemon stop (DMN-372). */
 export const RESUME_NOTICE =
@@ -227,6 +228,7 @@ export async function resume(k: KernelContext, thread: ThreadRuntime): Promise<{
     throw error;
   }
   promptAccepted(k, thread, accepted);
+  await replaySavedQueue(k, thread);
   return accepted;
 }
 

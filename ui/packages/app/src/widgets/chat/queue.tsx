@@ -23,6 +23,7 @@ import {
   useAnnounce,
   useCall,
   useHost,
+  useSupports,
   useThreadSummary,
   useWindowState,
 } from "omfp/sdk";
@@ -49,6 +50,7 @@ export function QueueChips({
   const [pending] = useWindowState(PENDING_QUEUE);
   const summary = useThreadSummary(threadId);
   const clock = useClock();
+  const live = useSupports("thread.steer", threadId);
   const chips = queueChips(state.queue, threadId, pending);
   const [collapsed, setCollapsed] = useState(false);
   useEffect(() => {
@@ -100,13 +102,23 @@ export function QueueChips({
       {chips.map((chip, index) => (
         // Queue texts may repeat; the position tells them apart.
         // biome-ignore lint/suspicious/noArrayIndexKey: see above
-        <QueuedMessage key={`${chip.queue}-${index}`} threadId={threadId} chip={chip} editable={editable} />
+        <QueuedMessage key={`${chip.queue}-${index}`} threadId={threadId} chip={chip} editable={editable} live={live} />
       ))}
     </QueueList>
   );
 }
 
-function QueuedMessage({ threadId, chip, editable }: { threadId: string; chip: QueuedMessageView; editable: boolean }) {
+function QueuedMessage({
+  threadId,
+  chip,
+  editable,
+  live,
+}: {
+  threadId: string;
+  chip: QueuedMessageView;
+  editable: boolean;
+  live: boolean;
+}) {
   const host = useHost();
   const call = useCall();
   const announce = useAnnounce();
@@ -210,13 +222,13 @@ function QueuedMessage({ threadId, chip, editable }: { threadId: string; chip: Q
   return (
     <QueueChip
       kind={chip.queue === "steering" ? "steer" : "follow-up"}
-      label={strings.chat.queue.kind[chip.queue]}
+      label={chip.queue === "steering" && !live ? strings.chat.queue.kindNext : strings.chat.queue.kind[chip.queue]}
       busy={busy}
       data-testid="queue-chip"
       data-queue={chip.queue}
       data-pending={chip.pending}
       data-editable={canEdit ? "true" : undefined}
-      promoteLabel={strings.chat.queue.promote}
+      promoteLabel={live ? strings.chat.queue.promote : strings.chat.queue.promoteNext}
       removeLabel={strings.chat.queue.remove}
       onPointerDown={onPointerDown}
       onPointerUp={onPointerUp}

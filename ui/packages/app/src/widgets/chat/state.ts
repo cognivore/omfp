@@ -136,28 +136,48 @@ export function useExpandCards(): (keys: readonly string[]) => void {
 }
 
 /**
- * Milliseconds since `key` was first observed active in this window. A settled item never observed live has no
- * elapsed time; an observed item keeps its last elapsed value when it settles (UI-1274, UI-695).
+ * Milliseconds since `key` started (using server `knownStartedAt` when provided, else when first observed active in
+ * this window). Refreshes immediately on `visibilitychange` / `pageshow` so a waking phone snaps to the true elapsed
+ * time. A settled item never observed live has no elapsed time; an observed item keeps its last elapsed value when it
+ * settles (UI-1274, UI-695).
  */
-export function useObservedElapsed(key: string, active: boolean): number | undefined {
+export function useObservedElapsed(key: string, active: boolean, knownStartedAt?: number): number | undefined {
   const clock = useClock();
   const [observedAt, setObservedAt] = useWindowState(OBSERVED_AT);
-  const startedAt = observedAt[key];
+  const startedAt = active ? (knownStartedAt ?? observedAt[key]) : observedAt[key];
   const [now, setNow] = useState(() => clock.now());
   useEffect(() => {
-    if (!active || startedAt !== undefined) {
+    if (!active) {
       return;
     }
-    const observed = clock.now();
-    setNow(observed);
-    setObservedAt((previous) => (previous[key] === undefined ? { ...previous, [key]: observed } : previous));
-  }, [active, clock, key, setObservedAt, startedAt]);
+    const anchor = knownStartedAt ?? observedAt[key] ?? clock.now();
+    if (observedAt[key] === anchor) {
+      return;
+    }
+    setNow(clock.now());
+    setObservedAt((previous) =>
+      previous[key] === anchor || (knownStartedAt === undefined && previous[key] !== undefined)
+        ? previous
+        : { ...previous, [key]: anchor },
+    );
+  }, [active, clock, key, knownStartedAt, observedAt, setObservedAt]);
   useEffect(() => {
     if (!active) {
       return undefined;
     }
-    setNow(clock.now());
-    return clock.every(100, () => setNow(clock.now()));
+    const tick = () => setNow(clock.now());
+    tick();
+    const cancel = clock.every(100, tick);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") tick();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    if (typeof window !== "undefined") window.addEventListener("pageshow", tick);
+    return () => {
+      cancel();
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+      if (typeof window !== "undefined") window.removeEventListener("pageshow", tick);
+    };
   }, [active, clock]);
   if (startedAt === undefined) {
     return active ? 0 : undefined;

@@ -318,6 +318,33 @@ test("a pending tool status can settle, but a stop abandons the check without a 
   expect(calls).toBe(3);
 });
 
+// spec: DMN-1732, DMN-2113, PRT-649
+test("Claude steers into a running turn with priority now and drains a late steer before settling", async () => {
+  const { agent, session, events, settled } = await setup("full");
+  try {
+    await agent.say({ when: "alone", text: "wait-steer" });
+    await agent.say({ when: "soon", text: "pivot" });
+    expect(await settled.next()).toBe(false);
+    expect(JSON.stringify(events)).toContain("folded:now:pivot");
+    expect(events.map(activity)).toContainEqual(
+      expect.objectContaining({
+        type: "message_end",
+        message: expect.objectContaining({ role: "user", steering: true, content: "pivot" }),
+      }),
+    );
+
+    // Late steer: current turn finishes with queued_turn_count: 1; run() drains the steered turn before settling.
+    await agent.say({ when: "alone", text: "wait-steer-late" });
+    await agent.say({ when: "into-turn", text: "steer-second" });
+    expect(await settled.next()).toBe(false);
+    expect(JSON.stringify(events)).toContain("first-done");
+    expect(JSON.stringify(events)).toContain("second:now");
+    expect(settled.pending).toBe(0);
+  } finally {
+    await session.close();
+  }
+});
+
 // spec: DMN-1732
 test("wrong Claude session IDs and missing results cannot publish a successful answer", async () => {
   for (const model of ["wrong", "ok"]) {

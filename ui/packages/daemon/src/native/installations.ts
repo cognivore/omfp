@@ -34,7 +34,7 @@ export const installations = Object.freeze({
     variable: "CLAUDE_CONFIG_DIR",
     accepts: ({ command, sdk }) => command.length === 1 && sdk !== undefined,
     organization: "organization",
-    steer: false,
+    steer: true,
     showResult: (name) => name !== "claude.Agent" && name !== "claude.Task",
     state({ status, tools }, required) {
       if (status === "pending") return "pending";

@@ -33,7 +33,7 @@ interface Query {
   setModel?(model?: string): Promise<void>;
   initializationResult(): Promise<unknown>;
   setPermissionMode(mode: string): Promise<void>;
-  interrupt(): Promise<unknown>;
+  interrupt(options?: { readonly cancelQueued?: boolean }): Promise<unknown>;
   next(): Promise<IteratorResult<unknown>>;
 }
 
@@ -49,21 +49,41 @@ function isQuery(value: unknown): value is Query {
   );
 }
 
-type Input = { readonly message: Message; readonly uuid: string };
+type Input = { readonly message: Message; readonly uuid: string; readonly priority?: "now" | "next" | "later" };
 class Prompts {
-  #slot = Promise.withResolvers<Input | undefined>();
+  readonly #pending: (Input | undefined)[] = [];
+  #slot: ReturnType<typeof Promise.withResolvers<Input | undefined>> | undefined;
+  #closed = false;
   constructor(private readonly sessionId: string) {}
   put(input?: Input) {
-    this.#slot.resolve(input);
+    if (this.#closed) return;
+    if (input === undefined) {
+      this.#closed = true;
+      this.#pending.length = 0;
+    }
+    if (this.#slot) {
+      const slot = this.#slot;
+      this.#slot = undefined;
+      slot.resolve(input);
+    } else {
+      this.#pending.push(input);
+    }
   }
   async *stream() {
     for (;;) {
-      const value = await this.#slot.promise;
-      this.#slot = Promise.withResolvers<Input | undefined>();
+      let value: Input | undefined;
+      if (this.#pending.length > 0) {
+        value = this.#pending.shift();
+      } else {
+        const slot = Promise.withResolvers<Input | undefined>();
+        this.#slot = slot;
+        value = await slot.promise;
+      }
       if (!value) return;
       const {
         message: { text, images },
         uuid,
+        priority,
       } = value;
       const content = [
         ...(text ? [{ type: "text", text }] : []),
@@ -78,6 +98,7 @@ class Prompts {
         session_id: this.sessionId,
         uuid,
         parent_tool_use_id: null,
+        ...(priority !== undefined ? { priority } : {}),
       };
     }
   }
@@ -201,12 +222,16 @@ class Provider {
 
   /** The turn ended with `result`. */
   finish(result: Record<string, unknown>) {
+    const shown = this.#shown;
+    const refused = this.#refused;
+    this.#shown = undefined;
+    this.#refused = undefined;
     if (this.turn.signal.aborted) return;
-    if (result.subtype === "success" && result.is_error !== true && this.#shown === undefined) {
+    if (result.subtype === "success" && result.is_error !== true && shown === undefined) {
       this.retried({ success: true });
       return;
     }
-    const reason = claudeFailure(result, this.#shown, this.#refused, Date.now()) ?? {
+    const reason = claudeFailure(result, shown, refused, Date.now()) ?? {
       message: "Claude Code stopped before completing the request. Check the session and its account before retrying.",
     };
     this.retried({ success: false, finalError: reason.message });
@@ -230,6 +255,7 @@ export async function openClaude(
   const mode = full ? "bypassPermissions" : "default";
   const prompts = new Prompts(id);
   let active: Turn | undefined;
+  let activeUuids: Set<string> | undefined;
   let query: Query;
   let models: readonly AvailableModel[] = [];
   let activeModelId: string | undefined = options.model;
@@ -379,9 +405,24 @@ export async function openClaude(
       await resources.close();
     },
     answer: questions.answer,
+    async steer(message: Message, signal: AbortSignal) {
+      const current = active;
+      const uuids = activeUuids;
+      if (!current || !uuids)
+        throw new RpcFailure("conflict", "No active Claude turn. Send the message as a new prompt.");
+      if (options.bridge) await requireTools("claude", signal, async () => query.mcpServerStatus?.());
+      const uuid = crypto.randomUUID();
+      await check(() => {
+        if (active !== current || activeUuids !== uuids || current.signal.aborted)
+          throw new RpcFailure("conflict", "The Claude turn ended before steering. Send a new prompt.");
+        uuids.add(uuid);
+        prompts.put({ message, uuid, priority: "now" });
+      }, signal);
+    },
     async run(message: Message, turn: Turn) {
       if (options.bridge) await requireTools("claude", turn.signal, async () => query.mcpServerStatus?.());
       const uuid = crypto.randomUUID();
+      const uuids = new Set<string>([uuid]);
       const interrupted = Promise.withResolvers<never>();
       let deadline: Timer | undefined;
       const interrupt = () => {
@@ -393,8 +434,13 @@ export async function openClaude(
           void resources.close().catch(() => {});
         };
         deadline = setTimeout(fail, 12_000);
-        void query.interrupt().then((receipt) => {
-          if (isObject(receipt) && Array.isArray(receipt.still_queued) && receipt.still_queued.includes(uuid)) fail();
+        void query.interrupt({ cancelQueued: true }).then((receipt) => {
+          if (
+            isObject(receipt) &&
+            Array.isArray(receipt.still_queued) &&
+            receipt.still_queued.some((queued) => typeof queued === "string" && uuids.has(queued))
+          )
+            fail();
         }, fail);
       };
       const tools = new Cards("claude", turn);
@@ -402,6 +448,7 @@ export async function openClaude(
       try {
         await check(() => {
           active = turn;
+          activeUuids = uuids;
           turn.signal.addEventListener("abort", interrupt, { once: true });
           turn.accept();
           prompts.put({ message, uuid });
@@ -419,7 +466,18 @@ export async function openClaude(
             if (value.type === "result") {
               if (value.session_id !== id) throw lost("Claude result identity");
               provider.finish(value);
-              return;
+              if (Array.isArray(value.user_message_uuids)) {
+                for (const consumed of value.user_message_uuids) {
+                  if (typeof consumed === "string") uuids.delete(consumed);
+                }
+              } else if (typeof value.user_message_uuid === "string") {
+                uuids.delete(value.user_message_uuid);
+              }
+              const queued = typeof value.queued_turn_count === "number" ? value.queued_turn_count : 0;
+              const morePending =
+                !turn.signal.aborted && (queued > 0 || (Array.isArray(value.user_message_uuids) && uuids.size > 0));
+              if (!morePending) return;
+              continue;
             }
             if (!provider.takes(value)) output(turn, value, tools);
           }
@@ -430,6 +488,7 @@ export async function openClaude(
         turn.signal.removeEventListener("abort", interrupt);
         questions.clear();
         active = undefined;
+        activeUuids = undefined;
         provider.retried({ success: false, finalError: "Retry cancelled" });
         tools.close();
       }

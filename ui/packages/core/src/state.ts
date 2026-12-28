@@ -100,6 +100,8 @@ export interface ToolRun {
    * for a call of the model.
    */
   readonly parent_tool_call_id?: string;
+  /** Unix ms when the daemon observed this tool call start (`tool_execution_start.startedAt`). */
+  readonly started_at?: number;
 }
 
 /** `details.async.state` of a job's result. */

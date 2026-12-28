@@ -16,6 +16,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Mid-turn steering for Claude Code threads (`thread.steer` over the Agent SDK input stream with late-steer draining),
+  persistent queued steering and follow-up drafts (with images) across daemon restarts and crashes, accurate `next` /
+  `Queue next` labels for non-steerable agents, and server-anchored live tool duration timers that refresh on
+  `visibilitychange` and `pageshow`.
 - Persistent SQLite FTS5 full-text search index for `threads.search` across both Pi sessions and native journals (skipping
   unchanged files and supporting multi-term queries across messages, titles and workspace names), paired with Command-K
   palette recency ranking, harness/folder metadata indexing, workspace + relative age beside conversation snippets, and

@@ -618,7 +618,16 @@ function ReadGroupMeta({
   cardKey: string;
   group: Extract<Block, { type: "readGroup" }>;
 }): ReactNode {
-  const observed = useObservedElapsed(`tool/${cardKey}`, group.status === "running");
+  const startedAt = group.cards.reduce<number | undefined>(
+    (earliest, card) =>
+      card.startedAt === undefined
+        ? earliest
+        : earliest === undefined
+          ? card.startedAt
+          : Math.min(earliest, card.startedAt),
+    undefined,
+  );
+  const observed = useObservedElapsed(`tool/${cardKey}`, group.status === "running", startedAt);
   const settled = group.cards.map((card) => card.durationMs ?? 0);
   const duration =
     group.status === "running" || group.cards.every((card) => card.durationMs === undefined)
@@ -646,7 +655,7 @@ function ToolMeta({
 }): ReactNode {
   const job = card.view.kind === "bash" ? card.view.background : undefined;
   const active = card.status === "composing" || card.status === "pending" || card.status === "running";
-  const observedDuration = useObservedElapsed(`tool/${card.toolCallId}`, active);
+  const observedDuration = useObservedElapsed(`tool/${card.toolCallId}`, active, card.startedAt);
   const duration = card.durationMs ?? observedDuration;
   const lastLine =
     job?.state === "running" && card.view.kind === "bash" ? lastOutputLine(card.view.output ?? "") : undefined;

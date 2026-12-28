@@ -13,6 +13,7 @@ const server = decode.exact(
   }),
 );
 let tools: Awaited<ReturnType<typeof connectTools>>;
+let hanging = false;
 
 const own = process.argv[2] === "acp" || process.argv[2]?.startsWith("--");
 const [variant, ...args] = own ? ["normal", ...process.argv.slice(2)] : process.argv.slice(2);
@@ -265,7 +266,10 @@ for await (const line of console) {
       } else if (request === "bad") done("unknown");
       else if (request === "moved") update({ sessionUpdate: "current_mode_update", currentModeId: "auto" });
       else if (request === "die") process.exit(1);
-      else if (request === "follow" || request.startsWith("[omfp]")) {
+      else if (request === "hang") {
+        hanging = true;
+        chunk("working");
+      } else if (request === "follow" || request.startsWith("[omfp]")) {
         chunk(`${opened} reply`);
         done();
       } else if (request === "native-agent" || request === "report" || request === "image") {
@@ -329,8 +333,9 @@ for await (const line of console) {
       break;
     }
     case "session/cancel":
-      if (params.sessionId !== sessionId || frame.id !== undefined || (request !== "wait" && !cancelled))
+      if (params.sessionId !== sessionId || frame.id !== undefined || (request !== "wait" && !cancelled && !hanging))
         throw new Error("Cancel must first retire this session's approval.");
+      hanging = false;
       done("cancelled");
       break;
     default:

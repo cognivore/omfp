@@ -61,6 +61,8 @@ export interface ToolCard {
   readonly status: CardStatus;
   /** Milliseconds from the end of the calling message to the result, when both carry timestamps. */
   readonly durationMs: number | undefined;
+  /** Unix ms when the daemon observed this tool call start, for accurate live timers across reconnects. */
+  readonly startedAt?: number;
   /** Pretty JSON, of the arguments parsed so far while composing (UI-054); their text when it holds no object. */
   readonly args: string;
   /** Native status cards can omit the argument record entirely (UI-1782). */
@@ -199,6 +201,7 @@ export function toolCard(
   const status = job === null ? statusOf(composing, run, result) : JOB_STATUS[job.state];
   const summary = summaryOf(name, intent, args);
   const ended = status === "succeeded" || status === "failed";
+  const startedAt = run?.started_at ?? (calledAt !== undefined && calledAt > 0 ? calledAt : undefined);
   return {
     toolCallId,
     name,
@@ -213,6 +216,7 @@ export function toolCard(
       job === null && calledAt !== undefined && finishedAt !== undefined && calledAt > 0 && finishedAt >= calledAt
         ? finishedAt - calledAt
         : undefined,
+    ...(startedAt === undefined ? {} : { startedAt }),
     ...(args === undefined &&
       partial === undefined &&
       /^(?:antigravity|codex|claude)\./.test(name) && { argumentsUnavailable: true }),

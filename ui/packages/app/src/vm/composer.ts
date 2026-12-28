@@ -78,7 +78,13 @@ export function isBusy(state: ThreadState): boolean {
 export type ThreadActivity =
   | { readonly key: string; readonly kind: "awaiting" }
   | { readonly key: string; readonly kind: "thinking"; readonly preview?: string }
-  | { readonly key: string; readonly kind: "tool"; readonly name: string; readonly intent?: string }
+  | {
+      readonly key: string;
+      readonly kind: "tool";
+      readonly name: string;
+      readonly intent?: string;
+      readonly startedAt?: number;
+    }
   | { readonly key: string; readonly kind: "working" };
 
 /**
@@ -106,6 +112,7 @@ export function activityOf(state: ThreadState): ThreadActivity | undefined {
         kind: "tool",
         name: tool.tool_name,
         ...(tool.intent === null || tool.intent === undefined || tool.intent === "" ? {} : { intent: tool.intent }),
+        ...(tool.started_at === undefined ? {} : { startedAt: tool.started_at }),
       };
     }
   }

@@ -17,6 +17,7 @@ import { approvalMode } from "../approvals.ts";
 import { checkSender, promptImages, promptThread, userBashAllowed } from "../threads.ts";
 import { resume } from "./interrupted.ts";
 import { callingThread } from "./manage.ts";
+import { abortSavedQueue, editSavedQueue } from "./queue-store.ts";
 
 export function installAgentMethods(k: KernelContext): void {
   const threadOf = (method: string, raw: unknown): [ThreadRuntime, Params] => {
@@ -46,6 +47,8 @@ export function installAgentMethods(k: KernelContext): void {
   k.methods.define("thread.follow_up", queue("followUp"));
   k.methods.define("thread.abort", async (raw) => {
     const [thread] = threadOf("thread.abort", raw);
+    const saved = abortSavedQueue(k, thread);
+    if (saved !== undefined) return { steering: saved.soon, followUp: saved.after };
     const { soon, after } = await thread.conversation.stop(null);
     return { steering: soon, followUp: after };
   });
@@ -53,11 +56,17 @@ export function installAgentMethods(k: KernelContext): void {
     const [thread, params] = threadOf("thread.queue.remove", raw);
     const queue = params.optionalString("queue") ?? "followUp";
     if (queue !== "steering" && queue !== "followUp") throw params.invalid("`queue` must be `steering` or `followUp`");
-    return thread.agent.queueRemove({ message: params.string("message"), queue });
+    const edit = { message: params.string("message"), queue } as const;
+    const saved = editSavedQueue(k, thread, "remove", edit);
+    if (saved !== undefined) return saved;
+    return thread.agent.queueRemove(edit);
   });
   k.methods.define("thread.queue.promote", async (raw) => {
     const [thread, params] = threadOf("thread.queue.promote", raw);
-    return thread.agent.queuePromote({ message: params.string("message"), queue: "followUp" });
+    const edit = { message: params.string("message"), queue: "followUp" } as const;
+    const saved = editSavedQueue(k, thread, "promote", edit);
+    if (saved !== undefined) return saved;
+    return thread.agent.queuePromote(edit);
   });
   k.methods.define("thread.compact", async (raw) => {
     const [thread, params] = threadOf("thread.compact", raw);
