@@ -7,6 +7,7 @@ import type * as Chats from "./handoffs.ts";
 import type {
   ConnectorCatalog,
   ConnectRequest,
+  DefaultSelection,
   ForkOrigin,
   Handoff,
   HarnessCatalog,
@@ -2727,6 +2728,8 @@ export interface Methods {
       access: HarnessIdentity["access"];
       /** The `id` of a model of the account's `harnesses.models` (PRT-732). */
       model?: string;
+      /** Recheck the exact default model and, for automatic choices, its allowance before creation (PRT-748). */
+      selection?: DefaultSelection;
     };
     result: ThreadSummary;
   };
