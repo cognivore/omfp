@@ -95,6 +95,10 @@ local chats can change OMFP. No credentials move between machines.
 
 Use one checked worker per provider account. All its local aliases must use the same resolved sign-in
 directory. Removing the field retires that worker and leaves the original conversations available.
+To stop offering a retired profile, worker or remote machine for new work without breaking
+existing threads or in-progress runs, set `"archived": true` on the entry (or list the account in
+`"archivedAccounts"` in `harnesses.json`, or the machine name in `"archivedNodes"` in `peers.json`
+or `handoffs.json`).
 Upgrade the receiver before adding this field and remove it before rolling back to an older version.
 
 ### Connect the two machines

@@ -327,3 +327,70 @@ test("private staging requires both ends to opt in and never exposes a Git desti
     removeDir(work);
   }
 }, 20000);
+
+// spec: DMN-2111
+test("archiving a peer machine or worker hides it from new offers while letting active assignments finish", async () => {
+  const f = configured();
+  const source = configured();
+  source.write([source.claude], "work");
+  const worker = await f.launch();
+  const work = await source.launch();
+  const grant = permitWorker(worker);
+  const call = (cmd: Command) => exchange(grant.outgoing(worker), "work", cmd);
+  try {
+    const [cwd] = work.workspaces;
+    if (!cwd) throw new Error("Missing sender workspace");
+    const peers = new Peers(work.dir);
+    const outgoing = grant.outgoing(worker, cwd);
+    enroll(work, [outgoing], []);
+
+    const listed = await peers.list(cwd);
+    expect(listed.profiles).toHaveLength(1);
+    const cachedOffer = listed.profiles[0]?.offer;
+    if (!cachedOffer) throw new Error("Expected active remote offer");
+
+    const offer = await call({ action: "offer" });
+    if (offer.kind !== "seat") throw new Error("Expected receiver seat offer");
+    const ticket = { run: "archive-run", thread: "primary", task: "review", attempt: 1 };
+    const send = (attempt: number, text: string, run = ticket.run): Command => ({
+      action: "send",
+      ticket: { ...ticket, run, attempt },
+      text,
+      until: Date.now() + 60_000,
+      grant: offer.seat.revision,
+    });
+    const settled = async (attempt: number) => {
+      const start = performance.now();
+      for (;;) {
+        const reply = await call({ action: "read", ticket: { ...ticket, attempt } });
+        if (reply.kind !== "working" && reply.kind !== "stopping") return reply;
+        if (performance.now() - start > 12000) throw new Error("Timed out waiting for peer turn");
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    };
+
+    expect(await call(send(1, "review"))).toEqual({ kind: "working" });
+    expect(await settled(1)).toEqual({ kind: "done", text: "started" });
+
+    // Archive on receiver: no new offers or brand-new assignments, but existing run can read & follow up.
+    enroll(worker, [], [{ ...grant.incoming, archived: true }]);
+    expect(await call({ action: "offer" })).toEqual({ kind: "declined" });
+    expect(await call(send(1, "brand-new", "new-run"))).toEqual({ kind: "declined" });
+    expect(await call({ action: "read", ticket })).toEqual({ kind: "done", text: "started" });
+    expect(await call(send(2, "follow up"))).toEqual({ kind: "working" });
+    expect(await settled(2)).toEqual({ kind: "done", text: "resumed" });
+
+    // Archive on sender: omitted from list() and enroll(), but routes(cwd, true) keeps the route for active runs.
+    const activeRouteKey = peers.routes(cwd)[0]?.key;
+    if (!activeRouteKey) throw new Error("Expected active route key");
+    enroll(work, [{ ...outgoing, archived: true }], []);
+    expect((await peers.list(cwd)).profiles).toEqual([]);
+    expect(peers.enroll(cwd, "remote", cachedOffer)).toBeUndefined();
+    expect(peers.routes(cwd)).toEqual([]);
+    expect(peers.routes(cwd, true).map((r) => r.key)).toEqual([activeRouteKey]);
+  } finally {
+    await Promise.all([worker.stop(), work.stop()]);
+    removeDir(worker);
+    removeDir(work);
+  }
+}, 25000);

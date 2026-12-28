@@ -16,7 +16,7 @@ export function withPeers(local: Fleet, peers: Peers, copies: Checkouts, clock: 
     const cwd = copies.workspace(entry.view.workspaceId);
     if (cwd) {
       try {
-        return peers.routes(cwd);
+        return peers.routes(cwd, true);
       } catch (error) {
         if (!(error instanceof RpcFailure)) throw error;
       }

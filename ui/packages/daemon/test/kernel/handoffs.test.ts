@@ -639,3 +639,73 @@ test("paired peers share profiles and models and start a handed-off thread direc
     removeDir(home);
   }
 });
+
+// spec: DMN-2111
+test("archived handoff machines stop new drafts while preserving existing links and pending inbox drafts", async () => {
+  const a = configured(),
+    b = configured();
+  a.write([a.claude], "Work");
+  b.write([{ ...b.codex, access: "supervised" }], "Home");
+  const work = await a.launch();
+  const home = await b.launch();
+  const left = client(work.daemon);
+  const right = client(home.daemon);
+  try {
+    const src = await project(left);
+    const from = src.profiles[0];
+    if (!from) throw new Error("Missing Work profile");
+    const source = await left.call("harnesses.create", {
+      workspaceId: src.workspaceId,
+      offer: from.offer,
+      access: "full",
+      prompt: "handoff source",
+    });
+    const query = { workspaceId: src.workspaceId, threadId: source.id };
+    const rules = pair(work, home);
+    const [target] = (await left.call("handoffs.list", query)).targets;
+    if (!target) throw new Error("Missing handoff target");
+
+    // Send one draft before archiving.
+    const id = crypto.randomUUID();
+    await left.call("handoffs.send", { ...query, id, offer: target.offer, prompt: "before archive" });
+
+    // Archive Home on Work (via archivedNodes) and Work on Home (via archived: true on the link).
+    writeFileSync(
+      path(work),
+      JSON.stringify({ version: 1, node: "Work", links: [rules.work.rule], archivedNodes: ["Home"] }),
+      { mode: 0o600 },
+    );
+    rules.home.write({ ...rules.home.rule, archived: true });
+
+    // Work cannot target archived Home for a new handoff, but keeps the existing sent link.
+    const afterList = await left.call("handoffs.list", query);
+    expect(afterList.targets).toEqual([]);
+    expect(afterList.links).toMatchObject([{ id, side: "sent", node: "Home" }]);
+    await expect(
+      left.call("handoffs.send", { ...query, id: crypto.randomUUID(), offer: target.offer, prompt: "blocked" }),
+    ).rejects.toMatchObject({ failure: { error: { code: "conflict" } } });
+
+    // Home still sees the already-delivered pending draft and can open & dismiss it; once empty, paired becomes false.
+    const inboxBefore = await right.call("handoffs.inbox", {});
+    expect(inboxBefore.paired).toBe(true);
+    expect(inboxBefore.pending).toMatchObject([{ id, node: "Work", project: "atlas" }]);
+    const draft = await right.call("handoffs.open", { id });
+    if (draft.kind !== "draft") throw new Error("Expected pending draft");
+    await right.call("handoffs.dismiss", { id, grant: draft.grant });
+    expect(await right.call("handoffs.inbox", {})).toEqual({ paired: false, pending: [] });
+
+    // Even if Work unarchives its side, archived Home refuses incoming new drafts.
+    rules.work.write(rules.work.rule);
+    const [freshTarget] = (await left.call("handoffs.list", query)).targets;
+    if (!freshTarget) throw new Error("Expected unarchived target on Work");
+    await expect(
+      left.call("handoffs.send", { ...query, id: crypto.randomUUID(), offer: freshTarget.offer, prompt: "rejected" }),
+    ).rejects.toMatchObject({ failure: { error: { code: "conflict" } } });
+  } finally {
+    left.close();
+    right.close();
+    await Promise.all([work.stop(), home.stop()]);
+    removeDir(work);
+    removeDir(home);
+  }
+});

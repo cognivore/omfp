@@ -39,8 +39,8 @@ export class Peers {
     return this.#busy.get(key) ?? 0;
   }
 
-  routes(cwd: string) {
-    const rules = importSeats(this.dir, cwd);
+  routes(cwd: string, includeArchived = false) {
+    const rules = importSeats(this.dir, cwd, { includeArchived });
     const source = rules.length ? machine(this.dir, cwd).node : "";
     return Object.freeze(
       rules

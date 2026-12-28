@@ -14,7 +14,9 @@ import { installations } from "./installations.ts";
 const { arrayOf, exact, fail, int, optional, struct, where } = decode;
 const version = where(int, (n) => n === 1);
 const label = where(field, (s) => s.trim() === s && s.length <= 320);
-const Worker = exact(struct({ id: ProfileName, login: label, organization: optional(label) }));
+const Worker = exact(
+  struct({ id: ProfileName, login: label, organization: optional(label), archived: optional(decode.bool) }),
+);
 const workerProblems = {
   launch: "Use checkedWorker on an unchecked Full YOLO Claude or Codex profile.",
   repeated: "Choose only one checkedWorker for this provider account.",
@@ -45,6 +47,7 @@ const Profile = struct({
   slots: where(int, (n) => n > 0 && n <= 32),
   workspaces: optional(where(arrayOf(path), (w) => w.length > 0 && w.length <= 256)),
   workspacesIn: optional(where(arrayOf(path), (w) => w.length > 0 && w.length <= 16)),
+  archived: optional(decode.bool),
 });
 /** Profile IDs, first choice first (DMN-2031). */
 const Prefer = where(
@@ -64,12 +67,14 @@ const Config = exact(
     overlays: optional(
       where(arrayOf(Overlay), (all) => all.length <= 256 && new Set(all.map((o) => o.workspace)).size === all.length),
     ),
+    archivedAccounts: optional(decode.bounded(ProfileName, 64)),
   }),
 );
 export interface LocalProfile {
   readonly binding: Binding;
   /** The exact former grant accepted for saved sessions only. Never a new offer. */
   readonly nativeChat?: Binding;
+  readonly archived?: true;
   readonly home: string;
   readonly command: readonly string[];
   readonly sdk?: string;
@@ -133,6 +138,7 @@ export function machine(configDir: string | undefined, cwd: string): Machine {
       limits.set(key, Math.min(limits.get(key) ?? slots, slots));
     }
     if (config.profiles.length + workers.size > 64) invalidWorker("capacity");
+    const archivedAccounts = new Set(config.archivedAccounts ?? []);
     const workerStores = new Map<string, string>();
     const project = realpathSync(cwd);
     for (const entry of config.profiles) {
@@ -216,10 +222,15 @@ export function machine(configDir: string | undefined, cwd: string): Machine {
             .digest("hex");
           return Object.freeze({ version: 1, identity, revision });
         };
+        const archived =
+          entry.archived === true ||
+          archivedAccounts.has(account) ||
+          (seat === checkedWorker && checkedWorker.archived === true);
         eligible.push(
           Object.freeze({
             binding: bind(seat === checkedWorker ? "native" : (entry.tools ?? "omfp")),
             ...(seat === entry && entry.includeNativeChats && { nativeChat: bind("native") }),
+            ...(archived && { archived: true as const }),
             slots: limits.get(provider) ?? slots,
             ...launch,
           }),
@@ -240,7 +251,7 @@ export function machine(configDir: string | undefined, cwd: string): Machine {
       return at < 0 ? order.length : at;
     };
     eligible.sort((a, b) => rank(a) - rank(b));
-    const first = eligible[0];
+    const first = eligible.find((profile) => !profile.archived);
     const preferred = first && rank(first) < order.length ? first.binding.identity.id : undefined;
     return Object.freeze({
       node: config.node,

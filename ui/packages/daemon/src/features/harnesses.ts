@@ -49,11 +49,13 @@ export function installHarnesses(
     requireWindow(call);
     const workspace = k.workspaces.require(workspaceId);
     const { profiles, defaultSwarmAccess, preferences } = machine(k.paths.configDir, workspace.path);
-    const offers = profiles.map((profile) => ({
-      profile,
-      // The window can detect a change without receiving paths, email addresses or a stable fingerprint.
-      offer: createHmac("sha256", epoch).update(workspace.id).update(profile.binding.revision).digest("hex"),
-    }));
+    const offers = profiles
+      .filter((profile) => !profile.archived)
+      .map((profile) => ({
+        profile,
+        // The window can detect a change without receiving paths, email addresses or a stable fingerprint.
+        offer: createHmac("sha256", epoch).update(workspace.id).update(profile.binding.revision).digest("hex"),
+      }));
     return { offers, defaultSwarmAccess, preferences, path: workspace.path };
   }
   function selected(workspaceId: string, requested: string, access: string | undefined, call: CallContext) {
@@ -229,7 +231,7 @@ export function installHarnesses(
       } else {
         const workspace = k.workspaces.require(workspaceId);
         const found = machine(k.paths.configDir, workspace.path).profiles.find(
-          (p) => p.binding.identity.id === profile && p.binding.identity.access === access,
+          (p) => !p.archived && p.binding.identity.id === profile && p.binding.identity.access === access,
         );
         if (!found)
           throw new RpcFailure(

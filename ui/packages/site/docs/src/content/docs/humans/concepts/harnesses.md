@@ -312,6 +312,8 @@ If a request cannot be represented, omfp declines or cancels it.
 | `tools: "native"` | Pure harness mode. omfp adds no workspace tools. The harness keeps any tools and settings it loads itself. |
 | `tools: "omfp"` | Default for local profiles. The agent can discover and call workspace tools and propose live changes. |
 | `includeNativeChats` | Optional. Add the bridge to matching saved local chats when the daemon restores them. Defaults to false. |
+| `archived` | Optional. Hide a retired profile (or `checkedWorker`) from new threads, swarms, peer offers and handoffs while keeping existing saved chats and active runs resumable. |
+| `archivedAccounts` | Optional top-level list alongside `profiles`. Archives every profile using a listed `account` label without invalidating existing saved chats. |
 
 The window sees the public labels and whether sign-in verification is required. The executable, SDK,
 login and home stay in local settings. The child process gets the chosen home and a limited environment.

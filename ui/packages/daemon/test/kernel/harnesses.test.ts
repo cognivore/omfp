@@ -1220,3 +1220,107 @@ test.each([
   },
   20000,
 );
+
+// spec: DMN-2111
+test("archived profiles disappear from new threads, handoffs and swarms while old threads keep resuming", async () => {
+  const f = configured();
+  f.write([f.claude, f.codex]);
+  let t = await f.launch();
+  let c = client(t.daemon);
+  try {
+    const [workspace] = (await c.call("workspaces.list", {})).workspaces;
+    if (!workspace) throw new Error("Missing workspace");
+    const workspaceId = workspace.id;
+    const before = await c.call("harnesses.list", { workspaceId });
+    const claude = before.profiles.find((p) => p.identity.kind === "claude");
+    const codex = before.profiles.find((p) => p.identity.kind === "codex");
+    if (!claude || !codex) throw new Error("Missing baseline profiles");
+
+    const saved = await c.call("harnesses.create", {
+      workspaceId,
+      offer: claude.offer,
+      access: "full",
+      prompt: "native-agent",
+    });
+    c.subscribe(threadTopic(saved.id));
+    await until(c, "initial reply", (m) => {
+      const state = m.thread(saved.id)?.state;
+      return !!state?.settled && state.transcript.length >= 2;
+    });
+
+    // Archive Claude directly; only Codex remains selectable.
+    f.write([{ ...f.claude, archived: true }, f.codex]);
+    const after = await c.call("harnesses.list", { workspaceId });
+    expect(after.profiles.map((p) => p.identity.id)).toEqual([codex.identity.id]);
+
+    // Stale offer for archived Claude cannot create a new thread, handoff, or swarm.
+    await expect(
+      c.call("harnesses.create", { workspaceId, offer: claude.offer, access: "full", prompt: "blocked" }),
+    ).rejects.toMatchObject({ failure: { error: { code: "conflict" } } });
+    await expect(
+      c.call("harnesses.handoff", {
+        sourceThreadId: saved.id,
+        workspaceId,
+        offer: claude.offer,
+        access: "full",
+        prompt: "blocked handoff",
+      }),
+    ).rejects.toMatchObject({ failure: { error: { code: "conflict" } } });
+    await expect(
+      c.call("swarms.start", {
+        version: 1,
+        requestId: "archived-profile-swarm",
+        workspaceId,
+        access: "full",
+        slots: 1,
+        depth: 1,
+        retries: 0,
+        pool: [{ name: "lead", offer: claude.offer }],
+        tasks: [{ id: "lead", on: "lead", goal: "blocked swarm" }],
+      }),
+    ).rejects.toMatchObject({ failure: { error: { code: "conflict" } } });
+
+    // Existing saved thread on archived Claude still accepts follow-up prompts, including after restart.
+    c.close();
+    await t.stop();
+    t = await f.launch();
+    c = client(t.daemon);
+    c.subscribe(threadTopic(saved.id));
+    await until(c, "restored history", (m) => (m.thread(saved.id)?.state.transcript.length ?? 0) >= 4);
+    await c.call("thread.prompt", { threadId: saved.id, text: "follow" });
+    await until(
+      c,
+      "archived thread follow-up",
+      (m) => (m.thread(saved.id)?.state.transcript.length ?? 0) >= 6 && m.thread(saved.id)?.state.settled === true,
+    );
+    expect(JSON.stringify(c.model.thread(saved.id)?.state.transcript.at(-1))).toContain("resumed");
+
+    // Top-level archivedAccounts hides all profiles under each listed account.
+    writeFileSync(
+      join(t.dir, "harnesses.json"),
+      JSON.stringify({
+        version: 1,
+        node: "local",
+        profiles: [f.claude, f.codex],
+        archivedAccounts: [f.claude.account],
+      }),
+    );
+    expect((await c.call("harnesses.list", { workspaceId })).profiles.map((p) => p.identity.id)).toEqual([
+      codex.identity.id,
+    ]);
+    writeFileSync(
+      join(t.dir, "harnesses.json"),
+      JSON.stringify({
+        version: 1,
+        node: "local",
+        profiles: [f.claude, f.codex],
+        archivedAccounts: [f.claude.account, f.codex.account],
+      }),
+    );
+    expect((await c.call("harnesses.list", { workspaceId })).profiles).toEqual([]);
+  } finally {
+    c.close();
+    await t.stop();
+    removeDir(t);
+  }
+}, 25000);

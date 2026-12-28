@@ -460,3 +460,60 @@ test("the baseline order picks the first profile and a workspace overlay goes ah
     expect(() => machine(f.root, f.project)).toThrow(/harnesses\.json/);
   }
 });
+
+// spec: DMN-2111
+test("archived profiles, checked workers and archivedAccounts keep existing bindings and limits unchanged", () => {
+  using f = fixture();
+  const checkedWorker = { id: "Remote", login: f.a.login };
+  const local = { ...f.a, access: "full", login: undefined, tools: "omfp", includeNativeChats: true, checkedWorker };
+  const writeConfig = (profiles: unknown[], archivedAccounts?: unknown) =>
+    writeFileSync(
+      join(f.root, "harnesses.json"),
+      JSON.stringify({
+        version: 1,
+        node: "alpha",
+        profiles,
+        ...(archivedAccounts !== undefined && { archivedAccounts }),
+      }),
+    );
+  writeConfig([local, f.b]);
+  const [before, workerBefore, bBefore] = loadProfiles(f.root, f.project);
+  if (!before || !workerBefore || !bBefore) throw new Error("Missing baseline profiles");
+  expect(before.archived).toBeUndefined();
+  expect(workerBefore.archived).toBeUndefined();
+
+  // Archiving only checkedWorker preserves its revision without archiving the parent local profile.
+  writeConfig([{ ...local, checkedWorker: { ...checkedWorker, archived: true } }, f.b]);
+  const [parentActive, workerArchived] = loadProfiles(f.root, f.project);
+  expect(parentActive?.archived).toBeUndefined();
+  expect(workerArchived?.archived).toBe(true);
+  expect(workerArchived?.binding).toEqual(workerBefore.binding);
+  expect(resolveProfile(f.root, f.project, workerBefore.binding).binding).toEqual(workerBefore.binding);
+
+  // Archiving the profile entry archives both the profile and its checkedWorker while preserving bindings and nativeChat.
+  writeConfig([{ ...local, archived: true }, f.b]);
+  const [archived, archivedWorker, stillActive] = loadProfiles(f.root, f.project);
+  expect(archived?.archived).toBe(true);
+  expect(archivedWorker?.archived).toBe(true);
+  expect(stillActive?.archived).toBeUndefined();
+  expect(archived?.binding).toEqual(before.binding);
+  expect(archived?.nativeChat).toEqual(before.nativeChat);
+  expect(archivedWorker?.binding).toEqual(workerBefore.binding);
+  expect(resolveProfile(f.root, f.project, before.binding).binding).toEqual(before.binding);
+  if (!before.nativeChat) throw new Error("Expected nativeChat compatibility binding");
+  expect(resolveProfile(f.root, f.project, before.binding, before.nativeChat).binding).toEqual(before.binding);
+
+  // Top-level archivedAccounts archives all aliases of that account without changing bindings or shared slots.
+  writeConfig([{ ...f.a, slots: 3 }, { ...f.a, id: "Alias", slots: 1 }, f.b], [f.a.account]);
+  const [first, alias, personal] = loadProfiles(f.root, f.project);
+  expect(first?.archived).toBe(true);
+  expect(alias?.archived).toBe(true);
+  expect(first?.slots).toBe(1);
+  expect(personal?.archived).toBeUndefined();
+
+  // Malformed archived / archivedAccounts fail closed.
+  writeConfig([{ ...f.a, archived: "yes" }]);
+  expect(() => loadProfiles(f.root, f.project)).toThrow(/harnesses.json/);
+  writeConfig([f.a], ["bad account name!"]);
+  expect(() => loadProfiles(f.root, f.project)).toThrow(/harnesses.json/);
+});

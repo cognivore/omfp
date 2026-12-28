@@ -27,10 +27,18 @@ const Rule = exact(
     origin: MachineOrigin,
     endpoint: optional(MachineOrigin),
     token: Offer,
+    archived: optional(bool),
   }),
 );
 const Config = where(
-  exact(struct({ version, node: ProfileName, links: bounded(Rule, 32) })),
+  exact(
+    struct({
+      version,
+      node: ProfileName,
+      links: bounded(Rule, 32),
+      archivedNodes: decode.optional(bounded(ProfileName, 32)),
+    }),
+  ),
   ({ node, links }) =>
     links.every((l) => l.node !== node) &&
     new Set(links.map((l) => l.token)).size === links.length &&
@@ -42,14 +50,17 @@ export const stamp = (key: string, ...fields: readonly string[]) =>
 export function paired(dir: string | undefined) {
   try {
     const config = dir === undefined ? undefined : settings(dir, "handoffs.json", Config);
+    const archivedNodes = new Set(config?.archivedNodes ?? []);
     return Object.freeze(
       config?.links.map((rule) => {
         const { node, project, origin, workspace, token } = rule;
         const local = config.node;
         const key = (from: string, to: string) => stamp(token, "handoff/1", from, to, project);
+        const archived = rule.archived === true || archivedNodes.has(node);
         return Object.freeze({
           local,
           workspace,
+          ...(archived && { archived: true as const }),
           peer: Object.freeze({ node, project, origin }),
           endpoint: rule.endpoint ?? origin,
           revision: stamp(token, "pair", local, node, project, origin, workspace),
@@ -154,7 +165,7 @@ export function receive(dir: string | undefined, handlers: ReceiveHandlers | Rec
   const h: ReceiveHandlers = typeof handlers === "function" ? { save: handlers } : handlers;
   return endpoint(
     pathName,
-    (hHeader) => bearer(hHeader, () => paired(dir)),
+    (hHeader) => bearer(hHeader, () => paired(dir).filter((link) => !link.archived)),
     Incoming,
     async (link, msg) => {
       if (msg.from !== link.peer.node || msg.to !== link.local || msg.project !== link.peer.project) return;

@@ -129,7 +129,7 @@ export function installHandoffs(
         const host = machine(configDir, link.workspace);
         return {
           pi: k.options.pi !== false,
-          profiles: host.profiles.map((p) => p.binding.identity),
+          profiles: host.profiles.filter((p) => !p.archived).map((p) => p.binding.identity),
         };
       },
       models: async (link, profileId) => {
@@ -153,7 +153,7 @@ export function installHandoffs(
           };
         }
         const host = machine(configDir, link.workspace);
-        const found = host.profiles.find((p) => p.binding.identity.id === profileId);
+        const found = host.profiles.find((p) => !p.archived && p.binding.identity.id === profileId);
         if (!found) unavailable();
         const listed = await native.list(found, link.workspace);
         return {
@@ -207,7 +207,9 @@ export function installHandoffs(
     const request = input(call, ChatSource, raw);
     const links = source(request);
     return HandoffIndex({
-      targets: links.map((link) => ({ ...link.peer, offer: offer(link, request.workspaceId) })),
+      targets: links
+        .filter((link) => !link.archived)
+        .map((link) => ({ ...link.peer, offer: offer(link, request.workspaceId) })),
       links: box.links(request.workspaceId, request.threadId).flatMap(({ id, revision, state, at }) => {
         const link = links.find((l) => l.revision === revision);
         return link ? [{ ...link.peer, id, at, side: state }] : [];
@@ -232,7 +234,7 @@ export function installHandoffs(
   k.methods.define("handoffs.send", async (raw, call) => {
     const req = input(call, SendDraft, raw);
     const { workspaceId, threadId, id, prompt } = req;
-    const link = source(req).find((l) => offer(l, workspaceId) === req.offer);
+    const link = source(req).find((l) => !l.archived && offer(l, workspaceId) === req.offer);
     if (!link)
       throw new RpcFailure(
         "conflict",
@@ -286,12 +288,13 @@ export function installHandoffs(
   k.methods.define("handoffs.inbox", (raw, call) => {
     input(call, empty, raw);
     const links = paired(configDir);
+    const pending = box.pending().flatMap(({ id, revision, workspaceId, at }) => {
+      const link = connection(workspaceId, revision, links);
+      return link ? [{ id, node: link.peer.node, project: link.peer.project, workspaceId, at }] : [];
+    });
     return HandoffInbox({
-      paired: links.length > 0,
-      pending: box.pending().flatMap(({ id, revision, workspaceId, at }) => {
-        const link = connection(workspaceId, revision, links);
-        return link ? [{ id, node: link.peer.node, project: link.peer.project, workspaceId, at }] : [];
-      }),
+      paired: links.some((l) => !l.archived) || pending.length > 0,
+      pending,
     });
   });
   k.methods.define("handoffs.open", (raw, call) => {

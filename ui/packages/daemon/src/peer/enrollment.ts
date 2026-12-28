@@ -26,13 +26,21 @@ const scope = {
   account: ProfileName,
   token: Offer,
   staging: decode.optional(destination),
+  archived: decode.optional(decode.bool),
 };
 const Send = exact(struct({ ...scope, node: ProfileName, origin: MachineOrigin }));
 const Receive = exact(struct({ ...scope, source: ProfileName }));
 export type Send = decode.Of<typeof Send>;
 export type Receive = decode.Of<typeof Receive>;
 const Config = where(
-  exact(struct({ version: SwarmVersion, imports: bounded(Send, 32), exports: bounded(Receive, 32) })),
+  exact(
+    struct({
+      version: SwarmVersion,
+      imports: bounded(Send, 32),
+      exports: bounded(Receive, 32),
+      archivedNodes: decode.optional(bounded(ProfileName, 32)),
+    }),
+  ),
   (c) => {
     const all = [...c.imports, ...c.exports];
     return (
@@ -43,10 +51,27 @@ const Config = where(
 );
 const none: readonly Send[] = Object.freeze([]);
 
+function canonical<T extends { readonly archived?: boolean }>(rule: T): Omit<T, "archived"> {
+  const { archived: _, ...rest } = rule;
+  return rest;
+}
+
 function read(dir: string | undefined) {
   if (!dir) return;
   try {
-    return settings(dir, "peers.json", Config);
+    const config = settings(dir, "peers.json", Config);
+    if (!config) return;
+    const archivedNodes = new Set(config.archivedNodes ?? []);
+    if (!archivedNodes.size) return config;
+    return Object.freeze({
+      ...config,
+      imports: Object.freeze(
+        config.imports.map((r) => (archivedNodes.has(r.node) ? Object.freeze({ ...r, archived: true }) : r)),
+      ),
+      exports: Object.freeze(
+        config.exports.map((r) => (archivedNodes.has(r.source) ? Object.freeze({ ...r, archived: true }) : r)),
+      ),
+    });
   } catch (cause) {
     throw new RpcFailure(
       "conflict",
@@ -55,11 +80,11 @@ function read(dir: string | undefined) {
     );
   }
 }
-export function importSeats(dir: string | undefined, cwd: string) {
+export function importSeats(dir: string | undefined, cwd: string, options?: { readonly includeArchived?: boolean }) {
   const rules = read(dir)?.imports;
   if (!rules?.length) return none;
   const workspace = realpathSync(cwd);
-  return Object.freeze(rules.filter((r) => r.workspace === workspace));
+  return Object.freeze(rules.filter((r) => r.workspace === workspace && (options?.includeArchived || !r.archived)));
 }
 export function authorise(dir: string | undefined, header: string | null) {
   return bearer(header, () => read(dir)?.exports);
@@ -80,13 +105,14 @@ export type Seat = decode.Of<typeof Seat>;
 export function acceptSeat(dir: string | undefined, rule: Receive): Seat {
   return enrolled(dir, rule).seat;
 }
-export function enrolled(dir: string | undefined, rule: Receive) {
+export function enrolled(dir: string | undefined, rule: Receive, options?: { readonly allowArchived?: boolean }) {
   const host = machine(dir, rule.workspace);
   const p = host.profiles.find((p) => p.binding.identity.id === rule.profile);
   const identity = p?.binding.identity;
   if (
     !p ||
     !identity ||
+    (!options?.allowArchived && (rule.archived || p.archived)) ||
     identity.kind !== rule.kind ||
     identity.account !== rule.account ||
     identity.tools !== "native" ||
@@ -109,11 +135,13 @@ export function accepts(rule: Send, seat: Pick<Seat, "identity">) {
 }
 function issue(rule: Receive, revision: string) {
   return createHmac("sha256", rule.token)
-    .update(JSON.stringify([rule, revision]))
+    .update(JSON.stringify([canonical(rule), revision]))
     .digest("hex");
 }
 export function channelId(rule: Receive) {
-  return createHash("sha256").update(JSON.stringify(rule)).digest("hex");
+  return createHash("sha256")
+    .update(JSON.stringify(canonical(rule)))
+    .digest("hex");
 }
 type Project = Pick<Receive, "source" | "project">;
 export function sameProject(rule: Receive, assignment: Project) {
@@ -136,6 +164,6 @@ export function workerGrant(dir: string | undefined, workspace: string, revision
 }
 export function importId(source: string, rule: Send) {
   return createHash("sha256")
-    .update(JSON.stringify([source, rule]))
+    .update(JSON.stringify([source, canonical(rule)]))
     .digest("hex");
 }

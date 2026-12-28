@@ -86,7 +86,7 @@ export class Inbox {
     };
     let approved: ReturnType<typeof enrolled>;
     try {
-      approved = enrolled(this.dir, rule);
+      approved = enrolled(this.dir, rule, { allowArchived: Boolean(entry && prior) });
     } catch (error) {
       if (!(error instanceof RpcFailure)) throw error;
       return refuse("declined");
