@@ -1,3 +1,4 @@
+import { threadLinkId } from "@omfp/core";
 import {
   type ComponentProps,
   type ComponentType,
@@ -29,7 +30,6 @@ import {
   relativeSource,
   resolvePath,
 } from "./paths.tsx";
-import { threadLinkId } from "./thread-links.ts";
 
 const REMARK_PLUGINS = [remarkGfm, remarkClosedFences, remarkMath];
 

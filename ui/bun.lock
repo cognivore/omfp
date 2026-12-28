@@ -136,6 +136,7 @@
         "@codemirror/state": "6.7.6",
         "@codemirror/view": "6.44.2",
         "@lezer/highlight": "1.2.5",
+        "@omfp/core": "workspace:*",
         "@replit/codemirror-lang-nix": "6.0.1",
         "@replit/codemirror-vim": "6.4.0",
         "@xterm/addon-fit": "0.11.0",

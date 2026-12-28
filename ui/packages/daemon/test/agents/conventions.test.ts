@@ -22,7 +22,7 @@ export default function apply(ctx: Context) {
 }
 `;
 
-// spec: AGT-340, AGT-507, AGT-409, AGT-526
+// spec: AGT-340, AGT-507, AGT-409, AGT-526, AGT-554
 test("the system prompt carries the omfp conventions, the init file's prompt and the listed AGENTS.md files", async () => {
   const a = await agents({
     ".omfp/init.ts": INIT,
@@ -37,6 +37,8 @@ test("the system prompt carries the omfp conventions, the init file's prompt and
   expect(system).toContain(`(ID: ${a.workspaceId}), the folder ${a.folder}`);
   expect(system).toContain("# omfp widgets");
   expect(system).toContain(`your thread id is ${thread}`);
+  expect(system).toContain("read omfp://thread/<id>");
+  expect(system).toContain("as background");
   expect(system).toContain("PROMPT-MARK: run the tests with just test.");
   expect(system).toContain("APP-RULES: never touch vendor/.");
   expect(system).toContain("LIB-RULES: keep it small.");

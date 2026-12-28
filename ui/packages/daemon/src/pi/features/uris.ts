@@ -39,6 +39,7 @@ import {
   type ReadToolDetails,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { THREAD_LINK_PREFIX } from "@omfp/core";
 import { type TObject, type TSchema, Type } from "typebox";
 import type { FileText } from "../../contracts.ts";
 import {
@@ -84,6 +85,9 @@ function withLocal<P extends TSchema, D>(
     description: `${definition.description}\n\n${note}`,
     execute(toolCallId, params, signal, onUpdate, ctx) {
       const path = typeof params === "object" && params !== null && "path" in params ? params.path : undefined;
+      if (typeof path === "string" && path.startsWith(THREAD_LINK_PREFIX)) {
+        return Promise.reject(new Error("A session reference names a read-only transcript. Use read to open it."));
+      }
       if (typeof path === "string" && path.startsWith(OMFP_SCHEME)) {
         return Promise.reject(new Error(`${path} is omfp's read-only docs: read it with read`));
       }
@@ -201,7 +205,8 @@ const SEARCH_NOTE = "`path` may be `local://`, this thread's shared artifacts fo
 /** The schemes `read` takes besides pi's paths, as its description tells them. */
 const READ_NOTE =
   `${LOCAL_NOTE} \`local://\` alone lists it. \`omfp://…\` reads omfp's docs and references: start at omfp://docs. ` +
-  "`thread://<id>` reads a thread's transcript (`thread://` alone lists this thread's child threads). " +
+  "`omfp://thread/<id>` and `thread://<id>` read a thread's transcript. Keep #message=… to read only that message. " +
+  "`thread://` alone lists this thread's child threads. " +
   "`job://<id-or-name>` reads one of your background jobs, status and output (`job://` alone lists them).";
 
 /** `READ_NOTE` with the workspace's declared schemes and file readers. */

@@ -5,6 +5,7 @@
  * Every component forwards `id`, `className`, `data-*` and `aria-*` to its root element.
  */
 /// <reference path="./css.d.ts" />
+export { threadLinkId, threadLinkUrl } from "@omfp/core";
 /** React Aria's unstyled `Autocomplete` (filters a collection from a field; the composer's slash commands use it). */
 export { Autocomplete, type AutocompleteProps } from "react-aria-components";
 export { Badge, type BadgeProps, Chip, type ChipProps, type Tone } from "./badge.tsx";
@@ -278,7 +279,6 @@ export {
 export { TerminalEmulator, type TerminalEmulatorProps } from "./terminal.tsx";
 export { cssColorReader } from "./theme-colors.ts";
 export { watchTheme } from "./theme-watch.ts";
-export { threadLinkId, threadLinkUrl } from "./thread-links.ts";
 export {
   ChatHeader,
   type ChatHeaderProps,

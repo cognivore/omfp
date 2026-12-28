@@ -1,5 +1,5 @@
 /**
- * `thread://` for agents (AGT-430..AGT-433), served by `agents.read`: `thread://<id>` is a thread's transcript as text,
+ * `thread://` and shared references (AGT-430..AGT-433, AGT-554), served by `agents.read`: a thread's transcript as text,
  * from the kernel's topic of the thread (its newest session file when its host is not running, `hydrate`), so reading
  * never starts the thread's host. Each message is one `[role] text` paragraph; a tool call is one `[tool]` line, its
  * name and first argument then a summary of its result. Bare `thread://` lists the caller's child threads (AGT-420).
@@ -8,9 +8,18 @@
  * out.
  */
 
-import type { AgentMessage, ThreadState, ToolResultMessage, UserContent } from "@omfp/core";
+import {
+  type AgentMessage,
+  type MessageAnchor,
+  messageIndex,
+  messageText,
+  type ThreadState,
+  type ToolResultMessage,
+  type UserContent,
+} from "@omfp/core";
 import type { KernelContext } from "../../kernel/context.ts";
 import type { ThreadRuntime } from "../../kernel/threads.ts";
+import { RpcFailure } from "../../rpc.ts";
 import { childRun, toolIntent, usage } from "../subagents.ts";
 import { THREAD_SCHEME, type UriContent } from "./contract.ts";
 
@@ -18,11 +27,27 @@ import { THREAD_SCHEME, type UriContent } from "./contract.ts";
 const SUMMARY_CHARS = 120;
 
 /** `thread://<rest>` read by the agent of thread `callerId`. */
-export async function readThread(k: KernelContext, callerId: string, rest: string): Promise<UriContent> {
+export async function readThread(
+  k: KernelContext,
+  callerId: string,
+  rest: string,
+  anchor?: MessageAnchor,
+): Promise<UriContent> {
   const id = rest.replace(/\/+$/, "");
   if (id === "") return { text: await listChildren(k, callerId), contentType: "text/plain" };
   const thread = k.threads.require(id);
   await thread.hydrate();
+  if (anchor !== undefined) {
+    const entries = thread.state.transcript;
+    const index = messageIndex(entries, anchor);
+    const message = index === undefined ? undefined : entries[index]?.message;
+    if (!message || k.threads.get(id) !== thread)
+      throw new RpcFailure(
+        "not_found",
+        "The linked message is no longer in this conversation. Nothing was shared. Ask for a current link.",
+      );
+    return { text: `[${message.role}] ${messageText(message) || "(no text)"}`, contentType: "text/plain" };
+  }
   return { text: await transcript(k, thread), contentType: "text/plain" };
 }
 

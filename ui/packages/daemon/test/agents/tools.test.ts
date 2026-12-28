@@ -2,6 +2,7 @@
 // client as the user's window that answers what the agent waits for.
 
 import { afterEach, expect, test } from "bun:test";
+import { messageAnchor, threadLinkUrl } from "@omfp/core";
 import { until } from "../kernel/support.ts";
 import { type Agents, agents, answer, callRaw, callTool, callTools, newThread, prompt, stateOf } from "./support.ts";
 
@@ -109,6 +110,49 @@ test("pi's grep, find and ls search the workspace and local://, and refuse omfp:
   expect(omfp?.isError).toBe(true);
   expect(omfp?.text).toContain("read it with read");
 });
+
+// spec: AGT-554, DMN-1220
+test("Pi can read the reference shared from another chat without waking or changing it", async () => {
+  const a = await started();
+  const source = await newThread(a);
+  const before = await prompt(a, source, "the blue plan");
+  await answer(a, source, "you said the blue plan", before);
+  const messages = stateOf(a, source).transcript;
+  const key = messageAnchor(
+    messages,
+    messages.findIndex(({ message }) => message.role === "user"),
+  );
+  if (key === undefined) throw new Error("The saved prompt needs an anchor for the message read");
+  await a.client.call("threads.archive", { threadId: source });
+  await until(a.client, "the source to stop", (m) => m.index.threads.get(source)?.process.state === "stopped");
+  const recipient = await newThread(a);
+  const path = `omfp://thread/${source}`;
+  const [read, page, legacy, write, one, missing] = await callTools(a, recipient, [
+    { name: "read", args: { path } },
+    { name: "read", args: { path, offset: 3, limit: 1 } },
+    { name: "read", args: { path: `thread://${source}` } },
+    { name: "write", args: { path, content: "replace" } },
+    { name: "read", args: { path: threadLinkUrl(source, key) } },
+    { name: "read", args: { path: threadLinkUrl(source, "a-0-1") } },
+  ]);
+  expect(read?.isError).toBe(false);
+  expect(read?.text).toContain("[assistant] you said the blue plan");
+  expect(read?.text).toBe(legacy?.text);
+  expect(page?.text).toStartWith("[user] the blue plan\n\n[lines 3-3");
+  expect(write?.isError).toBe(true);
+  expect(write?.text).toContain("read-only transcript");
+  expect(one).toMatchObject({ isError: false, text: "[user] the blue plan" });
+  expect(missing?.isError).toBe(true);
+  expect(missing?.text).not.toContain("the blue plan");
+  expect(a.client.model.index.threads.get(source)?.process.state).toBe("stopped");
+  await a.client.call("threads.delete", { threadId: source });
+  for (const uri of [path, "omfp://thread/", `${path}/other`, `${path}?token=private`]) {
+    const result = await callTool(a, recipient, "read", { path: uri });
+    expect(result.isError).toBe(true);
+    expect(result.text).not.toContain("private");
+    expect(result.text).not.toContain("child threads");
+  }
+}, 20000);
 
 // spec: DMN-1021, AGT-347
 test("omfp:// reads the docs index, the docs and the method catalogue, paged by lines", async () => {

@@ -41,5 +41,18 @@ export {
   type TranscriptEntry,
   type Widget,
 } from "./state.ts";
+export {
+  type MessageAnchor,
+  messageAnchor,
+  messageIndex,
+  messageText,
+  parseMessageAnchor,
+  parseThreadReference,
+  THREAD_LINK_PREFIX,
+  type ThreadReference,
+  threadLinkId,
+  threadLinkUrl,
+  threadReferences,
+} from "./thread-links.ts";
 export type * from "./wire.ts";
 export { agentMessage, availableSlashCommand, compactionResult } from "./wire.ts";

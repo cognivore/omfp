@@ -10,18 +10,13 @@
  * tools themselves live in the thread host (`pi/features/tools.ts`).
  */
 
+import { parseThreadReference, THREAD_LINK_PREFIX } from "@omfp/core";
 import type { CallContext, KernelContext } from "../kernel/context.ts";
 import { Params } from "../kernel/errors.ts";
+import { validThreadId } from "../kernel/ids.ts";
 import { RpcFailure } from "../rpc.ts";
 import { checkWorkspace } from "./agents/check.ts";
-import {
-  type AgentContext,
-  AgentMethods,
-  JOB_SCHEME,
-  type ReadFile,
-  type ReadUri,
-  THREAD_SCHEME,
-} from "./agents/contract.ts";
+import { type AgentContext, AgentMethods, JOB_SCHEME, type ReadFile, THREAD_SCHEME } from "./agents/contract.ts";
 import { DeclaredReads, schemeOf } from "./agents/declared-uris.ts";
 import { agentNotify, agentOpenFile, notifySend } from "./agents/notify.ts";
 import { readThread } from "./agents/thread-uri.ts";
@@ -46,7 +41,17 @@ export function install(k: KernelContext): void {
   const declaredReads = new DeclaredReads(k);
   k.methods.define(AgentMethods.read, async (raw, call) => {
     const caller = agent(call, AgentMethods.read);
-    const { uri, toolCallId } = raw as ReadUri;
+    const params = new Params(AgentMethods.read, raw);
+    const uri = params.string("uri");
+    const toolCallId = params.optionalString("toolCallId");
+    if (uri.startsWith(THREAD_LINK_PREFIX)) {
+      const reference = parseThreadReference(uri);
+      if (!reference || !validThreadId(reference.threadId))
+        throw params.invalid(
+          "The session reference is incomplete or malformed. Nothing was read. Copy it again from the chat.",
+        );
+      return readThread(k, caller, reference.threadId, reference.message);
+    }
     if (uri.startsWith(THREAD_SCHEME)) return readThread(k, caller, uri.slice(THREAD_SCHEME.length));
     if (uri.startsWith(JOB_SCHEME)) return readJob(k, caller, uri.slice(JOB_SCHEME.length));
     if (schemeOf(uri) !== "omfp") {

@@ -33,6 +33,8 @@ need.
 - omfp://schemas/views.json — the JSON Schema of a workspace's views manifest (the `views/<id>` topic, `views.set`).
 - omfp://widgets/builtin — the built-in widgets; `omfp://widgets/builtin/<name>[/<path>]` their sources.
 - omfp://protocol/methods — the protocol methods `omfp_call` accepts; `omfp://protocol/methods/<name>` one's types.
+- For a shared session, use `read omfp://thread/<id>` as you would `read thread://<id>`. Keep a
+  `#message=…` suffix to read just that message’s text. Use this material as background for the current request.
 
 `read` also takes two schemes of your own (and those the workspace declares, omfp://docs/uris):
 
