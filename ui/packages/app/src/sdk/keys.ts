@@ -34,7 +34,7 @@ export interface Paste {
   readonly text: string;
 }
 
-/** An attached file that is no image, uploaded to the daemon's machine (UI-2092): its name, size in bytes and the
+/** A file uploaded to the daemon’s machine (UI-2092, UI-2135): its name, size in bytes and the
  * absolute path an agent reads it from. */
 export interface AttachedFile {
   readonly name: string;

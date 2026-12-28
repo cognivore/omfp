@@ -54,6 +54,7 @@ export {
   followGhost,
   INTERRUPT_WINDOW_MS,
   imageAttachment,
+  inlineImageRoom,
   interruptAction,
   isBlank,
   isBusy,

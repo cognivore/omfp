@@ -262,7 +262,7 @@ export const chat = {
     /** Composer bar hints after their key chips (UI-148, UI-172). */
     hint: { newline: "newline", leave: "view", interrupt: "interrupt", restore: "restore Ctrl-C draft" },
     attachFiles: "Attach files",
-    attachTypes: "Images are shown to the agent. Other files are uploaded for it to open.",
+    attachTypes: "Photos that fit are shown to the agent. Extra photos and other files are uploaded for it to open.",
     unreadableAttachment: (name: string) => `Could not read “${name}”.`,
     failedAttachment: (name: string, why: string) => `Could not attach “${name}”: ${why}`,
     /** Why an upload failed, after {@link failedAttachment}'s colon (UI-2092). */

@@ -492,7 +492,7 @@ test.each(["ids", "anonymous", "stop", "stop anonymous"] as const)(
   20_000,
 );
 
-// spec: DMN-1730, DMN-1731, DMN-2097
+// spec: DMN-1730, DMN-1731, DMN-2097, DMN-2093
 test("a new Codex thread sends three full-size photos in order and survives their echo", async () => {
   const f = configured();
   f.write([f.codex]);
@@ -503,6 +503,13 @@ test("a new Codex thread sends three full-size photos in order and survives thei
     if (!workspaceId) throw new Error("Missing test workspace");
     const [profile] = (await c.call("harnesses.list", { workspaceId })).profiles;
     if (!profile) throw new Error("Missing Codex profile");
+    const { connection } = c.model;
+    if (connection.kind !== "connected") throw new Error("Missing upload route");
+    const url = `http://127.0.0.1:${t.daemon.port}${connection.hello.fileBase}/${workspaceId}?name=my%20notes.zip`;
+    const bytes = new Uint8Array(17 * 1024 * 1024).fill(42);
+    const response = await fetch(url, { method: "PUT", body: bytes });
+    expect(response.status).toBe(201);
+    const { path } = (await response.json()) as { path: string };
     const images = ["A", "B", "C"].map((byte) => ({
       type: "image",
       mimeType: "image/jpeg",
@@ -512,7 +519,7 @@ test("a new Codex thread sends three full-size photos in order and survives thei
       workspaceId,
       offer: profile.offer,
       access: "full",
-      prompt: "photos?",
+      prompt: `photos?\n\nAttached file: "${path}"`,
       images,
     });
     c.subscribe(threadTopic(id));
@@ -522,7 +529,7 @@ test("a new Codex thread sends three full-size photos in order and survives thei
     });
     const expected = images.map(({ data }) => ({ type: "image", url: `data:image/jpeg;base64,${data}` }));
     expect(JSON.stringify(c.model.thread(id)?.state.transcript.at(-1))).toContain(
-      `photos=${Bun.hash(JSON.stringify(expected))}`,
+      `photos=${Bun.hash(JSON.stringify(expected))} file=${Bun.hash(bytes)}`,
     );
   } finally {
     c.close();

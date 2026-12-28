@@ -5,7 +5,7 @@
  */
 
 import type { AvailableSlashCommand, ImageContent, ThreadState } from "@omfp/core";
-import type { PromptBehavior } from "@omfp/protocol";
+import { MAX_FRAME_BYTES, type PromptBehavior } from "@omfp/protocol";
 import { MAC } from "../keymap/keymap.ts";
 import type { Draft } from "../sdk/index.ts";
 import { isObject } from "../sdk/json.ts";
@@ -15,6 +15,11 @@ import { slashEntries } from "./slash.ts";
 
 /** Most suggestions shown at once. */
 const MAX_SUGGESTIONS = 8;
+
+/** Reserve 1 MiB of the client frame for text, paths and framing (UI-2135). */
+export function inlineImageRoom(draft: Draft): number {
+  return MAX_FRAME_BYTES - 1024 * 1024 - draft.images.reduce((sum, image) => sum + (image.data?.length ?? 0), 0);
+}
 
 /** Images or other files are attached. */
 function hasAttachments({ images, files }: Draft): boolean {

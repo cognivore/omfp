@@ -76,6 +76,33 @@ describe("the configured default account (UI-2050)", () => {
   const codex = { offer: "b".repeat(64), identity: { ...identity, id: "Codex", kind: "codex" } } as const;
   const catalog = { profiles: [claude, codex], defaultOffer: claude.offer };
 
+  // spec: UI-2135, UI-2092, UI-1970
+  test("Codex gets photos that fit inline and the remaining originals with the other files", async () => {
+    const uploads = new Uploads();
+    const { client, user } = setup(undefined, { accounts: false });
+    await act(async () =>
+      client.callsTo("harnesses.list")[0]?.resolve({ profiles: [codex], defaultOffer: codex.offer }),
+    );
+    await user.type(screen.getByTestId("composer-input"), "read in order");
+    const photo = (name: string) => new File([new Uint8Array(3 * 1024 * 1024)], name, { type: "image/jpeg" });
+    const drop = (...files: File[]) => fireEvent.drop(screen.getByTestId("composer"), { dataTransfer: { files } });
+    drop(photo("1.jpg"), photo("2.jpg"));
+    drop(photo("3.jpg"), photo("4.jpg"), zipFile("my notes.zip"));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(uploads.urls.length).toBe(2));
+    expect(client.callsTo("harnesses.create")).toHaveLength(0);
+    expect(uploads.urls).toContain("PUT /files/test/w1?name=4.jpg");
+    await act(async () => {
+      for (const url of uploads.urls) uploads.keep(`/data/uploads/${decodeURIComponent(url.split("=")[1] ?? "")}`);
+    });
+    await waitFor(() => expect(client.callsTo("harnesses.create").length).toBe(1));
+    const params = client.callsTo("harnesses.create")[0]?.params as { images: unknown[]; prompt: string };
+    expect(params.images.length).toBe(3);
+    expect(params.prompt).toBe(
+      'read in order\n\nAttached file: /data/uploads/4.jpg\nAttached file: "/data/uploads/my notes.zip"',
+    );
+  });
+
   // spec: UI-2050
   test("a new chat starts on it, a choice by hand stays, and another workspace starts on its own", async () => {
     const { client, user, host } = setup(undefined, { accounts: false });

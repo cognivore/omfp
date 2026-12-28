@@ -909,6 +909,22 @@ describe("composer", () => {
     });
   });
 
+  // spec: UI-2135, UI-2092
+  test("an oversized photo the browser cannot resize stays available as a file in an existing chat", async () => {
+    const uploads = new Uploads();
+    const { client } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    const photo = new File([new Uint8Array(4 * 1024 * 1024)], "scan.heic", { type: "image/heic" });
+    fireEvent.drop(screen.getByTestId("composer"), { dataTransfer: { files: [photo] } });
+    await waitFor(() => expect(uploads.urls).toEqual(["PUT /files/test/01W?name=scan.heic"]));
+    await act(async () => uploads.keep("/data/uploads/1/scan.heic"));
+    await screen.findByTestId("attached-file");
+    await userEvent.click(screen.getByTestId("send"));
+    expect(client.callsTo("thread.prompt")[0]?.params).toEqual({
+      threadId: THREAD,
+      text: "Attached file: /data/uploads/1/scan.heic",
+    });
+  });
+
   // spec: UI-1081
   test("an image over pi's limit is scaled to fit 2000 px and re-encoded, as JPEG when the PNG is still over", async () => {
     const { client } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));

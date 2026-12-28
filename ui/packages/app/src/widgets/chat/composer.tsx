@@ -11,7 +11,7 @@
  * submission order, keeping a reminder on an uncertain draft (UI-1967, UI-1968, UI-1970, UI-1973..1975).
  */
 
-import type { AvailableSlashCommand } from "@omfp/core";
+import type { AvailableSlashCommand, ImageContent } from "@omfp/core";
 import type { HarnessIdentity } from "@omfp/protocol";
 import {
   Autocomplete,
@@ -53,6 +53,7 @@ import {
   formatDuration,
   INTERRUPT_WINDOW_MS,
   imageAttachment,
+  inlineImageRoom,
   interruptAction,
   isBlank,
   isBusy,
@@ -399,6 +400,7 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
     const read = attachFiles(
       host,
       draft.workspaceId,
+      undefined,
       files,
       (update) => {
         if (!watch.gone()) setMessage(update);
@@ -919,33 +921,52 @@ function trackRead(setReads: (change: Update<readonly Promise<boolean>[]>) => vo
 async function attachFiles(
   host: OmfpHost,
   workspaceId: string | undefined,
+  threadId: string | undefined,
   files: readonly File[],
   setDraft: (update: (previous: Draft) => Draft) => void,
   reportError: (message: string) => void,
 ): Promise<boolean> {
-  const read = await Promise.all(
-    files.map(async (file) => {
-      if (!file.type.startsWith("image/")) {
-        try {
-          if (workspaceId === undefined) throw new Error(text.upload.offline);
-          return { upload: await uploadFile(host, workspaceId, file) };
-        } catch (error) {
-          reportError(text.failedAttachment(file.name, errorMessage(error)));
-          return undefined;
-        }
-      }
+  const upload = async (file: File) => {
+    try {
+      if (workspaceId === undefined) throw new Error(text.upload.offline);
+      return await uploadFile(host, workspaceId, file);
+    } catch (error) {
+      reportError(text.failedAttachment(file.name, errorMessage(error)));
+      return undefined;
+    }
+  };
+  // Start ordinary uploads immediately. Reserve their positions so a photo uploaded
+  // after fitting still appears in the right place among the file chips.
+  const uploading = files.map((file) => (file.type.startsWith("image/") ? undefined : upload(file)));
+  // Selections can overlap. Count the images from earlier picks before spending the
+  // remaining space, then fit one photo at a time to bound bitmap memory (UI-2135).
+  const pending = host.window.get(threadId === undefined ? DRAFT_READS : threadReadsKey(threadId));
+  if (pending.length && files.some((file) => file.type.startsWith("image/"))) await Promise.all(pending);
+  let room = inlineImageRoom(host.window.get(threadId === undefined ? DRAFT_MESSAGE : draftKey(threadId)));
+  const images: ImageContent[] = [];
+  for (const [index, file] of files.entries()) {
+    if (uploading[index]) continue;
+    if (room > 0) {
       try {
-        const { mime, bytes } = await fitImage(file);
-        const image = imageAttachment(mime, bytes);
-        return image && { image };
+        const fitted = await fitImage(file);
+        if (fitted && base64Length(fitted.bytes.length) <= Math.min(room, IMAGE_MAX_BASE64)) {
+          const image = imageAttachment(fitted.mime, fitted.bytes);
+          if (image) {
+            images.push(image);
+            room -= base64Length(fitted.bytes.length);
+            continue;
+          }
+        }
+        // Keep this and all subsequent photos in order as original files.
+        room = 0;
       } catch {
         reportError(text.unreadableAttachment(file.name));
-        return undefined;
+        continue;
       }
-    }),
-  );
-  const images = read.flatMap((attached) => (attached && "image" in attached ? [attached.image] : []));
-  const uploads = read.flatMap((attached) => (attached && "upload" in attached ? [attached.upload] : []));
+    }
+    uploading[index] = upload(file);
+  }
+  const uploads = (await Promise.all(uploading)).filter((file) => file !== undefined);
   if (images.length + uploads.length > 0) {
     setDraft((previous) => ({
       ...previous,
@@ -970,17 +991,16 @@ function base64Length(bytes: number): number {
  * `file`'s type and bytes as attached (UI-1081). An image whose base64 is over {@link IMAGE_MAX_BASE64} — a full-screen
  * screenshot easily is — is scaled to fit {@link IMAGE_MAX_SIDE} and re-encoded as PNG, or JPEG if still over: pi would
  * shrink it so anyway, and the message travels in one WebSocket frame of at most `MAX_FRAME_BYTES`. One the browser
- * cannot decode is left as it is, for the daemon to say why it cannot take it.
+ * cannot decode goes through the file upload route without reading it all into memory.
  */
-async function fitImage(file: File): Promise<{ mime: string; bytes: Uint8Array }> {
+async function fitImage(file: File): Promise<{ mime: string; bytes: Uint8Array } | undefined> {
   const original = async () => ({ mime: file.type, bytes: new Uint8Array(await file.arrayBuffer()) });
   if (base64Length(file.size) <= IMAGE_MAX_BASE64) {
     return original();
   }
+  if (typeof createImageBitmap !== "function" || typeof OffscreenCanvas !== "function") return undefined;
   const bitmap = await createImageBitmap(file).catch(() => undefined);
-  if (bitmap === undefined) {
-    return original();
-  }
+  if (bitmap === undefined) return undefined;
   const scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bitmap.width, bitmap.height));
   const canvas = new OffscreenCanvas(
     Math.max(1, Math.round(bitmap.width * scale)),
@@ -1403,9 +1423,9 @@ export const Composer = memo(function Composer({
   const attach = useCallback(
     (files: readonly File[]) => {
       if (files.length === 0) return;
-      trackRead(setReads, attachFiles(host, workspaceId, files, setDraft, reportError));
+      trackRead(setReads, attachFiles(host, workspaceId, threadId, files, setDraft, reportError));
     },
-    [host, workspaceId, setDraft, reportError, setReads],
+    [host, workspaceId, threadId, setDraft, reportError, setReads],
   );
   /** Runs the omfp equivalent of omp's `/name` (UI-976). */
   const routeSlash = (name: string, route: SlashRoute) => {
