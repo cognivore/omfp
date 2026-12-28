@@ -8,7 +8,7 @@ import { decode, type ThreadEvent, type ThreadState } from "@omfp/core";
 import type { AgentQueueMode, JobDefinition, Modus, ThreadSummary, WorkspaceBinding } from "@omfp/protocol";
 import { isPromptId } from "./agent/conversation.ts";
 import type { ChildAgent } from "./agent/subagents.ts";
-import { request } from "./capability.ts";
+import { nothing, request } from "./capability.ts";
 import { RpcFailure } from "./rpc.ts";
 import type { DeclaredSettings } from "./workspace/settings.ts";
 
@@ -109,6 +109,9 @@ export interface VoiceLogTurn {
   role: "user" | "assistant";
   text: string;
 }
+
+/** Ordered after earlier events on the same private port. No thread identity comes from the caller (DMN-2119). */
+export const ThreadDelivery = Object.freeze({ delivered: request("thread.events.delivered", nothing, nothing) });
 
 /** Thread host → kernel: notices. */
 export const ThreadNotices = {
