@@ -17,10 +17,10 @@ import type { Bridge } from "./bridge.ts";
 import { Cards } from "./cards.ts";
 import { type AcpSelect, acpChoices, antigravityModel } from "./catalog.ts";
 import { type ModelPick, type NativeChoices, type Session, type Turn, unknownLevel } from "./conversation.ts";
-import { NativeIds } from "./identities.ts";
 import { AccountLimits, failTurn } from "./limits.ts";
 import { type Incoming, lost, requests } from "./requests.ts";
 import { NativeResources } from "./resources.ts";
+import { NativeIds } from "./temporary.ts";
 
 type Message = Parameters<Session["run"]>[0];
 type Peer = ReturnType<typeof requests>;
