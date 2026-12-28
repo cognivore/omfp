@@ -13,6 +13,7 @@ To roll back, reconcile outstanding runs and Git updates, stop the new daemon an
 the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a backup cannot undo a push.
 
 *AI-assisted migration and harness notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
+*AI-assisted context menu notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
 
 ### Added
 
@@ -159,6 +160,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- Right-clicking highlighted text in a chat and choosing **Copy** copies just the selection, even if the reply
+  changes while the menu is open.
 - Native agents can receive several photos in a single message, including messages with files. When more photos would
   exceed the inline image budget, the composer uploads the originals as files and shows their names.
 - A phone can always open the command palette. When the bottom bar is covered by the keyboard, left out by an init file or
