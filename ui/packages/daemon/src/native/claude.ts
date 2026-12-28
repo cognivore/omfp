@@ -492,7 +492,7 @@ export async function openClaude(
         active = undefined;
         activeUuids = undefined;
         provider.retried({ success: false, finalError: "Retry cancelled" });
-        tools.close();
+        await tools.close(options.waitForDelivery);
       }
     },
   };
