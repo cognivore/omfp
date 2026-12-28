@@ -33,14 +33,14 @@ import { Gallery } from "./gallery/gallery.tsx";
 import { isGalleryPath } from "./gallery/params.ts";
 import { createHost, OmfpProvider } from "./sdk/index.ts";
 import { tellConnection, tellPlace } from "./sdk/ios-app.ts";
-import { WORKSPACE_APP } from "./sdk/keys.ts";
+import { MESSAGE_TARGET, type MessageTarget, WORKSPACE_APP } from "./sdk/keys.ts";
 import { applyLaunch, openApp } from "./sdk/launch.ts";
 import { clearLaunchCache } from "./sdk/launch-cache.ts";
 import { browserImporter } from "./sdk/modules.ts";
 import { openModus } from "./sdk/modus.ts";
 import { followPlace, restorePlace } from "./sdk/place.ts";
 import { OFFLINE_WIDGET_PREFIX } from "./view/offline-widget.ts";
-import { appRoute, parseChatLink, takeLaunch } from "./vm/launch.ts";
+import { appRoute, type Launch, parseChatLink, takeLaunch } from "./vm/launch.ts";
 import { TOKEN_KEY, takeToken } from "./vm/token.ts";
 
 /** The client name recorded as provenance. */
@@ -75,26 +75,34 @@ function Root(): ReactNode {
     return token;
   });
   // Bumped on every submitted token, so the same token can be tried again.
-  const [attempt, setAttempt] = useState(0);
+  const [attempt, setAttempt] = useState({ count: 0, pending: MESSAGE_TARGET.initial });
   useEffect(() => {
     if (token === undefined) tellConnection(window, "unauthenticated");
   }, [token]);
-  const submit = (value: string) => {
+  const submit = (value: string, pending?: MessageTarget) => {
     const storage = pageStorage();
     if (storage?.getItem(TOKEN_KEY) !== value) clearLoginState(storage);
     storage?.setItem(TOKEN_KEY, value);
     setToken(value);
-    setAttempt((count) => count + 1);
+    setAttempt(({ count }) => ({ count: count + 1, pending }));
   };
   if (token === undefined) {
     return <TokenScreen rejected={false} onSubmit={submit} />;
   }
-  return <Connection key={attempt} token={token} onToken={submit} />;
+  return <Connection key={attempt.count} token={token} pending={attempt.pending} onToken={submit} />;
 }
 
 /** One connection with `token` while mounted; the token screen again when the daemon refuses it. */
-function Connection({ token, onToken }: { token: string; onToken: (token: string) => void }): ReactNode {
-  const [{ host, client, updates, restored }] = useState(() => openHost(token));
+function Connection({
+  token,
+  pending,
+  onToken,
+}: {
+  token: string;
+  pending: MessageTarget | undefined;
+  onToken: (token: string, pending?: MessageTarget) => void;
+}): ReactNode {
+  const [{ host, client, updates, restored }] = useState(() => openHost(token, pending));
   const [ready, setReady] = useState(false);
   useEffect(() => {
     void restored.then(() => setReady(true));
@@ -125,7 +133,7 @@ function Connection({ token, onToken }: { token: string; onToken: (token: string
     if (rejected && storage?.getItem(TOKEN_KEY) === token) clearLoginState(storage);
   }, [rejected, token]);
   if (rejected) {
-    return <TokenScreen rejected onSubmit={onToken} />;
+    return <TokenScreen rejected onSubmit={(value) => onToken(value, host.window.get(MESSAGE_TARGET))} />;
   }
   // Mount the composers and the auto-reload check only after the device has returned this window's drafts.
   if (!ready) return null;
@@ -141,7 +149,7 @@ function Connection({ token, onToken }: { token: string; onToken: (token: string
   );
 }
 
-function openHost(token: string) {
+function openHost(token: string, pending: MessageTarget | undefined) {
   const client = connect({
     connector: webSocketConnector(socketUrl()),
     token,
@@ -151,7 +159,10 @@ function openHost(token: string) {
   const storage = pageStorage();
   // `#thread=`, `#workspace=`, `#view=`, `#prompt=`, `#modus=`: what the window opens on (`omfp desktop`, UI-214, UI-218); a
   // view's app (`/app/<workspace>/<view>`, `?full=1` for a full one) opens on its view at every load (UI-1008, UI-1021).
-  const launch = takeLaunch({ location: window.location, history: window.history });
+  // A rejected login already consumed the fragment. Retry only the unvisited message, never a prompt (UI-2146).
+  const launch: Launch | undefined =
+    takeLaunch({ location: window.location, history: window.history }) ??
+    (pending && { thread: pending.threadId, message: pending.message });
   const app = appRoute(window.location.pathname, window.location.search);
   const cacheStorage =
     storage === undefined

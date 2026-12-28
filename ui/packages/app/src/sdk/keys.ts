@@ -13,10 +13,12 @@ import { type WindowKey, type WindowStore, windowKey } from "./window-store.ts";
 export const SELECTED_THREAD = windowKey<string | undefined>("selectedThread", undefined);
 
 /** A one-shot destination (UI-2146). A later visit to the same chat must not replay an abandoned jump. */
-export const MESSAGE_TARGET = windowKey<{ readonly threadId: string; readonly message: MessageAnchor } | undefined>(
-  "messageTarget",
-  undefined,
-);
+export interface MessageTarget {
+  readonly threadId: string;
+  readonly message: MessageAnchor;
+}
+
+export const MESSAGE_TARGET = windowKey<MessageTarget | undefined>("messageTarget", undefined);
 
 export function targetMessage(window: WindowStore, threadId: string, message: MessageAnchor): void {
   window.set(MESSAGE_TARGET, Object.freeze({ threadId, message }));

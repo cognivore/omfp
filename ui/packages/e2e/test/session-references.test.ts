@@ -5,7 +5,7 @@ import { JOURNEY_MS, start, stopJourneys } from "./support.ts";
 
 afterEach(stopJourneys);
 
-// spec: UI-2142, UI-2144, UI-2145, UI-2146
+// spec: UI-2142, UI-2144, UI-2145, UI-2146, UI-1757
 test(
   "copy both authors and their links by mouse and touch, then open the same links in a running and a fresh page",
   async () => {
@@ -89,6 +89,17 @@ test(
       await session.navigate("about:blank");
       await session.navigate(answer);
       await j.element(`${item} [data-role=assistant]`, "you said Compare");
+      expect(await session.execute("return location.hash")).toBe("");
+
+      // A different device may have an outdated login. Retrying must still open the linked message.
+      await session.execute('localStorage.setItem("omfp.token", "expired-test-token"); sessionStorage.clear()');
+      await session.navigate("about:blank");
+      await session.navigate(question);
+      await j.element("[data-testid=token-rejected]");
+      expect(await session.execute("return document.querySelector('[data-testid=message]') === null")).toBe(true);
+      await j.type("[data-testid=token-input]", j.daemon.token);
+      await touch.tap("[data-testid=token-submit]");
+      await j.element(`${item} [data-role=user]`, prompt);
       expect(await session.execute("return location.hash")).toBe("");
     } finally {
       touch.close();
