@@ -19,7 +19,7 @@ import { strings } from "../strings/index.ts";
 import { conversationMarkdown, exportFileName, messageMarkdown } from "../vm/conversation.ts";
 import { displayTitle } from "../vm/threads.ts";
 import type { MessageView } from "../vm/transcript.ts";
-import { reportError, reportSuccess } from "./actions.ts";
+import { reportCopy, reportError, reportSuccess } from "./actions.ts";
 import { type OmfpHost, useHost } from "./host.tsx";
 import { threadLaunchPath } from "./thread-link.tsx";
 import { windowKey } from "./window-store.ts";
@@ -146,10 +146,7 @@ export function conversationActions(host: OmfpHost): ConversationActions {
     } catch {
       return manual();
     }
-    if (!confirm) return reportSuccess(host, done);
-    confirm();
-    host.announcer.announce(done);
-    host.notices.remember("success", done);
+    reportCopy(host, done, confirm);
   };
   // `navigator.clipboard` is missing outside secure contexts: its throw is reported like a refusal.
   const attempt = (act: () => Promise<string>) =>

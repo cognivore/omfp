@@ -1003,6 +1003,29 @@
       "scope": "transcript"
     },
     {
+      "id": "thread.copyLink",
+      "title": "Copy chat link",
+      "aliases": [
+        "copy-chat-link"
+      ]
+    },
+    {
+      "id": "thread.copyMessageLink",
+      "title": "Copy message link",
+      "aliases": [
+        "copy-message-link"
+      ],
+      "scope": "transcript"
+    },
+    {
+      "id": "thread.copyMessageText",
+      "title": "Copy message text",
+      "aliases": [
+        "copy-message-text"
+      ],
+      "scope": "transcript"
+    },
+    {
       "id": "thread.copyReference",
       "title": "Copy session reference",
       "aliases": [

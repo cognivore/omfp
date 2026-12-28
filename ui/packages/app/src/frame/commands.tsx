@@ -474,11 +474,18 @@ export function GlobalCommands({ viewIds, currentView, widgets, addWidget }: Glo
     run: onSelected(actions.resume),
   });
   useCommand({
+    id: "thread.copyLink",
+    title: strings.shell.handoff.copy,
+    aliases: ["copy-chat-link"],
+    enabled: (args) => (args?.length ?? 0) <= 1 && targetSummary(args) !== undefined,
+    run: onTarget(conversation.copyLink),
+  });
+  useCommand({
     id: "thread.copyReference",
     title: titles.copyReference,
     description: titles.copyReferenceDescription,
     aliases: ["copy-reference"],
-    enabled: (args) => targetSummary(args) !== undefined,
+    enabled: (args) => (args?.length ?? 0) <= 1 && targetSummary(args) !== undefined,
     run: onTarget(conversation.copyReference),
   });
   // The whole conversation; the transcript's `:copy` copies its focused message (UI-790, UI-791).

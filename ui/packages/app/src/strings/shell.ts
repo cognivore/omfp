@@ -745,7 +745,7 @@ export const shell = {
     copiedMessageLink: "Copied message link",
     messageMissing:
       "Couldn’t find the linked message. Check that the conversation is still available or ask for a new link.",
-    messageChanged: "The conversation changed before the link could be copied. Find the message and try again.",
+    messageChanged: "The conversation changed before copying finished. Find the message and try again.",
     linkedMessage: (title: string) => `Message in “${title}”`,
     unavailable: "Clipboard unavailable",
     manual: "Copy manually",
@@ -763,7 +763,7 @@ export const shell = {
   contextMenu: {
     label: (kind: string) => `${kind.charAt(0).toUpperCase()}${kind.slice(1)} menu`,
     fork: "Fork from here",
-    copyMessage: "Copy",
+    copyMessage: "Copy as Markdown",
     open: "Open",
     copyPath: "Copy path",
     archive: "Archive",

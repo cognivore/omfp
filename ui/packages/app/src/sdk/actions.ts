@@ -198,6 +198,21 @@ export function reportSuccess(host: OmfpHost, text: string, undo?: () => void): 
     ...shown,
     { key: (shown.at(-1)?.key ?? 0) + 1, text, ...(undo === undefined ? {} : { undo }) },
   ]);
+  announceSuccess(host, text);
+}
+
+/** Replace only earlier clipboard confirmations. Preserve Undo and the full history (UI-2150). */
+export function reportCopy(host: OmfpHost, text: string, confirm?: () => void): void {
+  host.window.set(SUCCESSES, (shown) => {
+    const others = shown.filter((item) => !item.clipboard || item.undo);
+    if (confirm) return others.length === shown.length ? shown : others;
+    return [...others, { key: (shown.at(-1)?.key ?? 0) + 1, text, clipboard: true } as const];
+  });
+  confirm?.();
+  announceSuccess(host, text);
+}
+
+function announceSuccess(host: OmfpHost, text: string): void {
   host.announcer.announce(text);
   host.notices.remember("success", text);
 }

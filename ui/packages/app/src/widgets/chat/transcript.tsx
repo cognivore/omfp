@@ -421,12 +421,15 @@ export function Transcript({
       ? rows.find((row) => row.kind.type === "message" && row.kind.index === Number(argument))
       : undefined;
   };
-  /** The transcript index of `row`'s message when it is one to fork from (the user's or an answer). */
-  const forkable = (row: TranscriptItem | undefined): number | undefined => {
-    const message = row?.kind.type === "message" ? state.transcript[row.kind.index]?.message : undefined;
-    return row?.kind.type === "message" && (message?.role === "user" || message?.role === "assistant")
-      ? row.kind.index
-      : undefined;
+  /** A saved prompt or reply is a fork and copy target. Never substitute the focused row for a bad index. */
+  const authored = (args: readonly string[] | undefined) => {
+    if (args && args.length > 1) return;
+    const row = targetRow(args);
+    if (row?.kind.type !== "message") return;
+    const { index } = row.kind;
+    const message = state.transcript[index]?.message;
+    if (message?.role !== "user" && message?.role !== "assistant") return;
+    return { index, message } as const;
   };
   useCommand({
     id: "thread.fork",
@@ -435,9 +438,9 @@ export function Transcript({
     aliases: ["fork"],
     scope: "transcript",
     // A context menu offers it on the messages it forks from only (UI-316).
-    enabled: (args) => canFork && (args === undefined || args.length === 0 || forkable(targetRow(args)) !== undefined),
+    enabled: (args) => canFork && (args === undefined || args.length === 0 || authored(args) !== undefined),
     run: (args) => {
-      const index = forkable(targetRow(args));
+      const index = authored(args)?.index;
       if (index === undefined) {
         reportError(strings.shell.fork.noMessage);
       } else {
@@ -446,6 +449,38 @@ export function Transcript({
     },
   });
   const conversation = useConversationActions();
+  // UI-2150. The same two actions as the buttons. Leave the Markdown export on its existing command.
+  const copyTarget = (args: readonly string[], element?: Element) => {
+    if (element && !containerRef.current?.contains(element)) return;
+    return authored(args);
+  };
+  useCommand({
+    id: "thread.copyMessageText",
+    title: strings.shell.conversation.messageText,
+    aliases: ["copy-message-text"],
+    scope: "transcript",
+    enabled: (args) => hasAuthorText(authored(args)?.message),
+    run: (args, element) => {
+      const saved = copyTarget(args, element);
+      if (!saved) return reportError(strings.shell.conversation.messageChanged);
+      return conversation.copyText(saved.message);
+    },
+  });
+  useCommand({
+    id: "thread.copyMessageLink",
+    title: strings.shell.conversation.messageLink,
+    aliases: ["copy-message-link"],
+    scope: "transcript",
+    enabled: (args) => {
+      const saved = authored(args);
+      return saved?.message.role === "user" || hasAuthorText(saved?.message);
+    },
+    run: (args, element) => {
+      const saved = copyTarget(args, element);
+      if (!saved) return reportError(strings.shell.conversation.messageChanged);
+      return conversation.copyMessageLink(threadId, saved.index, saved.message);
+    },
+  });
   // `:copy` copies the focused message (or the one a context menu names), else the whole conversation (UI-790).
   useCommand({
     id: "thread.copy",
@@ -1238,6 +1273,13 @@ const Row = memo(function Row({
   );
 });
 
+function hasAuthorText(source: AgentMessage | AssistantMessage | undefined): boolean {
+  if (source?.role !== "user" && source?.role !== "assistant") return false;
+  return typeof source.content === "string"
+    ? source.content.length > 0
+    : source.content?.some((block) => block.type === "text" && !!block.text) === true;
+}
+
 function rowBody(
   threadId: string,
   cardKey: string,
@@ -1263,16 +1305,11 @@ function rowBody(
             {strings.shell.fork.action}
           </Button>
         );
-      const author = source?.role === "user" || source?.role === "assistant";
-      const hasText =
-        author &&
-        (typeof source.content === "string"
-          ? source.content.length > 0
-          : source.content?.some((block) => block.type === "text" && !!block.text));
+      const hasText = hasAuthorText(source);
       const actions =
-        author && (hasText || source.role === "user") ? (
+        source && (hasText || source.role === "user") ? (
           <>
-            <MessageCopy threadId={threadId} source={source} index={index} hasText={!!hasText} />
+            <MessageCopy threadId={threadId} source={source} index={index} hasText={hasText} />
             {fork}
           </>
         ) : (

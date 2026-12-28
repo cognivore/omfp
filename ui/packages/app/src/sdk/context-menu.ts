@@ -76,6 +76,8 @@ export interface ContextMenu {
 const DEFAULT_ITEMS: Readonly<Record<ContextTargetKind, readonly ContextMenuItem[]>> = {
   message: [
     { command: "thread.fork", title: text.fork },
+    { command: "thread.copyMessageText" },
+    { command: "thread.copyMessageLink" },
     { command: "thread.copy", title: text.copyMessage },
   ],
   file: [
@@ -86,6 +88,7 @@ const DEFAULT_ITEMS: Readonly<Record<ContextTargetKind, readonly ContextMenuItem
     { command: "thread.archive", title: text.archive },
     { command: "thread.unarchive", title: text.unarchive },
     { command: "thread.openWindow", title: text.openWindow },
+    { command: "thread.copyLink" },
     { command: "thread.copyReference", title: strings.shell.conversation.copyReference },
     { command: "thread.copy", title: text.copyConversation },
     { command: "thread.export", title: text.export },

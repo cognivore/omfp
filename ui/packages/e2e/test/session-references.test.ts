@@ -5,7 +5,7 @@ import { JOURNEY_MS, start, stopJourneys } from "./support.ts";
 
 afterEach(stopJourneys);
 
-// spec: UI-2142, UI-2144, UI-2145, UI-2146, UI-1757, UI-204, UI-2133
+// spec: UI-2142, UI-2144, UI-2145, UI-2146, UI-1757, UI-204, UI-2133, UI-2150
 test(
   "copy both authors and their links by mouse and touch, then open the same links in a running and a fresh page",
   async () => {
@@ -50,6 +50,16 @@ test(
     const desktop = await messages(click);
     const [question, answer] = desktop;
     if (!question || !answer) throw new Error("Expected links for both the question and the answer");
+    await session.navigate(answer);
+    await j.element(`${item}:focus [data-role=assistant]`, "you said Compare");
+    const command = async (name: string) => {
+      await session.keys(":");
+      await j.type("[data-testid=command-line-input]", name, { enter: true });
+      await j.gone("[data-testid=command-line-input]");
+    };
+    expect(await copy("copy-message-text", command)).toBe(`you said ${prompt}`);
+    expect(await copy("copy-message-link", command)).toBe(answer);
+    expect(await copy("copy-chat-link", command)).toBe(chat);
     const inChat = `(() => {
       const row = document.querySelector('[data-testid=thread] ${item}');
       const box = row?.getBoundingClientRect();
@@ -58,6 +68,7 @@ test(
     const touch = await phone(j, 320, { mobile: true });
     try {
       await j.element("[data-testid=message] [data-testid=copy-message-link]");
+      await j.screenshot("after-keyboard");
       const tap = (css: string) => touch.tap(css);
       expect(await messages(tap)).toEqual(desktop);
       expect(

@@ -16,7 +16,15 @@ import { CommandLine } from "../../src/frame/command-line.tsx";
 import { GlobalCommands } from "../../src/frame/commands.tsx";
 import { ContextMenuLayer } from "../../src/frame/context-menu.tsx";
 import { runRequested } from "../../src/frame/window-requests.tsx";
-import { ERRORS, OPEN_FILES, SELECTED_THREAD, SUCCESSES, useCommand, useContextMenu } from "../../src/sdk/index.ts";
+import {
+  ERRORS,
+  MESSAGES,
+  OPEN_FILES,
+  SELECTED_THREAD,
+  SUCCESSES,
+  useCommand,
+  useContextMenu,
+} from "../../src/sdk/index.ts";
 import { TranscriptWidget } from "../../src/widgets/chat/index.ts";
 import { ThreadsWidget } from "../../src/widgets/threads/index.ts";
 import { DEFAULT_BINDINGS, thread, workspace } from "../support/fixtures.ts";
@@ -200,6 +208,8 @@ test("older apps and ordinary browsers have no phone picker", () => {
   expect(test.host.commands.resolve("window.servers", [])).toBeUndefined();
 });
 
+const messageItems = ["Fork from here", "Copy message text", "Copy message link", "Copy as Markdown"];
+
 describe("the context menu", () => {
   // spec: UI-314, UI-315, UI-316
   test("a right click on a message shows omfp's menu at the pointer; Fork from here forks from that message", async () => {
@@ -208,7 +218,7 @@ describe("the context menu", () => {
     expect(fireEvent.contextMenu(messages()[2] as HTMLElement, { clientX: 40, clientY: 50 })).toBe(false);
     expect(screen.getByTestId("context-menu").dataset.target).toBe("message");
     expect(screen.getByTestId("context-menu").getAttribute("aria-label")).toBe("Message menu");
-    expect(titles()).toEqual(["Fork from here", "Copy"]);
+    expect(titles()).toEqual(messageItems);
 
     await test.user.click(item("Fork from here"));
 
@@ -221,11 +231,11 @@ describe("the context menu", () => {
   });
 
   // spec: UI-315, UI-316
-  test("Copy copies the message clicked, not the conversation", async () => {
+  test("Copy as Markdown keeps its block formatting for the message clicked", async () => {
     const test = transcript();
     fireEvent.contextMenu(messages()[1] as HTMLElement, { clientX: 40, clientY: 50 });
-    expect(titles()).toEqual(["Fork from here", "Copy"]);
-    await test.user.click(item("Copy"));
+    expect(titles()).toEqual(messageItems);
+    await test.user.click(item("Copy as Markdown"));
     await waitFor(() =>
       expect(test.host.window.get(SUCCESSES).map((success) => success.text)).toEqual(["Copied the message"]),
     );
@@ -233,6 +243,44 @@ describe("the context menu", () => {
     // A thread id is the global `:copy`'s (not rendered here), never this transcript's.
     expect(test.host.commands.resolve("copy", ["transcript"], ["1"])?.scope).toBe("transcript");
     expect(test.host.commands.resolve("copy", ["transcript"], ["01OTHER"])).toBeUndefined();
+  });
+
+  // spec: UI-2150, UI-2144, UI-315
+  test("copy commands target the clicked message or the keyboard focus, never a different row", async () => {
+    const test = transcript();
+    const { commands } = test.host;
+    const unrelated = { key: 1, text: "Saved the file", undo: () => {} };
+    test.host.window.set(SUCCESSES, [unrelated]);
+    expect(commands.resolve("copy-message-link", ["transcript"])).toBeUndefined();
+    fireEvent.contextMenu(messages()[1] as HTMLElement, { clientX: 40, clientY: 50 });
+    await test.user.click(item("Copy message text"));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("first answer"));
+    fireEvent.contextMenu(messages()[2] as HTMLElement, { clientX: 40, clientY: 50 });
+    await test.user.click(item("Copy message link"));
+    const base = `${location.origin}/#thread=${THREAD}&message=`;
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${base}u-3-0`));
+
+    act(() => (screen.getAllByTestId("transcript-item")[0] as HTMLElement).focus());
+    act(() => {
+      expect(commands.run("copy-message-link", [], ["transcript"])).toBe(true);
+    });
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${base}u-1-0`));
+    for (const alias of ["copy-message-text", "copy-message-link"]) {
+      for (const args of [["99"], ["-1"], ["0", "extra"], ["unknown"]]) {
+        expect(commands.run(alias, args, ["transcript"])).toBe(false);
+      }
+    }
+    expect(await navigator.clipboard.readText()).toBe(`${base}u-1-0`);
+    expect(test.host.window.get(SUCCESSES).map(({ text }) => text)).toEqual(["Saved the file", "Copied message link"]);
+    expect(test.host.window.get(SUCCESSES)[0]?.undo).toBe(unrelated.undo);
+    await test.user.click(screen.getAllByTestId("copy-message-text")[0] as HTMLElement);
+    await waitFor(() => expect(test.host.window.get(SUCCESSES)).toEqual([unrelated]));
+    expect(test.host.window.get(MESSAGES).map(({ text }) => text)).toEqual([
+      "Copied the message",
+      "Copied message link",
+      "Copied message link",
+      "Copied the message",
+    ]);
   });
 
   // spec: UI-314
@@ -321,7 +369,7 @@ describe("the context menu", () => {
     expect(test.host.window.get(SELECTED_THREAD)).toBe("t2");
   });
 
-  // spec: UI-315, UI-316, UI-2114, UI-2142
+  // spec: UI-315, UI-316, UI-2114, UI-2142, UI-2150
   test("a thread's menu acts on the thread clicked, not the selected one", async () => {
     const test = column();
     expect(fireEvent.contextMenu(row("t1"), { clientX: 5, clientY: 5 })).toBe(false);
@@ -330,10 +378,20 @@ describe("the context menu", () => {
     expect(titles()).toEqual([
       "Archive",
       "Open in a new window",
+      "Copy chat link",
       "Copy session reference",
       "Copy conversation",
       "Export",
     ]);
+    await test.user.click(item("Copy chat link"));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${location.origin}/#thread=t1`));
+    expect(test.host.commands.run("copy-chat-link", ["gone"])).toBe(false);
+    expect(test.host.commands.run("copy-chat-link", ["t1", "extra"])).toBe(false);
+    act(() => {
+      expect(test.host.commands.run("copy-chat-link")).toBe(true);
+    });
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(`${location.origin}/#thread=t2`));
+    fireEvent.contextMenu(row("t1"), { clientX: 5, clientY: 5 });
     await test.user.click(item("Copy session reference"));
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe("omfp://thread/t1"));
     expect(test.host.window.get(SELECTED_THREAD)).toBe("t2");
@@ -439,7 +497,7 @@ describe("the context menu", () => {
     expect(screen.queryByTestId("context-menu")).toBeNull();
     fireEvent.pointerDown(message, { ...touch(20), pointerType: "mouse", button: 2 });
     expect(fireEvent.contextMenu(message, { clientX: 40, clientY: 50 })).toBe(false);
-    expect(titles()).toEqual(["Fork from here", "Copy"]);
+    expect(titles()).toEqual(messageItems);
   });
 
   // spec: UI-315, UI-319
@@ -447,7 +505,7 @@ describe("the context menu", () => {
     const ran: string[][] = [];
     const test = transcript(<Pins ran={ran} />);
     fireEvent.contextMenu(messages()[2] as HTMLElement, { clientX: 40, clientY: 50 });
-    expect(titles()).toEqual(["Fork from here", "Copy", "Pin"]);
+    expect(titles()).toEqual([...messageItems, "Pin"]);
     await test.user.click(item("Pin"));
     expect(ran).toEqual([["2"]]);
     expect(test.client.callsTo("threads.fork")).toEqual([]);

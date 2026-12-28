@@ -99,7 +99,9 @@ modules add items (omfp://docs/keys).
 | `:tag <tag>…`, `:untag <tag>…` | Tag the thread or remove tags. `#tag` in the palette or the thread filter finds tagged threads. |
 | `:approvals [yolo\|write\|always-ask\|always-ask-cached]` | The thread's approval mode (only a window may loosen it). |
 | `:copy`, `:export` | The conversation as Markdown to the clipboard / a file. |
-| `:copy-reference` | A reference to paste into another session on this server. Use the chain icon on a thread row for a browser link. |
+| `:copy-reference` | A reference to paste into another session on this server. |
+| `:copy-chat-link` | A browser link to the selected thread. |
+| `:copy-message-text`, `:copy-message-link` | The focused prompt or reply’s original text or its browser link. |
 | `:jobs`, `:job-run <name>` | Declared jobs. |
 | `:theme`, `:set <key>=<value>` | Appearance and settings (omfp://docs/settings). |
 | `:app`, `:app-full` | The current view as an installable app of its own (`/app/<workspace>/<view>`). |

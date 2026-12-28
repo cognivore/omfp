@@ -45,6 +45,11 @@ The same controls work on a phone and a desktop.
 - **Copy message link** is the chain beside the message. Open it to jump to that prompt or reply.
 - **Copy chat link** is the chain on the chat’s row in **Threads**. You can also find it in **⋯**.
 
+On desktop, right-click a message or chat for these actions. With the keyboard, use
+`:copy-chat-link` for the selected chat. In the transcript, move to a message with `j` or `k`
+and use `:copy-message-text` or `:copy-message-link`. **Copy as Markdown** (`:copy`) also
+includes tool results and other conversation details.
+
 To [refer to another chat](../workspaces-and-threads/#refer-to-another-chat), paste a link into
 the message box at the same server address. For just the chat reference, choose **Copy session reference**
 in **⋯**. This is useful when your phone and laptop use different addresses for the same server.

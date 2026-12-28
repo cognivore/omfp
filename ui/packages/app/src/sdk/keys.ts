@@ -257,6 +257,8 @@ export interface Success {
   readonly text: string;
   readonly tone?: "info";
   readonly undo?: () => void;
+  /** Only the latest clipboard confirmation stays in the stack (UI-2150). */
+  readonly clipboard?: true;
 }
 
 /** Messages of actions that worked, oldest first, shown by the frame as success toasts that go by themselves. */
