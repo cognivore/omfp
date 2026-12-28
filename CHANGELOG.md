@@ -175,6 +175,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- On macOS, updating with Home Manager while the app is open no longer deletes the files it runs from. Window managers
+  and other Accessibility tools lost control of its windows a while after such an update. The update now says to reopen
+  the app, and a later one removes the old copy.
 - Structural search and edit, GitHub reads, and JSON filters now pass the host's current environment to their tools,
   including variables set after startup.
 - A turn that Codex, Claude Code or Antigravity could not finish shows what the provider said, such as a used up limit
