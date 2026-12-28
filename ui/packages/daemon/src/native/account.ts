@@ -59,7 +59,7 @@ export function profileEnvironment(
   { home, store = profileStore(kind, home) }: { readonly home: string; readonly store?: string },
   source: Readonly<Record<string, string | undefined>> = process.env,
 ) {
-  const env: Record<string, string> = { ...installations[kind].privateStorage, HOME: home };
+  const env: Record<string, string> = { ...installations[kind].environment, HOME: home };
   for (const key of [
     "PATH",
     "LANG",
@@ -75,6 +75,8 @@ export function profileEnvironment(
     const value = source[key];
     if (value !== undefined) env[key] = value;
   }
-  env[installations[kind].variable] = store;
+  // Claude Code hashes an explicit CLAUDE_CONFIG_DIR into its macOS Keychain service name,
+  // missing the standard login when set to the default $HOME/.claude. Only pin it on override.
+  if (kind !== "claude" || store !== profileStore(kind, home)) env[installations[kind].variable] = store;
   return Object.freeze(env);
 }

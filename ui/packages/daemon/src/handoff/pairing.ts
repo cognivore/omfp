@@ -1,15 +1,33 @@
-/** DMN-1799. A project can exchange inert drafts in either direction. No worker enrollment is implied. */
-import { createHmac } from "node:crypto";
-import { decode } from "@omfp/core";
-import { HandoffId, HandoffText, MachineOrigin, Offer, ProfileName } from "@omfp/protocol";
+/** DMN-1799. A project can exchange inert drafts, peer profiles/models, or direct handoffs in either direction. */
+import { createHmac, randomUUID } from "node:crypto";
+import { decode, isObject } from "@omfp/core";
+import {
+  HandoffId,
+  HandoffText,
+  HarnessAccess,
+  HarnessIdentity,
+  MachineOrigin,
+  ModelId,
+  Offer,
+  PeerModel,
+  ProfileName,
+  ThinkingLevel,
+} from "@omfp/protocol";
 import { path, reasonOf, settings } from "../operator.ts";
 import { bearer, endpoint, post } from "../peer/http.ts";
 import { RpcFailure } from "../rpc.ts";
 
-const { exact, where, struct, bounded } = decode;
+const { exact, where, struct, bounded, optional, oneOf, str, bool } = decode;
 const version = where(decode.int, (n) => n === 1);
 const Rule = exact(
-  struct({ workspace: path, project: ProfileName, node: ProfileName, origin: MachineOrigin, token: Offer }),
+  struct({
+    workspace: path,
+    project: ProfileName,
+    node: ProfileName,
+    origin: MachineOrigin,
+    endpoint: optional(MachineOrigin),
+    token: Offer,
+  }),
 );
 const Config = where(
   exact(struct({ version, node: ProfileName, links: bounded(Rule, 32) })),
@@ -33,6 +51,7 @@ export function paired(dir: string | undefined) {
           local,
           workspace,
           peer: Object.freeze({ node, project, origin }),
+          endpoint: rule.endpoint ?? origin,
           revision: stamp(token, "pair", local, node, project, origin, workspace),
           token: key(node, local),
           outgoing: key(local, node),
@@ -50,32 +69,181 @@ export function paired(dir: string | undefined) {
 export type Pairing = ReturnType<typeof paired>[number];
 
 export const pathName = "/api/handoff/v1";
+const RecordText = where(str, (s) => s.length <= 300_000 && !s.includes("\0"));
+const SpokenText = where(str, (s) => s.length <= 65_536 && !s.includes("\0"));
 const Receipt = exact(struct({ version, id: HandoffId }));
-const Envelope = exact(
+const StartReceipt = exact(struct({ version, id: HandoffId, threadId: ProfileName }));
+const CatalogReply = exact(struct({ version, id: HandoffId, pi: bool, profiles: bounded(HarnessIdentity, 64) }));
+const ModelsReply = exact(struct({ version, id: HandoffId, models: bounded(PeerModel, 512) }));
+
+const DraftEnvelope = exact(
   struct({ version, id: HandoffId, from: ProfileName, to: ProfileName, project: ProfileName, prompt: HandoffText }),
 );
+const CatalogEnvelope = exact(
+  struct({
+    version,
+    kind: oneOf(["catalog"]),
+    id: HandoffId,
+    from: ProfileName,
+    to: ProfileName,
+    project: ProfileName,
+  }),
+);
+const ModelsEnvelope = exact(
+  struct({
+    version,
+    kind: oneOf(["models"]),
+    id: HandoffId,
+    from: ProfileName,
+    to: ProfileName,
+    project: ProfileName,
+    profile: ProfileName,
+  }),
+);
+const StartEnvelope = exact(
+  struct({
+    version,
+    kind: oneOf(["start"]),
+    id: HandoffId,
+    from: ProfileName,
+    to: ProfileName,
+    project: ProfileName,
+    prompt: HandoffText,
+    profile: ProfileName,
+    access: HarnessAccess,
+    model: optional(ModelId),
+    thinkingLevel: optional(ThinkingLevel),
+    record: optional(RecordText),
+    chatTitle: optional(where(str, (s) => s.length <= 512 && !s.includes("\0"))),
+    chatThreadId: optional(ProfileName),
+    chatWorking: optional(bool),
+    chatSpoken: optional(SpokenText),
+    chatShortened: optional(bool),
+  }),
+);
+export type StartPayload = decode.Of<typeof StartEnvelope>;
 
-export function receive(dir: string | undefined, save: (link: Pairing, id: string, prompt: string) => void) {
+type IncomingMessage =
+  | ({ readonly _kind: "draft" } & decode.Of<typeof DraftEnvelope>)
+  | ({ readonly _kind: "catalog" } & decode.Of<typeof CatalogEnvelope>)
+  | ({ readonly _kind: "models" } & decode.Of<typeof ModelsEnvelope>)
+  | ({ readonly _kind: "start" } & decode.Of<typeof StartEnvelope>);
+
+const Incoming: decode.Decoder<IncomingMessage> = (raw) => {
+  if (!isObject(raw)) decode.fail();
+  if (raw.kind === undefined) return { _kind: "draft", ...DraftEnvelope(raw) };
+  if (raw.kind === "catalog") return { _kind: "catalog", ...CatalogEnvelope(raw) };
+  if (raw.kind === "models") return { _kind: "models", ...ModelsEnvelope(raw) };
+  if (raw.kind === "start") return { _kind: "start", ...StartEnvelope(raw) };
+  decode.fail();
+};
+
+export interface ReceiveHandlers {
+  readonly save: (link: Pairing, id: string, prompt: string) => void;
+  readonly catalog?: (
+    link: Pairing,
+  ) => Promise<{ readonly pi: boolean; readonly profiles: readonly HarnessIdentity[] }>;
+  readonly models?: (
+    link: Pairing,
+    profile: string,
+  ) => Promise<{ readonly models: readonly decode.Of<typeof PeerModel>[] }>;
+  readonly start?: (link: Pairing, req: StartPayload) => Promise<{ readonly threadId: string }>;
+}
+
+export function receive(dir: string | undefined, handlers: ReceiveHandlers | ReceiveHandlers["save"]) {
+  const h: ReceiveHandlers = typeof handlers === "function" ? { save: handlers } : handlers;
   return endpoint(
     pathName,
-    (h) => bearer(h, () => paired(dir)),
-    Envelope,
-    (link, { id, from, to, project, prompt }) => {
-      if (from !== link.peer.node || to !== link.local || project !== link.peer.project) return;
-      save(link, id, prompt);
-      return Receipt({ version: 1, id });
+    (hHeader) => bearer(hHeader, () => paired(dir)),
+    Incoming,
+    async (link, msg) => {
+      if (msg.from !== link.peer.node || msg.to !== link.local || msg.project !== link.peer.project) return;
+      if (msg._kind === "draft") {
+        h.save(link, msg.id, msg.prompt);
+        return Receipt({ version: 1, id: msg.id });
+      }
+      if (msg._kind === "catalog") {
+        if (!h.catalog) return;
+        const result = await h.catalog(link);
+        return CatalogReply({ version: 1, id: msg.id, pi: result.pi, profiles: [...result.profiles] });
+      }
+      if (msg._kind === "models") {
+        if (!h.models) return;
+        const result = await h.models(link, msg.profile);
+        return ModelsReply({ version: 1, id: msg.id, models: [...result.models] });
+      }
+      if (!h.start) return;
+      const started = await h.start(link, msg);
+      return StartReceipt({ version: 1, id: msg.id, threadId: started.threadId });
     },
+    30_000,
   );
 }
+
 export async function deliver(link: Pairing, id: string, prompt: string) {
-  const { origin, node: to, project } = link.peer;
-  const envelope = Envelope({ version: 1, id, from: link.local, to, project, prompt });
+  const { node: to, project } = link.peer;
+  const envelope = DraftEnvelope({ version: 1, id, from: link.local, to, project, prompt });
   await post(
-    { origin, token: link.outgoing },
+    { origin: link.endpoint, token: link.outgoing },
     pathName,
     envelope,
     Receipt,
     "handoffs.send",
     "Could not confirm delivery. No agent was started. Check the other machine's inbox or retry the same draft.",
+  );
+}
+
+export async function fetchPeerProfiles(link: Pairing) {
+  const { node: to, project } = link.peer;
+  const id = randomUUID();
+  const reply = await post(
+    { origin: link.endpoint, token: link.outgoing },
+    pathName,
+    CatalogEnvelope({ version: 1, kind: "catalog", id, from: link.local, to, project }),
+    CatalogReply,
+    "handoffs.peer_profiles",
+    `Could not load profiles from ${to}. Check that ${to} is online and reachable.`,
+  );
+  return { pi: reply.pi, profiles: reply.profiles };
+}
+
+export async function fetchPeerModels(link: Pairing, profile: string) {
+  const { node: to, project } = link.peer;
+  const id = randomUUID();
+  const reply = await post(
+    { origin: link.endpoint, token: link.outgoing },
+    pathName,
+    ModelsEnvelope({ version: 1, kind: "models", id, from: link.local, to, project, profile }),
+    ModelsReply,
+    "handoffs.peer_models",
+    `Could not load models for ${profile} on ${to}. Its default model still works.`,
+    undefined,
+    25_000,
+  );
+  return { models: reply.models };
+}
+
+export async function deliverStart(
+  link: Pairing,
+  req: Omit<StartPayload, "version" | "kind" | "from" | "to" | "project">,
+) {
+  const { node: to, project } = link.peer;
+  const envelope = StartEnvelope({
+    version: 1,
+    kind: "start",
+    from: link.local,
+    to,
+    project,
+    ...req,
+  });
+  return await post(
+    { origin: link.endpoint, token: link.outgoing },
+    pathName,
+    envelope,
+    StartReceipt,
+    "handoffs.send",
+    `Could not confirm start on ${to}. Check ${to} before retrying.`,
+    undefined,
+    20_000,
   );
 }

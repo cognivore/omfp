@@ -4,7 +4,14 @@
 
 import type { ProcessState } from "@omfp/core";
 import type * as Chats from "./handoffs.ts";
-import type { ForkOrigin, Handoff, HarnessCatalog, HarnessIdentity } from "./harness.ts";
+import type {
+  ConnectorCatalog,
+  ConnectRequest,
+  ForkOrigin,
+  Handoff,
+  HarnessCatalog,
+  HarnessIdentity,
+} from "./harness.ts";
 import type {
   CreatedBy,
   JobInfo,
@@ -691,10 +698,34 @@ export type FindFileParams = {
   workspaceId: string;
 };
 
-/** CSS `font-family` values overriding the font tokens; absent ones keep the theme's. */
+/** A user-supplied `@font-face` served by the daemon so custom fonts load on every client (DMN-2092, UI-2091). */
+export type FontFaceSetting = {
+  /** CSS `font-display` descriptor (default `"swap"`). */
+  display?: "auto" | "block" | "fallback" | "optional" | "swap" | null;
+  /** CSS `font-family` name declared by the `@font-face` rule. */
+  family: string;
+  /** Optional `size-adjust` percentage descriptor (e.g. `"95%"`). */
+  sizeAdjust?: string | null;
+  /** Local font file path on the daemon host (relative to `<config>/fonts/`, `~/…`, or `/…`). */
+  src: string;
+  /** Optional CSS `font-stretch` descriptor (e.g. `"condensed"`, `"75% 100%"`). */
+  stretch?: string | null;
+  /** Optional CSS `font-style` descriptor (e.g. `"normal"`, `"italic"`, `"oblique"`). */
+  style?: string | null;
+  /** Optional CSS `unicode-range` descriptor. */
+  unicodeRange?: string | null;
+  /** Content-hashed daemon URL (`/user-fonts/<id>.<ext>`); populated by the daemon in `Settings`. */
+  url?: string | null;
+  /** Optional CSS `font-weight` descriptor (e.g. `"400"`, `"600 700"`, `"100 900"`). */
+  weight?: string | number | null;
+};
+
+/** CSS `font-family` values overriding the font tokens and optional daemon-served `@font-face` rules; absent ones keep the theme's. */
 export type FontSettings = {
   code?: string | null;
+  faces?: FontFaceSetting[] | null;
   prose?: string | null;
+  sans?: string | null;
   ui?: string | null;
 };
 
@@ -2687,6 +2718,8 @@ export interface Methods {
   "workspaces.write_file": { params: WriteFileParams; result: FileWritten };
   "workspaces.reorder": { params: ReorderWorkspaceParams; result: Empty };
   "harnesses.list": { params: { workspaceId: string }; result: HarnessCatalog };
+  "harnesses.connectors": { params: Empty; result: ConnectorCatalog };
+  "harnesses.connect": { params: ConnectRequest; result: ConnectorCatalog };
   "harnesses.create": {
     params: Pick<CreateThreadParams, "title" | "prompt" | "images" | "thinkingLevel"> & {
       workspaceId: string;
@@ -2700,6 +2733,14 @@ export interface Methods {
   "harnesses.models": { params: { workspaceId: string; offer: string }; result: AvailableModels };
   "harnesses.handoff": { params: Handoff; result: ThreadSummary };
   "handoffs.list": { params: ReturnType<typeof Chats.ChatSource>; result: ReturnType<typeof Chats.HandoffIndex> };
+  "handoffs.peer_profiles": {
+    params: ReturnType<typeof Chats.PeerProfilesQuery>;
+    result: ReturnType<typeof Chats.PeerProfiles>;
+  };
+  "handoffs.peer_models": {
+    params: ReturnType<typeof Chats.PeerModelsQuery>;
+    result: ReturnType<typeof Chats.PeerModels>;
+  };
   "handoffs.send": { params: ReturnType<typeof Chats.SendDraft>; result: ReturnType<typeof Chats.HandoffRef> };
   "handoffs.inbox": { params: Empty; result: ReturnType<typeof Chats.HandoffInbox> };
   "handoffs.open": { params: ReturnType<typeof Chats.HandoffRef>; result: ReturnType<typeof Chats.OpenHandoff> };

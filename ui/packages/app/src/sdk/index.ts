@@ -124,7 +124,14 @@ export type {
   SwipeCard as FormCard,
   TextField as FormTextField,
 } from "../vm/form/parse.ts";
-export { canReceiveNote, handoffAddress, pairedChats, receivedHandoff, sameDraft } from "../vm/handoffs.ts";
+export {
+  canReceiveNote,
+  decodePeerProfiles,
+  handoffAddress,
+  pairedChats,
+  receivedHandoff,
+  sameDraft,
+} from "../vm/handoffs.ts";
 export {
   compactionsEnded,
   costLabel,
@@ -393,6 +400,7 @@ export {
   reportError,
   reportSuccess,
   reportTaken,
+  requestConnect,
   requestLogin,
   restorePromptDraft,
   type ThreadActions,
@@ -409,6 +417,11 @@ export {
 export { chooseView, useActiveView, useViewChoicesUpkeep } from "./active-view.ts";
 export { type Answer, type CardInfoScope, CardScope, useAnswer } from "./answer.ts";
 export { type Background, useBackground, useBackgroundBadge, useRunningInBackground } from "./background.ts";
+export {
+  type BrowserAugmenter,
+  type BrowserAugmenterContext,
+  BrowserAugmenters,
+} from "./browser-augmenters.ts";
 export { CardWidget, type CardWidgetProps, CardWidgetScope } from "./card.tsx";
 export { changeRunsKey, useChangeRuns } from "./change-runs.ts";
 export { type Clock, ClockContext, useClock, useTickingClock } from "./clock.ts";
@@ -469,14 +482,18 @@ export {
 export type { FrameScheduler, ModelSource, Snapshot } from "./frame-store.ts";
 export {
   type CallState,
+  registerBrowserAugmenter,
   registerCommand,
+  registerPaletteProvider,
   supports,
   useAnnounce,
+  useBrowserAugmenters,
   useCall,
   useCommand,
   useConnection,
   useContextMenu,
   useIndex,
+  usePaletteProvider,
   useSnapshot,
   useSupports,
   useThread,
@@ -522,6 +539,7 @@ export {
   CLOSE_THREAD,
   type CloseRequest,
   COLOR_SCHEME,
+  CONNECTORS_OPEN,
   type ColorScheme,
   type ConflictChild,
   DELETE_WORKSPACE,
@@ -538,6 +556,7 @@ export {
   FRAME_LAYOUT,
   type FrameLayout,
   HANDOFF,
+  HARNESS_REVISION,
   KEYMAP_BINDINGS,
   LAST_MODELS,
   LOGIN,
@@ -583,6 +602,13 @@ export {
   sendNotify,
   useNotify,
 } from "./notify.ts";
+export {
+  normalizePalettePrefix,
+  type PaletteProvider,
+  type PaletteProviderItem,
+  PaletteProviderRegistry,
+  resolveProviderItems,
+} from "./palette-providers.ts";
 export { type PathSources, usePathSources } from "./paths.ts";
 export {
   type ReportSink,

@@ -2,7 +2,7 @@
  * `:set <key>=<value>` (UI-097): one setting of the daemon's `ui` or keymap, sent with `settings.set`: it lasts until
  * the daemon restarts or the init files reload (DMN-1206). Keys: `density`, `font_size` (px, 10..=28), `motion`,
  * `notifications`, `theme` (UI-510), `skin` (UI-794), `recent_threads` (0..=100 or `all`, UI-996),
- * `fonts.prose|ui|code`, `keymap.<keys>` (normal mode) and `keymap.<mode>.<keys>`; a keymap value is a
+ * `fonts.prose|ui|code|sans`, `keymap.<keys>` (normal mode) and `keymap.<mode>.<keys>`; a keymap value is a
  * command id, `""` removes the binding. `delete_archived_after` (UI-099) is the daemon's `daemon.deleteArchivedAfter`:
  * how long a thread stays archived before the daemon deletes it (`<n>m`, `<n>h`, `<n>d`, `<n>w`, `never` or `0`).
  */
@@ -12,7 +12,7 @@ import { type Mode, normalizeKeys } from "../keymap/keymap.ts";
 import { type ColorScheme, FONT_SIZE_MAX, FONT_SIZE_MIN, RECENT_THREADS_MAX } from "../sdk/index.ts";
 import { strings } from "../strings/index.ts";
 
-type FontRole = "prose" | "ui" | "code";
+type FontRole = "prose" | "ui" | "code" | "sans";
 
 /** The window's color schemes (`:theme`, the gallery's `?scheme=`). */
 export const SCHEMES: readonly ColorScheme[] = ["system", "light", "dark"];
@@ -40,7 +40,7 @@ export const THEMES: readonly BuiltinTheme[] = [
 ];
 /** The skins (UI-794): Crush (the default) and the opt-in boring one. */
 export const SKINS: readonly Skin[] = ["crush", "boring"];
-const FONT_ROLES: readonly FontRole[] = ["prose", "ui", "code"];
+const FONT_ROLES: readonly FontRole[] = ["prose", "ui", "code", "sans"];
 const MODES: readonly Mode[] = ["normal", "threads", "view", "insert", "cmdline"];
 /** `delete_archived_after`'s values (DMN-1061): minutes, hours, days or weeks, or `never` (also `0`). */
 const ARCHIVED_LIFETIME = /^(?:\d+[mhdw]|never|0)$/;

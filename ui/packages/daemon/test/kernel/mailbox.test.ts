@@ -10,6 +10,7 @@ const pair: Pairing = Object.freeze({
   local: "Work",
   workspace: "/atlas",
   peer,
+  endpoint: peer.origin,
   revision: "1".repeat(64),
   token: "2".repeat(64),
   outgoing: "3".repeat(64),

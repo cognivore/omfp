@@ -1,6 +1,6 @@
 /** Browser-only release shell (including view apps, UI-1702) and declared widget script caches (UI-1600, UI-1601). */
 
-import { USER_THEME_LINK, viewAppPath, withViewAppManifest } from "../index-html.ts";
+import { USER_FONTS_LINK, USER_THEME_LINK, viewAppPath, withViewAppManifest } from "../index-html.ts";
 import {
   CAPTURE_WIDGET_PATH_LIMIT,
   liveWidgetModulePath,
@@ -93,8 +93,8 @@ function publicAsset(response: Response): Response {
 }
 
 async function cachedShell(response: Response, url: URL, path: string | undefined): Promise<Response> {
-  // The actual user theme arrives with the live index after auth. Do not start a render-blocking fetch on cache hit.
-  const html = (await response.text()).replace(USER_THEME_LINK, "");
+  // The actual user theme and fonts arrive with the live index after auth. Do not start render-blocking fetches on cache hit.
+  const html = (await response.text()).replace(USER_THEME_LINK, "").replace(USER_FONTS_LINK, "");
   return new Response(path === undefined ? html : withViewAppManifest(html, path, url.search), {
     headers: response.headers,
   });

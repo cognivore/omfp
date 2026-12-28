@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { type AvailableModel, INDEX_TOPIC, threadTopic } from "@omfp/protocol";
 
-import { claudeModels, codexModels, levelFor } from "../../src/native/catalog.ts";
+import { allCodexModels, claudeModels, claudeSettings, codexModels, levelFor } from "../../src/native/catalog.ts";
 import { NativeModels } from "../../src/native/models.ts";
 import type { LocalProfile } from "../../src/native/profiles.ts";
 import { configured } from "./profiles.ts";
@@ -146,6 +146,54 @@ test("Claude's aliases become the model each stands for, named once, with the se
   expect(codexModels([{ model: "a" }, { model: "b", hidden: true }])).toEqual([
     { provider: "codex", id: "a", name: "a", thinkingLevels: [], isDefault: true },
   ]);
+  const perModel = claudeSettings({
+    applied: { model: "claude-opus-5-6", effort: "medium" },
+    effective: {
+      effortLevel: "xhigh",
+      modelSettings: {
+        "claude-opus-5-6": { effortLevel: "medium" },
+        "claude-fable-5-2": { effortLevel: "xhigh" },
+      },
+    },
+  });
+  const extended = [
+    {
+      value: "opus",
+      resolvedModel: "claude-opus-5-6",
+      displayName: "Opus 5.6",
+      supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    },
+    {
+      value: "fable",
+      resolvedModel: "claude-fable-5-2",
+      displayName: "Fable 5.2",
+      supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    },
+    {
+      value: "sonnet",
+      resolvedModel: "claude-sonnet-5-6",
+      displayName: "Sonnet 5.6",
+      supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+    },
+  ];
+  expect(shown(claudeModels(extended, perModel))).toEqual([
+    ["claude-opus-5-6", "Opus 5.6", true, false, "medium"],
+    ["claude-fable-5-2", "Fable 5.2", false, false, "xhigh"],
+    ["claude-sonnet-5-6", "Sonnet 5.6", false, false, "xhigh"],
+  ]);
+});
+
+// spec: DMN-2050
+test("Codex model extraction follows pagination cursors and stops on completion or repeated cursors", async () => {
+  const pages: Record<string, { data: unknown[]; nextCursor?: string }> = {
+    "": { data: [{ id: "gpt-6.3-astra" }], nextCursor: "p2" },
+    p2: { data: [{ id: "gpt-6.2-astra" }], nextCursor: "p3" },
+    p3: { data: [{ id: "gpt-6-luna" }] },
+  };
+  const collected = await allCodexModels(async (params) => pages[String(params.cursor ?? "")] ?? { data: [] });
+  expect(collected).toEqual([{ id: "gpt-6.3-astra" }, { id: "gpt-6.2-astra" }, { id: "gpt-6-luna" }]);
+  const looped = await allCodexModels(async () => ({ data: [{ id: "x" }], nextCursor: "same" }));
+  expect(looped).toEqual([{ id: "x" }, { id: "x" }]);
 });
 
 // spec: DMN-2051

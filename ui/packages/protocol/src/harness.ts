@@ -15,6 +15,7 @@ export type ForkOrigin = Readonly<decode.Of<typeof ForkOrigin>>;
 /** PRT-656. A profile that cannot attest its login must never masquerade as an enrolled seat. */
 export const HarnessKind = oneOf(["claude", "codex", "antigravity"]);
 export const HarnessAccess = oneOf(["supervised", "full"]);
+export type HarnessAccess = decode.Of<typeof HarnessAccess>;
 export const HarnessTools = oneOf(["native", "omfp"]);
 export const HarnessIdentity = where(
   struct({
@@ -61,6 +62,8 @@ export const HarnessCatalog = struct({
 export type HarnessCatalog = decode.Of<typeof HarnessCatalog>;
 
 export const HandoffText = where(str, (s) => s.length <= 65536 && s.trim() !== "" && !s.includes("\0"));
+export const ModelId = where(str, (s) => /^[A-Za-z0-9][\w.:/@[\]-]{0,127}$/.test(s));
+export const ThinkingLevel = where(str, (s) => /^[A-Za-z0-9._-]{1,64}$/.test(s));
 
 /** PRT-648, PRT-691. A fresh conversation, never the source's credentials. `context: "chat"` gives it the whole chat. */
 export const Destination = (raw: unknown) => (raw === "pi" ? "pi" : Offer(raw));
@@ -72,6 +75,46 @@ export const Handoff = decode.exact(
     access: HarnessAccess,
     prompt: HandoffText,
     context: decode.optional(oneOf(["chat"])),
+    model: decode.optional(ModelId),
+    thinkingLevel: decode.optional(ThinkingLevel),
   }),
 );
 export type Handoff = decode.Of<typeof Handoff>;
+
+/** PRT-747. What a blessed native connector needs before omfp can enable it on this host. */
+export const ConnectorMissing = oneOf(["cli", "sdk"]);
+export type ConnectorMissing = decode.Of<typeof ConnectorMissing>;
+
+/** PRT-747. Public status of one local blessed native connector (no local paths or credentials). */
+export const ConnectorStatus = struct({
+  kind: HarnessKind,
+  name: str,
+  installed: bool,
+  ready: bool,
+  connected: bool,
+  profileIds: decode.bounded(ProfileName, 64),
+  version: decode.optional(str),
+  outdated: decode.optional(bool),
+  outdatedHint: decode.optional(str),
+  missing: decode.bounded(ConnectorMissing, 4),
+  setupHint: decode.optional(str),
+});
+export type ConnectorStatus = Readonly<decode.Of<typeof ConnectorStatus>>;
+
+/** PRT-747. Status of all blessed native connectors (Claude Code, Codex, Antigravity) on this daemon host. */
+export const ConnectorCatalog = struct({
+  connectors: decode.bounded(ConnectorStatus, 8),
+});
+export type ConnectorCatalog = Readonly<decode.Of<typeof ConnectorCatalog>>;
+
+/** PRT-747. Which blessed connector(s) to enable in harnesses.json. */
+export const ConnectTarget = oneOf(["claude", "codex", "antigravity", "all"]);
+export type ConnectTarget = decode.Of<typeof ConnectTarget>;
+
+export const ConnectRequest = decode.exact(
+  struct({
+    kind: ConnectTarget,
+    access: decode.optional(HarnessAccess),
+  }),
+);
+export type ConnectRequest = Readonly<decode.Of<typeof ConnectRequest>>;

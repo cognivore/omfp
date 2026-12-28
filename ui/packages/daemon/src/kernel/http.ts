@@ -17,9 +17,9 @@ import { join, sep } from "node:path";
 import { PREVIOUS_PAGE, viewAppMode, viewAppPath, webManifest, withViewAppManifest } from "../../../app/index-html.ts";
 import type { WebBundles } from "./web.ts";
 
-/** Paths answered `404` rather than with the app: unhandled widget/file/image requests and browser-only offline
+/** Paths answered `404` rather than with the app: unhandled widget/file/image/font requests and browser-only offline
  * aliases. */
-const RESERVED = ["/widgets/", "/files/", "/images/", "/_omfp-offline/"];
+const RESERVED = ["/widgets/", "/files/", "/images/", "/user-fonts/", "/_omfp-offline/"];
 
 /**
  * Whether a request with this `Host` header may be answered: none (no browser sends a request without one), the host
@@ -70,7 +70,7 @@ export async function serveHttp(
   }
   const url = new URL(request.url);
   const { pathname } = url;
-  if (pathname === "/theme.css") {
+  if (pathname === "/theme.css" || pathname === "/user-fonts.css") {
     return new Response("", { headers: { "content-type": "text/css; charset=utf-8", "cache-control": "no-store" } });
   }
   if (webDir === undefined || RESERVED.some((prefix) => pathname.startsWith(prefix))) return notFound();

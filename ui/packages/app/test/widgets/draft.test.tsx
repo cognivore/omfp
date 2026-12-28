@@ -128,6 +128,47 @@ describe("the configured default account (UI-2050)", () => {
     expect(host.window.get(DRAFT_MESSAGE).text).toBe("hello");
     expect(host.window.get(ERRORS)).not.toHaveLength(0);
   });
+
+  // spec: UI-2050
+  test("a late default account reply does not steal focus back to the draft composer", async () => {
+    const { client, host } = setup(undefined, { accounts: false });
+    const elsewhere = document.createElement("button");
+    document.body.append(elsewhere);
+    try {
+      elsewhere.focus();
+      expect(document.activeElement === elsewhere).toBe(true);
+      await act(async () => client.callsTo("harnesses.list")[0]?.resolve(catalog));
+      expect(host.window.get(DRAFT_THREAD)).toEqual({ workspaceId: "w1", harness: claude });
+      expect(document.activeElement === elsewhere).toBe(true);
+    } finally {
+      elsewhere.remove();
+    }
+  });
+
+  // spec: UI-2050, UI-1976
+  test("reconnecting retries a failed account catalog load so Start unlocks without reopening the picker", async () => {
+    const { client, user, flush } = setup(["harnesses.create", "harnesses.list"], { accounts: false });
+    await user.type(screen.getByTestId("composer-input"), "hello");
+    const send = screen.getByTestId("send") as HTMLButtonElement;
+    expect(send.disabled).toBe(true);
+    await act(async () => {
+      client.callsTo("harnesses.list")[0]?.reject(new CallError({ kind: "connection_lost" }));
+      client.model.setConnection({ kind: "reconnecting", attempt: 1, retryInMs: 500, error: "lost" });
+      client.notify();
+    });
+    flush();
+    await act(async () => {
+      client.connected(["harnesses.create", "harnesses.list"]);
+    });
+    flush();
+    expect(client.callsTo("harnesses.list")).toHaveLength(2);
+    await act(async () => client.callsTo("harnesses.list")[1]?.resolve(catalog));
+    expect(send.disabled).toBe(false);
+    await user.click(send);
+    expect(client.callsTo("harnesses.create").map((call) => call.params)).toEqual([
+      { workspaceId: "w1", offer: claude.offer, access: "full", prompt: "hello" },
+    ]);
+  });
 });
 
 describe("draft thread", () => {

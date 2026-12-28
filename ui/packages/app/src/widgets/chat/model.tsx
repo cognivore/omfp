@@ -27,6 +27,7 @@ import {
   effortLevels,
   FOCUS_COMPOSER,
   FRAME_LAYOUT,
+  HARNESS_REVISION,
   type HeaderView,
   MODEL_CHANGING,
   MODEL_REVISION,
@@ -35,6 +36,7 @@ import {
   modelOption,
   NO_DEFAULT_ACCOUNT,
   rememberChoice,
+  requestConnect,
   requestLogin,
   SELECTED_THREAD,
   SWITCHER_OPEN,
@@ -367,8 +369,18 @@ export function DraftSwitcher({ draft }: { draft: DraftThread }): ReactNode {
   const [open, setOpen] = useState(false);
   const pi = useSupports("threads.create");
   const native = useSnapshot((s) => s.methods?.has("harnesses.list") === true && s.methods.has("harnesses.create"));
+  const canConnect = useSnapshot(
+    (s) => s.methods?.has("harnesses.connectors") === true && s.methods.has("harnesses.connect"),
+  );
   const canLogIn = usePiLogin();
+  const [harnessRevision] = useWindowState(HARNESS_REVISION);
   const listed = useCall("harnesses.list", native ? { workspaceId } : null);
+  const lastHarnessRevision = useRef(harnessRevision);
+  useEffect(() => {
+    if (lastHarnessRevision.current === harnessRevision) return;
+    lastHarnessRevision.current = harnessRevision;
+    if (native) listed.refresh();
+  }, [harnessRevision, native, listed]);
   const catalog = decodeHarnesses(listed.data);
   const profiles = catalog?.profiles ?? [];
   const loading = listed.refreshing && listed.data === undefined;
@@ -385,6 +397,15 @@ export function DraftSwitcher({ draft }: { draft: DraftThread }): ReactNode {
 
   const offered = useSupports("harnesses.models");
   const answered = useCall("harnesses.models", harness && offered ? { workspaceId, offer: harness.offer } : null);
+  const connected = useSnapshot((s) => s.connection.kind === "connected");
+  const wasConnected = useRef(connected);
+  useEffect(() => {
+    const recovered = !wasConnected.current && connected;
+    wasConnected.current = connected;
+    if (!recovered) return;
+    if (native && listed.error !== undefined && !listed.refreshing) listed.refresh();
+    if (harness !== undefined && offered && answered.error !== undefined && !answered.refreshing) answered.refresh();
+  }, [connected, native, listed, harness, offered, answered]);
   const piDetails = useThreadDetails(undefined, pi && harness === undefined);
   const models = harness
     ? decodeModels(answered.data).map(modelOption).map(nativeOption)
@@ -421,7 +442,6 @@ export function DraftSwitcher({ draft }: { draft: DraftThread }): ReactNode {
   };
   const stale = harness !== undefined && catalog !== undefined && !profiles.some((p) => p.offer === harness.offer);
   const accounts: Account[] = [
-    ...(pi ? [{ id: "pi", title: header.pi, detail: text.piDetail, info: header.piSignIn }] : []),
     ...(stale
       ? [
           {
@@ -440,6 +460,7 @@ export function DraftSwitcher({ draft }: { draft: DraftThread }): ReactNode {
       info: `${header.profileName(identity)} · ${header.profileInfo(identity)}`,
       access: identity.access,
     })),
+    ...(pi ? [{ id: "pi", title: header.pi, detail: text.piDetail, info: header.piSignIn }] : []),
   ];
   const note = loading
     ? header.loadingAccounts
@@ -531,6 +552,20 @@ export function DraftSwitcher({ draft }: { draft: DraftThread }): ReactNode {
                 <p className="omfp-switcher__note" role="status" data-testid="accounts-note">
                   {note}
                 </p>
+              )}
+              {canConnect && (
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  className="omfp-switcher__connect"
+                  data-testid="connect-harnesses"
+                  onPress={() => {
+                    setOpen(false);
+                    requestConnect(host);
+                  }}
+                >
+                  {text.connect}
+                </Button>
               )}
             </div>
           )

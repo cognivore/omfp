@@ -87,6 +87,7 @@ describe("the flavor plugin", () => {
       ["flavor-long-tasks", undefined],
       ["flavor-predict", {}],
       ["flavor-live", {}],
+      ["flavor-browser", {}],
     ]);
     expect([
       webPlugin.inject,
@@ -128,6 +129,7 @@ describe("the flavor plugin", () => {
       longTasks: false,
       predict: false,
       live: false,
+      browser: false,
       web: { private: false },
       widgets: { exclude: ["terminal", "web"] },
       layout: { title: "Main", slots: { phoneBar: false, main: "omfp:header" } },

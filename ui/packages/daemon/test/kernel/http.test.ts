@@ -57,6 +57,10 @@ test("the bundle's files are served, other paths get index.html", async () => {
   const theme = await fetch(`${base}/theme.css`);
   expect(theme.headers.get("content-type")).toBe("text/css; charset=utf-8");
   expect(await theme.text()).toBe("");
+  const userFonts = await fetch(`${base}/user-fonts.css`);
+  expect(userFonts.headers.get("content-type")).toBe("text/css; charset=utf-8");
+  expect(await userFonts.text()).toBe("");
+  expect((await fetch(`${base}/user-fonts/0000000000000000.woff2`)).status).toBe(404);
 });
 
 // spec: UI-425, UI-676, UI-1008, UI-1021, UI-1702

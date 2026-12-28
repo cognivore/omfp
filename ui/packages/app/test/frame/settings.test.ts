@@ -55,6 +55,11 @@ describe(":set", () => {
       ok: true,
       patch: { ui: { fonts: { code: "JetBrains Mono" } } },
     });
+    expect(parseSet("fonts.sans=Input Sans Narrow, sans-serif")).toEqual({
+      ok: true,
+      patch: { ui: { fonts: { sans: "Input Sans Narrow, sans-serif" } } },
+    });
+    expect(SET_KEYS).toContain("fonts.sans=");
   });
 
   // spec: UI-513, UI-510

@@ -26,6 +26,7 @@ final class ServerWindow: NSObject {
         let action: String
     }
 
+    let containerView: UIView
     let view: WKWebView
     private(set) var problem: Problem?
     private(set) var connection: TabConnection?
@@ -36,6 +37,7 @@ final class ServerWindow: NSObject {
     private let server: ServerAddress
     /// Opens a place in a window of its own; none on an iPhone.
     @ObservationIgnored private let openWindow: ((Place) -> Void)?
+    @ObservationIgnored private var guestManager: GuestWebViewManager?
     @ObservationIgnored private let showServers: () -> Void
     private(set) var place: Place?
     @ObservationIgnored private var selected: Bool
@@ -64,8 +66,29 @@ final class ServerWindow: NSObject {
         if tab.slot == .second { configuration.websiteDataStore = Self.secondStore }
         configuration.allowsInlineMediaPlayback = true
         configuration.mediaTypesRequiringUserActionForPlayback = []
+        configuration.userContentController.addUserScript(HostBridgeScript.userScript(for: server))
         view = BarlessWebView(frame: .zero, configuration: configuration)
+        containerView = UIView(frame: .zero)
         super.init()
+        let manager = GuestWebViewManager(tab: tab, hostWebView: view, selected: selected)
+        guestManager = manager
+        configuration.userContentController.add(WeakScriptMessageHandler(self), name: HostBridgeScript.handlerName)
+
+        view.translatesAutoresizingMaskIntoConstraints = false
+        manager.overlayView.translatesAutoresizingMaskIntoConstraints = false
+        containerView.addSubview(view)
+        containerView.addSubview(manager.overlayView)
+        NSLayoutConstraint.activate([
+            view.leadingAnchor.constraint(equalTo: containerView.leadingAnchor),
+            view.trailingAnchor.constraint(equalTo: containerView.trailingAnchor),
+            view.topAnchor.constraint(equalTo: containerView.topAnchor),
+            view.bottomAnchor.constraint(equalTo: containerView.bottomAnchor),
+            manager.overlayView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            manager.overlayView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            manager.overlayView.topAnchor.constraint(equalTo: view.topAnchor),
+            manager.overlayView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        ])
+
         view.navigationDelegate = self
         view.uiDelegate = self
         view.scrollView.contentInsetAdjustmentBehavior = .never
@@ -159,6 +182,7 @@ final class ServerWindow: NSObject {
         if usingBrowser { signInFlow.retryInBrowser() }
         else { signInFlow.reset() }
         problem = nil
+        guestManager?.resetForHostReload()
         open(server.page(at: place.map { server.at($0) }))
     }
 
@@ -166,10 +190,11 @@ final class ServerWindow: NSObject {
     func select(_ now: Bool) {
         guard now != selected else { return }
         selected = now
+        guestManager?.select(now)
         if now {
             shown()
         } else {
-            view.endEditing(true)
+            containerView.endEditing(true)
             signInFlow.reset()
             if let signIn = session {
                 session = nil
@@ -183,6 +208,8 @@ final class ServerWindow: NSObject {
 
     func close() {
         select(false)
+        guestManager?.close()
+        guestManager = nil
         session = nil
         view.navigationDelegate = nil
         view.uiDelegate = nil
@@ -296,6 +323,7 @@ extension ServerWindow: WKNavigationDelegate {
         connection = nil
         problem = nil
         tellPage()
+        guestManager?.resetForHostReload()
     }
 
     func webView(_: WKWebView, didFailProvisionalNavigation _: WKNavigation!, withError error: any Error) { failed(error) }
@@ -350,6 +378,19 @@ private final class PageListener: NSObject, WKScriptMessageHandler {
     init(_ window: ServerWindow) { self.window = window }
     func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
         window?.heard(message)
+    }
+}
+
+extension ServerWindow: WKScriptMessageHandler {
+    func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
+        // Only OMFP's own top-level document may drive the native web view bridge (UI-682, DMN-182).
+        guard message.name == HostBridgeScript.handlerName,
+              message.frameInfo.isMainFrame,
+              let frameURL = message.frameInfo.request.url,
+              server.holds(frameURL),
+              let payload = message.body as? String
+        else { return }
+        guestManager?.handleBridgePayload(payload)
     }
 }
 

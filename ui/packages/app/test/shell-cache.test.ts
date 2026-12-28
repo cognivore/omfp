@@ -43,7 +43,7 @@ function setup() {
   let serve = (req: Request): Response =>
     new URL(req.url).pathname === "/"
       ? new Response(
-          '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="stylesheet" href="/theme.css" data-omfp-theme>',
+          '<link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials"><link rel="stylesheet" href="/theme.css" data-omfp-theme><link rel="stylesheet" href="/user-fonts.css" data-omfp-fonts>',
           {
             headers: {
               "cache-control": "no-store",
@@ -122,8 +122,8 @@ test("escapes view manifest links as attribute values", () => {
   );
 });
 
-// spec: UI-1600, UI-1601
-test("keeps init, API, file, theme, app manifest and unrelated requests outside the worker", async () => {
+// spec: UI-1600, UI-1601, UI-2091
+test("keeps init, API, file, theme, user fonts, app manifest and unrelated requests outside the worker", async () => {
   const { worker } = setup();
   for (const path of [
     "/api/ws",
@@ -133,6 +133,8 @@ test("keeps init, API, file, theme, app manifest and unrelated requests outside 
     "/widgets/secret/workspace/name/version/widget.tsx",
     "/widgets/secret/init/workspace/version/init.ts",
     "/theme.css",
+    "/user-fonts.css",
+    "/user-fonts/0123456789abcdef.woff2",
     "/app/Home/chat/manifest.webmanifest",
     "/app/Home/chat/manifest.webmanifest?standalone=1",
     "/app/Home/chat?standalone=1&code=secret",

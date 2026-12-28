@@ -337,10 +337,23 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
   const keyless = touch || layout === "mobile";
   const labels = strings.shell.draft;
   const accepted = useFirstReceipt(inputRef, !keyless);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `draft` is a new object each time the draft is opened
+  const lastDraft = useRef<DraftThread | undefined>(undefined);
   useEffect(() => {
+    const previous = lastDraft.current;
+    lastDraft.current = draft;
+    // Background account/model updates for the same draft (e.g. a slow `harnesses.list` reply) must not yank focus
+    // back to the text area or trigger an iOS visual-viewport pan.
+    const metadataUpdate =
+      previous !== undefined &&
+      previous.workspaceId === draft.workspaceId &&
+      (previous.harness !== draft.harness ||
+        previous.pi !== draft.pi ||
+        previous.model !== draft.model ||
+        previous.thinkingLevel !== draft.thinkingLevel);
     // The open switcher changes the draft too, and keeps the focus.
-    if (!host.window.get(SWITCHER_OPEN)) inputRef.current?.focus();
+    if (!metadataUpdate && !host.window.get(SWITCHER_OPEN)) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
   }, [draft, host]);
   const [switching] = useWindowState(SWITCHER_OPEN);
   const switched = useRef(false);
@@ -462,7 +475,7 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
             ),
           )}
           <Button
-            type="submit"
+            type="button"
             variant={disabled ? "secondary" : "primary"}
             size="sm"
             icon={<Icon name="arrow-up" />}
@@ -470,6 +483,7 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
             data-testid="send"
             data-mode="draft"
             isDisabled={disabled}
+            onPress={send}
           >
             {keyless ? labels.sendShort : labels.send}
           </Button>
@@ -1805,7 +1819,7 @@ const ComposerActions = memo(function ComposerActions({
         </Button>
       )}
       <Button
-        type="submit"
+        type="button"
         variant={sendDisabled ? "secondary" : "primary"}
         size="sm"
         icon={<Icon name="arrow-up" />}
@@ -1813,6 +1827,7 @@ const ComposerActions = memo(function ComposerActions({
         data-testid="send"
         data-mode={mode}
         isDisabled={sendDisabled}
+        onPress={() => onSend(mode)}
       >
         {label(mode)}
       </Button>

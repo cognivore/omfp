@@ -45,7 +45,8 @@ test("only the chosen account reaches a native process and records survive a spl
     OPENAI_API_KEY: "test-only",
   };
   const rules = profileEnvironment("claude", { home: "/home/selected" }, environment);
-  expect(rules).toMatchObject({ HOME: "/home/selected", CLAUDE_CONFIG_DIR: "/home/selected/.claude" });
+  expect(rules).toMatchObject({ HOME: "/home/selected" });
+  expect(rules).not.toHaveProperty("CLAUDE_CONFIG_DIR");
   expect(rules).not.toHaveProperty("CODEX_HOME");
   expect(JSON.stringify(rules)).not.toContain("test-only");
   await withPipe(async (channel, inbox, cwd) => {

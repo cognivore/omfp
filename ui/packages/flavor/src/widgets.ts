@@ -12,6 +12,7 @@ import type { Context } from "@omfp/daemon/workspace";
 export const WIDGETS: Readonly<Record<string, string>> = {
   activity: "activity/index.ts",
   background: "background/index.ts",
+  browser: "browser/index.ts",
   canvas: "canvas/index.ts",
   changes: "changes/index.ts",
   debug: "debug/index.ts",

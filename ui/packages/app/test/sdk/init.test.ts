@@ -383,4 +383,63 @@ describe("init files", () => {
       'A context menu item is a command\'s id or alias, or { command, title? }, not {"command":""}',
     );
   });
+
+  // spec: UI-2085
+  test("window modules register palette providers that clean up on reload or setup failure", async () => {
+    const { host } = setup({
+      "/v1": module((omfp) => {
+        omfp.paletteProvider({
+          id: "buffers",
+          title: "Buffers",
+          prefix: "buf",
+          includeInGlobal: true,
+          items: [{ id: "b1", title: "Docs", run: () => {} }],
+        });
+      }),
+      "/v2": module((omfp) => {
+        omfp.paletteProvider({
+          id: "buffers",
+          title: "Open tabs",
+          prefix: "buf",
+          items: [{ id: "b2", title: "Home", run: () => {} }],
+        });
+      }),
+      "/broken": module((omfp) => {
+        omfp.paletteProvider({
+          id: "broken",
+          title: "Broken",
+          items: [{ id: "x", title: "Nope", run: () => {} }],
+        });
+        throw new Error("init failed");
+      }),
+    });
+    await host.init.load("user", "/v1");
+    expect(host.paletteProviders.list().map((p) => p.title)).toEqual(["Buffers"]);
+    await host.init.load("user", "/v2");
+    expect(host.paletteProviders.list().map((p) => p.title)).toEqual(["Open tabs"]);
+    await host.init.load("user", "/broken");
+    expect(host.paletteProviders.list()).toEqual([]);
+  });
+
+  // spec: UI-2088
+  test("window modules register browser augmenters that clean up on reload or setup failure", async () => {
+    const { host } = setup({
+      "/v1": module((omfp) => {
+        omfp.browserAugmenter({ id: "notes", title: "Notes", script: "window.__a = 1;" });
+      }),
+      "/v2": module((omfp) => {
+        omfp.browserAugmenter({ id: "notes", title: "Notes v2", script: "window.__a = 2;" });
+      }),
+      "/broken": module((omfp) => {
+        omfp.browserAugmenter({ id: "bad", title: "Bad", script: "" });
+        throw new Error("boom");
+      }),
+    });
+    await host.init.load("user", "/v1");
+    expect(host.browserAugmenters.list().map((a) => [a.id, a.title])).toEqual([["notes", "Notes"]]);
+    await host.init.load("user", "/v2");
+    expect(host.browserAugmenters.list().map((a) => [a.id, a.title])).toEqual([["notes", "Notes v2"]]);
+    await host.init.load("user", "/broken");
+    expect(host.browserAugmenters.list()).toEqual([]);
+  });
 });

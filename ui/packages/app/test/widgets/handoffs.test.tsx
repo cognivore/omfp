@@ -31,8 +31,12 @@ function showing(page: "inbox" | "open" | "send", response: unknown = incoming, 
   host.window.set(SELECTED_THREAD, "t1");
   if (page !== "send") host.window.set(HANDOFF, page === "inbox" ? "inbox" : { id });
   client.answers.set("harnesses.list", () => ({ profiles: [] }));
+  client.answers.set("harnesses.models", () => ({ models: [] }));
+  client.answers.set("auth.models", () => ({ models: [] }));
   client.answers.set("handoffs.open", () => response);
   client.answers.set("handoffs.list", () => ({ targets: [{ ...peer, origin, offer }], links: [] }));
+  client.answers.set("handoffs.peer_profiles", () => ({ pi: true, profiles: [] }));
+  client.answers.set("handoffs.peer_models", () => ({ models: [] }));
   client.answers.set("handoffs.inbox", () => ({
     paired: true,
     pending: [{ id, node: peer.node, project: peer.project, workspaceId: "w1", at: 1000 }],
@@ -51,8 +55,10 @@ function showing(page: "inbox" | "open" | "send", response: unknown = incoming, 
 // spec: UI-1755
 test("send just a note, keep the current tab and offer a clean link to the paired machine", async () => {
   const t = showing("send");
+  const machine = await screen.findByTestId("handoff-machine");
+  await t.user.click(within(machine).getByRole("button", { name: /^Home$/ }));
   await t.user.click(within(screen.getByTestId("handoff-target")).getByRole("button"));
-  await t.user.click(await screen.findByRole("option", { name: /Home.*atlas/ }));
+  await t.user.click(await screen.findByRole("option", { name: /Send draft only/ }));
   expect(screen.getByTestId("handoff-dialog").textContent).toContain(peer.origin);
   await t.user.type(screen.getByRole("textbox"), "one line");
   await t.user.click(screen.getByTestId("handoff-send"));
@@ -67,13 +73,92 @@ test("send just a note, keep the current tab and offer a clean link to the paire
   expect(t.host.window.get(SELECTED_THREAD)).toBe("t1");
   expect(t.client.callsTo("harnesses.handoff")).toHaveLength(0);
 });
+test("paired machine shares its profiles and models and starts directly with whole chat", async () => {
+  const t = showing("send");
+  const duneProfile = {
+    id: "Antigravity-YOLO",
+    kind: "antigravity" as const,
+    account: "local",
+    node: "Home",
+    access: "full" as const,
+    tools: "omfp" as const,
+    checksLogin: false,
+  };
+  t.client.answers.set("handoffs.peer_profiles", () => ({ pi: true, profiles: [duneProfile] }));
+  t.client.answers.set("handoffs.peer_models", () => ({
+    models: [
+      {
+        provider: "antigravity",
+        id: "gemini-neon",
+        name: "Gemini Neon",
+        isDefault: true,
+        thinkingLevels: ["low", "high", "xhigh"],
+      },
+      { provider: "antigravity", id: "gemini-carbon", name: "Gemini Carbon" },
+    ],
+  }));
+  const machine = await screen.findByTestId("handoff-machine");
+  await t.user.click(within(machine).getByRole("button", { name: /^Home$/ }));
+  await t.user.click(within(screen.getByTestId("handoff-target")).getByRole("button"));
+  await t.user.click(await screen.findByRole("option", { name: /Antigravity-YOLO.*Home/ }));
+  expect(screen.queryByRole("option", { name: /Supervised/ })).toBeNull();
+  const modelSelect = await screen.findByTestId("handoff-model");
+  await t.user.click(within(modelSelect).getByRole("button"));
+  await t.user.click(await screen.findByRole("option", { name: /^Gemini Neon/ }));
+  const effort = await screen.findByTestId("handoff-effort");
+  await t.user.click(within(effort).getByRole("button", { name: "xhigh" }));
+  await t.user.click(screen.getByTestId("handoff-send"));
+  await screen.findByText(/Started on Home/);
+  const sent = t.client.callsTo("handoffs.send");
+  expect(sent).toHaveLength(1);
+  expect(sent[0]?.params).toMatchObject({
+    workspaceId: "w1",
+    threadId: "t1",
+    offer,
+    profile: "Antigravity-YOLO",
+    access: "full",
+    model: "gemini-neon",
+    thinkingLevel: "xhigh",
+    context: "chat",
+  });
+});
 // spec: UI-1755
 test("a malformed destination can never be offered or receive the draft", async () => {
   const t = showing("send", incoming, "https://wrong.invalid/#token=untrusted");
+  expect(screen.queryByTestId("handoff-machine")).toBeNull();
   await t.user.click(within(screen.getByTestId("handoff-target")).getByRole("button"));
   await screen.findByRole("option", { name: /Pi.*Supervised/ });
   expect(screen.queryByRole("option", { name: /Home/ })).toBeNull();
   expect(t.client.callsTo("handoffs.send")).toHaveLength(0);
+});
+test("a YOLO-only profile catalog omits Supervised Pi and does not nag for Supervised access", async () => {
+  const base = testHost();
+  const { host, client } = base;
+  host.window.set(SELECTED_THREAD, "t1");
+  const yolo = {
+    id: "Antigravity-YOLO",
+    kind: "antigravity" as const,
+    account: "local",
+    node: "Mac",
+    access: "full" as const,
+    tools: "omfp" as const,
+    checksLogin: false,
+  };
+  const yoloSource = thread("t1", "Work", "w1", { harness: yolo });
+  client.answers.set("harnesses.list", () => ({ profiles: [{ identity: yolo, offer }] }));
+  client.answers.set("handoffs.list", () => ({ targets: [{ ...peer, offer }], links: [] }));
+  const t = renderWithHost(<HandoffDialog source={yoloSource} close={() => {}} />, base);
+  t.client.connected();
+  t.client.index({ workspaces: [workspace("w1", [])], threads: [yoloSource] });
+  t.flush();
+  const machine = await screen.findByTestId("handoff-machine");
+  expect(within(machine).getByRole("button", { name: "Mac (this machine)" })).toBeTruthy();
+  expect(within(machine).getByRole("button", { name: "Home" })).toBeTruthy();
+  expect(screen.queryByTestId("handoff-access")).toBeNull();
+  await userEvent.setup().click(within(screen.getByTestId("handoff-target")).getByRole("button"));
+  expect(await screen.findByRole("option", { name: /Pi.*Full YOLO/ })).toBeTruthy();
+  expect(screen.queryByRole("option", { name: /Supervised/ })).toBeNull();
+  expect(screen.queryByRole("option", { name: /Home/ })).toBeNull();
 });
 // spec: UI-1756
 test("the inbox previews no text, opens the selected draft for editing and requires an explicit account", async () => {

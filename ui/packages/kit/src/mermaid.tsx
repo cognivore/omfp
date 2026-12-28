@@ -107,8 +107,15 @@ export function MermaidDiagram({ source }: MermaidDiagramProps): ReactNode {
     };
     draw();
     const unwatch = watchTheme(document, draw);
+    const fonts = document.fonts;
+    const onFontsLoaded = () => {
+      paletteKey = undefined;
+      draw();
+    };
+    fonts?.addEventListener?.("loadingdone", onFontsLoaded);
     return () => {
       live = false;
+      fonts?.removeEventListener?.("loadingdone", onFontsLoaded);
       unwatch();
     };
   }, [source]);

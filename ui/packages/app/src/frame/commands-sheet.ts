@@ -8,6 +8,7 @@ type Query = ReturnType<typeof parsePaletteQuery>;
 const phoneOrder = ["pinned", "recent", "suggested", ...KEY_GROUPS, "view", "chats"];
 function groupOf(item: Choice, phone: boolean, shelf: Query["shelf"]) {
   if (shelf === "tags") return { key: "chats", title: text.taggedChats };
+  if (item.kind === "provider") return { key: `provider:${item.providerId}`, title: item.providerTitle };
   if (item.kind === "thread")
     return { key: "chats", title: item.archived ? text.pastChats : shelf === "all" ? text.chats : text.activeChats };
   if (item.kind === "view") return { key: "view", title: text.shelves.views };
@@ -39,9 +40,13 @@ export function grouped(rows: readonly Choice[], phone: boolean, query: Query): 
   }
   const result = [...groups.values()];
   if (phone && !query.search) {
-    result.sort((a, b) => phoneOrder.indexOf(a.key) - phoneOrder.indexOf(b.key));
+    const orderOf = (key: string) => {
+      const idx = phoneOrder.indexOf(key);
+      return idx >= 0 ? idx : phoneOrder.length;
+    };
+    result.sort((a, b) => orderOf(a.key) - orderOf(b.key));
     for (const g of result)
-      if (g.key !== "recent" && g.key !== "chats" && g.key !== "suggested")
+      if (g.key !== "recent" && g.key !== "chats" && g.key !== "suggested" && !g.key.startsWith("provider:"))
         g.rows.sort((a, b) => a.title.localeCompare(b.title));
   }
   return Object.freeze(result.map((group) => Object.freeze({ ...group, rows: Object.freeze(group.rows) })));

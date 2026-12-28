@@ -16,6 +16,12 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- One-click T3-style blessed native connectors (`:connect`, `omfp connect`, `harnesses.connectors`, `harnesses.connect`):
+  automatically discovers locally installed Claude Code, Codex and Antigravity CLIs (preferring self-updating user-space
+  installs over immutable `/nix/store` binaries), warns when an outdated CLI hides newer models (`codex < 0.180.0`,
+  `claude < 2.1.358`), writes standard-home profiles into `harnesses.json` (`0600`) with `workspacesIn` and `prefer`,
+  places blessed connectors ahead of Pi in the draft switcher, follows Codex `model/list` pagination, and uses standard
+  OS Keychain auth for Claude Code and Antigravity.
 - Queue backlog visibility across chats: `ThreadSummary.queue` tracks each thread's live queued count, rolling 5-minute
   enqueue vs drain counts, oldest waiting time, and `lagging` state across Pi and native hosts (`threads.list`,
   `thread_upserted`); the threads list shows per-row queue badges and a falling-behind filter bar when any chat falls
@@ -33,6 +39,22 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 - Attach any file to a message, such as a zip, a PDF or a log: pick it with the plus button, paste it or drop it. omfp
   keeps a copy of up to 2 GiB on the daemon's machine, in `uploads` of its data directory, and tells the agent where it
   is. Only images could be attached before. Copies stay until you delete them.
+- User-served custom fonts (`ui.fonts.faces` and `ui.fonts.sans` in `init.ts`): declare `.woff2`, `.woff`, `.ttf` or
+  `.otf` font files (under `~/.config/omfp/fonts/`, `~/…` or `/…`) to serve them immutably at `/user-fonts/<id>` with
+  `/user-fonts.css` and live `<style data-omfp-fonts>` updates across every theme, skin, desktop window and phone.
+  `TerminalEmulator` now follows `--omfp-font-code` live and refits on font changes/loads, and Mermaid diagrams redraw
+  when loaded fonts finish.
+- Built-in Vimperator-style multi-buffer browser (`omfp:browser` and `browser` view in `@omfp/flavor`): compact
+  single-row toolbar with an auto-hiding hairline progress bar, persistent numbered tabs (`onOpenWindow` links and
+  `popup` windows open as new buffers), full-text `buf` buffer search in the command palette and global search from any
+  view (`:buffers`, `:bnew`, `:bd`, `Space B`), isolated tool-free Page Assist (`✨`), and a first-class
+  `omfp.browserAugmenter` extension API for pluggable page scripts and host RPCs. Ordinary `http(s)` links tapped in
+  OMFP and inside embedded browser pages stay in OMFP's browser by default instead of kicking out to Safari or native
+  apps; use **Open externally ↗** in the browser menu (`:open-external`) when you explicitly want external handoff.
+- Self-registering command palette providers (`usePaletteProvider`, `registerPaletteProvider`, and
+  `omfp.paletteProvider` in window modules): widgets and extensions can register searchable entities (such as browser
+  buffers) with a dedicated shelf, a word prefix (e.g. `buf …`), full-text `searchText` snippet matching, optional
+  global `All`-shelf search participation, and `palette.open` initial-query support.
 - Zen mode (`window.zen`, `:zen`, `Space Z`, `Alt-z`, and in the command palette): hides peripheral chrome (left
   column, mode line, phone area bar, headers, side panes, tab strips and composer hints) so meaningful I/O fills the
   window, persisted per browser, with sideways palette swipe anywhere in the main area and a subtle floating `⋯`
@@ -59,6 +81,11 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   back, and a version that does not run is taken back by itself.
 - An app for iPhone and iPad (`ios/`): it asks for the address of your omfp, signs you in with a passkey in the system's
   sign-in window when something in front of omfp asks for it, and shows omfp full screen.
+- Native embedded web views in the iPhone and iPad app (`ios/`): `omfp:web` and custom `@omfp/kit` `WebView` widgets
+  now run inside native `WKWebView` guests backed by a dedicated persistent `WKWebsiteDataStore` separate from omfp's
+  own cookies, supporting frame-blocking sites (such as GitHub), document-start `scripts`, the `window.omfp` JSON
+  channel, `insertCSS`, `find`/`stopFind`, `instanceKey`, `onOpenWindow`/`popup` adoption, occlusion snapshots and
+  hardware keyboard `shortcuts`.
 - Choose Pi, Codex, Claude Code or Antigravity for a new conversation. A reply stays with the original session and
   account. To switch, hand off selected text to a new linked thread.
 - See which sign-in each harness uses before choosing an account. The provider picker and

@@ -35,6 +35,7 @@ afterEach(() => {
     style.remove();
   }
   document.documentElement.removeAttribute("data-theme");
+  document.documentElement.style.removeProperty("--omfp-font-code");
 });
 
 function installThemes(): void {
@@ -131,5 +132,69 @@ describe("TerminalEmulator colors", () => {
 
     await waitFor(() => expect(painted(container).foreground).toBe("#202428"));
     expect([painted(container).background, painted(container).red]).toEqual(["#010203", "#ff0000"]);
+  });
+
+  // spec: TRM-204
+  test("follows --omfp-font-code live without re-creating the emulator, while options.fontFamily wins", async () => {
+    document.documentElement.style.setProperty("--omfp-font-code", '"PragmataPro Liga", monospace');
+    const customFontOptions: ITerminalOptions = { fontFamily: '"Widget Mono", monospace' };
+    let resizes = 0;
+    const { container } = render(
+      <TerminalEmulator
+        sessionKey="font-live"
+        chunks={[]}
+        onData={() => undefined}
+        onTerminalResize={() => {
+          resizes += 1;
+        }}
+      />,
+    );
+    const emulator = container.querySelector(".xterm");
+    const fontCss = () => [...container.querySelectorAll("style")].map((style) => style.textContent).join("\n");
+    expect(fontCss()).toContain("PragmataPro Liga");
+    const resizesBefore = resizes;
+
+    document.documentElement.style.setProperty("--omfp-font-code", '"Iosevka", monospace');
+    await waitFor(() => expect(fontCss()).toContain("Iosevka"));
+    expect(container.querySelector(".xterm") === emulator).toBe(true);
+    expect(resizes).toBeGreaterThan(resizesBefore);
+
+    const beforeFontsDone = resizes;
+    const listeners = new Set<() => void>();
+    const prevFonts = Object.getOwnPropertyDescriptor(document, "fonts");
+    Object.defineProperty(document, "fonts", {
+      configurable: true,
+      value: {
+        addEventListener: (_type: string, fn: () => void) => listeners.add(fn),
+        removeEventListener: (_type: string, fn: () => void) => listeners.delete(fn),
+      },
+    });
+    try {
+      const { container: second } = render(
+        <TerminalEmulator
+          sessionKey="font-load"
+          chunks={[]}
+          onData={() => undefined}
+          onTerminalResize={() => {
+            resizes += 1;
+          }}
+        />,
+      );
+      const afterMount = resizes;
+      for (const fn of listeners) fn();
+      expect(resizes).toBeGreaterThan(afterMount);
+      expect(afterMount).toBeGreaterThan(beforeFontsDone);
+      expect([...second.querySelectorAll("style")].map((style) => style.textContent).join("\n")).toContain("Iosevka");
+    } finally {
+      if (prevFonts) Object.defineProperty(document, "fonts", prevFonts);
+      else Reflect.deleteProperty(document, "fonts");
+    }
+
+    const { container: overridden } = render(
+      <TerminalEmulator sessionKey="font-override" chunks={[]} onData={() => undefined} options={customFontOptions} />,
+    );
+    expect([...overridden.querySelectorAll("style")].map((style) => style.textContent).join("\n")).toContain(
+      "Widget Mono",
+    );
   });
 });

@@ -102,7 +102,7 @@ struct ServerScreen: View {
 
     var body: some View {
         ZStack {
-            WebView(view: window.view, interactive: active && window.problem == nil, servers: window.requestServers)
+            WebView(view: window.containerView, interactive: active && window.problem == nil, servers: window.requestServers)
                 .accessibilityAction(named: "Switch server", window.requestServers)
             if active, let problem = window.problem {
                 ContentUnavailableView {

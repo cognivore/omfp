@@ -23,6 +23,7 @@
 import {
   type BuiltinTheme,
   type Density,
+  type FontFaceSetting,
   type FontSettings,
   INDEX_TOPIC,
   type Motion,
@@ -45,6 +46,7 @@ import { installContrastGuard } from "./guard.ts";
 import { markScrollbars } from "./scrollbars.ts";
 
 export const THEME_ATTRIBUTE = "data-omfp-theme";
+export const FONTS_ATTRIBUTE = "data-omfp-fonts";
 /**
  * The custom property the host sets inline on `<html>` to the system accent colour (`#rrggbb`) before the page loads
  * (UI-512): the macOS desktop window, from AppKit's `controlAccentColor`. Browsers do not expose it (WebKit answers a
@@ -54,7 +56,14 @@ export const SYSTEM_ACCENT = "--omfp-system-accent";
 /** What `accent` derives its roles with (themes.css): relative colour syntax. */
 const RELATIVE_COLOR = "oklch(from #000000 l c h)";
 
-const FONT_ROLES = ["prose", "ui", "code"] as const;
+const FONT_ROLES = ["prose", "ui", "code", "sans"] as const;
+const FONT_URL_RE = /^\/user-fonts\/[0-9a-f]{16}\.(woff2|woff|ttf|otf)$/;
+const FONT_FORMAT_BY_EXT: Readonly<Record<string, string>> = {
+  woff2: "woff2",
+  woff: "woff",
+  ttf: "truetype",
+  otf: "opentype",
+};
 const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
 
 export interface Appearance {
@@ -115,6 +124,55 @@ function applySettings(
  */
 export function userTheme(theme: BuiltinTheme, css: string | null): string | null {
   return theme === "matugen" ? css : null;
+}
+
+/** Renders `@font-face` CSS for daemon-served user font faces (`ui.fonts.faces`, UI-2091). */
+export function userFontFacesCss(faces: readonly FontFaceSetting[] | null | undefined): string {
+  if (faces == null || faces.length === 0) return "";
+  const rules: string[] = [];
+  for (const face of faces) {
+    const url = face.url;
+    if (typeof url !== "string") continue;
+    const match = FONT_URL_RE.exec(url);
+    const ext = match?.[1];
+    const format = ext === undefined ? undefined : FONT_FORMAT_BY_EXT[ext];
+    if (format === undefined) continue;
+    const lines = [
+      `  font-family: ${JSON.stringify(face.family)};`,
+      `  src: url(${JSON.stringify(url)}) format(${JSON.stringify(format)});`,
+      `  font-display: ${face.display ?? "swap"};`,
+    ];
+    if (face.weight != null) lines.push(`  font-weight: ${face.weight};`);
+    if (face.style != null) lines.push(`  font-style: ${face.style};`);
+    if (face.stretch != null) lines.push(`  font-stretch: ${face.stretch};`);
+    if (face.sizeAdjust != null) lines.push(`  size-adjust: ${face.sizeAdjust};`);
+    if (face.unicodeRange != null) lines.push(`  unicode-range: ${face.unicodeRange};`);
+    rules.push(`@font-face {\n${lines.join("\n")}\n}`);
+  }
+  return rules.join("\n\n");
+}
+
+/** Puts `@font-face` rules for `faces` in `<style data-omfp-fonts>`, replacing `/user-fonts.css` once `index` is live (UI-2091). */
+export function applyUserFonts(document: Document, faces: readonly FontFaceSetting[] | null | undefined): void {
+  const css = userFontFacesCss(faces);
+  const current = document.querySelector(`[${FONTS_ATTRIBUTE}]`);
+  if (current instanceof HTMLStyleElement) {
+    if (current.textContent !== css) {
+      current.textContent = css;
+    }
+    return;
+  }
+  if (current === null && css === "") {
+    return;
+  }
+  const style = document.createElement("style");
+  style.setAttribute(FONTS_ATTRIBUTE, "");
+  style.textContent = css;
+  if (current === null) {
+    document.head.append(style);
+  } else {
+    current.replaceWith(style);
+  }
 }
 
 /** Puts `css` (`null`: no user theme) in the page's `<style data-omfp-theme>`, which replaces the bundle's `<link>`. */
@@ -183,6 +241,7 @@ export function useAppearance(root: HTMLElement = document.documentElement): voi
   useEffect(() => {
     if (known) {
       applySettings(root, { theme, skin, density, fontSize, motion, fonts });
+      applyUserFonts(root.ownerDocument, fonts?.faces);
     } else if (systemReduced) {
       root.dataset.motion = "none";
     }

@@ -17,6 +17,7 @@ import {
 import { createContext, type ReactNode, useContext } from "react";
 import { strings } from "../strings/index.ts";
 import { type AppRoute, appPath } from "../vm/launch.ts";
+import { BrowserAugmenters } from "./browser-augmenters.ts";
 import { CommandRegistry } from "./commands.ts";
 import { ComposerParts } from "./composer-parts.ts";
 import { ContextMenus } from "./context-menu.ts";
@@ -27,6 +28,7 @@ import { InitFiles } from "./init.ts";
 import { LaunchCache } from "./launch-cache.ts";
 import { browserImporter, type Importer, WidgetModules } from "./modules.ts";
 import { type Navigate, Notices, type NoticeTimers } from "./notify.ts";
+import { PaletteProviderRegistry } from "./palette-providers.ts";
 import { type ReportTimers, WidgetReporter } from "./reports.ts";
 import { ResultCache } from "./results.ts";
 import { type KeyValueStorage, WindowStore } from "./window-store.ts";
@@ -191,6 +193,10 @@ export interface OmfpHost {
   readonly topics: TopicRefs;
   readonly window: WindowStore;
   readonly commands: CommandRegistry;
+  /** Searchable entity providers self-registered into the command palette (UI-2085). */
+  readonly paletteProviders: PaletteProviderRegistry;
+  /** Pluggable page augmenters registered into OMFP's embedded browser (UI-2088). */
+  readonly browserAugmenters: BrowserAugmenters;
   /** The items init files and widgets add to the context menus (UI-319). */
   readonly contextMenus: ContextMenus;
   readonly announcer: Announcer;
@@ -270,6 +276,8 @@ export function createHost(client: SdkClient, options: HostOptions = {}): OmfpHo
     topics,
     window,
     commands: new CommandRegistry(),
+    paletteProviders: new PaletteProviderRegistry(),
+    browserAugmenters: new BrowserAugmenters(),
     contextMenus: new ContextMenus(),
     announcer: new Announcer(),
     modules: new WidgetModules(importer, strings.widgets.noDefaultExport),

@@ -122,3 +122,55 @@ test(
   },
   JOURNEY_MS,
 );
+
+// spec: UI-1865, UI-1867, UI-1875
+test(
+  "phone: with the keyboard open, error toasts and a tall draft never cover or clip the Start button",
+  async () => {
+    const journey = await start("phone-start-keyboard", { folders: ["alpha"], size: { width: 500, height: 844 } });
+    const touch = await phone(journey, 402, { mobile: true, height: 654 });
+    try {
+      await journey.click("[data-testid=area-button][data-area=threads]");
+      await journey.click("[data-testid=add-thread]");
+      await journey.element("[data-testid=draft-empty]");
+      await journey.click("[data-testid=composer-input]");
+      await journey.type(
+        "[data-testid=composer-input]",
+        "line 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\nline 8",
+      );
+      const reachable = await journey.session.execute(`
+        // Simulate iOS keyboard open with uncounted accessory bar plus stacked network error toasts and a banner.
+        document.documentElement.style.setProperty("--vvh", "363px");
+        document.documentElement.setAttribute("data-keyboard", "open covered");
+        const app = document.querySelector("[data-testid=app]");
+        const banner = document.createElement("div");
+        banner.className = "omfp-banner";
+        banner.textContent = "Reconnecting…";
+        app.prepend(banner);
+        const toasts = document.createElement("div");
+        toasts.className = "omfp-toasts";
+        for (let i = 0; i < 4; i += 1) {
+          const toast = document.createElement("div");
+          toast.className = "omfp-toast";
+          toast.textContent =
+            "Your first message may have been sent — the connection was lost before the response arrived. Check your threads before sending again.";
+          toasts.append(toast);
+        }
+        app.append(toasts);
+        const appRect = app.getBoundingClientRect();
+        const send = document.querySelector("[data-testid=send]");
+        const rect = send.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+        return {
+          inside: rect.top >= appRect.top && rect.bottom <= appRect.bottom + 1,
+          uncovered: hit !== null && send.contains(hit),
+        };`);
+      expect(reachable).toEqual({ inside: true, uncovered: true });
+      await journey.click("[data-testid=send]");
+      await journey.element("[data-testid=message]", "you said line 1");
+    } finally {
+      touch.close();
+    }
+  },
+  JOURNEY_MS,
+);

@@ -1,8 +1,9 @@
 /** UI-1775, UI-1777. Ranking and narrowing the actual command, thread and view menu. */
 import { expect, test } from "bun:test";
 import { grouped } from "../../src/frame/commands-sheet.ts";
-import { buildChoices, filterChoices, parsePaletteQuery } from "../../src/frame/palette-model.ts";
+import { buildChoices, filterChoices, parsePaletteQuery, providerShelf } from "../../src/frame/palette-model.ts";
 import { CommandRegistry } from "../../src/sdk/commands.ts";
+import type { PaletteProvider } from "../../src/sdk/palette-providers.ts";
 import { thread, workspace } from "../support/fixtures.ts";
 
 function choices() {
@@ -259,4 +260,109 @@ test("conversation results only decorate known threads and cannot escape the cur
   expect(Object.isFrozen(items) && items.every(Object.isFrozen)).toBe(true);
   expect(parsePaletteQuery(" > ", "all").search).toBe("");
   expect(parsePaletteQuery("a".repeat(9000), "all").search.length).toBeLessThanOrEqual(256);
+});
+
+// spec: UI-2085
+test("self-registered palette providers support word prefixes, full-text snippets and optional global search", () => {
+  const ran: string[] = [];
+  const providers: PaletteProvider[] = [
+    {
+      id: "buffers",
+      title: "Buffers",
+      prefix: "buf",
+      includeInGlobal: true,
+      icon: "globe",
+      items: [
+        {
+          id: "b1",
+          title: "OMFP Pull Request #515",
+          detail: "github.com/aciceri/omfp/pull/515",
+          keywords: ["github", "omfp"],
+          searchText: "Updated mobile keyboard handling and added advisory security patches for dependencies.",
+          rank: 0,
+          run: () => {
+            ran.push("b1");
+          },
+        },
+        {
+          id: "b2",
+          title: "MDN Web Docs",
+          detail: "developer.mozilla.org",
+          searchText: "ResizeObserver reports changes to the dimensions of an Element content box.",
+          rank: 1,
+          run: () => {
+            ran.push("b2");
+          },
+        },
+      ],
+    },
+    {
+      id: "scratch",
+      title: "Scratch",
+      prefix: "sc",
+      includeInGlobal: false,
+      items: [
+        {
+          id: "s1",
+          title: "Private note",
+          detail: "scratchpad",
+          searchText: "Secret advisory memo",
+          run: () => {
+            ran.push("s1");
+          },
+        },
+      ],
+    },
+  ];
+  const prefixes = [
+    { id: "buffers", prefix: "buf" },
+    { id: "scratch", prefix: "sc" },
+  ];
+  const items = buildChoices({
+    commands: [],
+    scopes: [],
+    bindings: [],
+    threads: [thread("t1", "Buffer design", "w")],
+    workspaces: new Map([["w", { ...workspace("w"), name: "Maple" }]]),
+    views: [],
+    providers,
+    recent: [],
+    phone: false,
+  });
+
+  // Empty All-shelf home page stays clean (no provider clutter).
+  const home = filterChoices(items, parsePaletteQuery("", "all", prefixes), new Map());
+  expect(home.map((item) => item.id)).toEqual(["t1"]);
+
+  // Bare prefix drops directly into that provider's items in rank order.
+  const bare = parsePaletteQuery("buf", "all", prefixes);
+  expect([bare.shelf, bare.matchedPrefix, bare.search]).toEqual([providerShelf("buffers"), "buf", ""]);
+  expect(filterChoices(items, bare, new Map()).map((item) => item.id)).toEqual(["b1", "b2"]);
+
+  // Prefix + full-text query matches searchText and surfaces a snippet in detail without mutating the index.
+  const bodyHit = filterChoices(items, parsePaletteQuery("BUF advisory", "all", prefixes), new Map());
+  expect(bodyHit.map((item) => item.id)).toEqual(["b1"]);
+  expect(bodyHit[0]?.detail).toContain("advisory security patches");
+  expect(items.find((item) => item.id === "b1")?.detail).toBe("github.com/aciceri/omfp/pull/515");
+
+  // Non-word-boundary text ("buffer") stays on global All search instead of triggering "buf".
+  const nonBoundary = parsePaletteQuery("buffer", "all", prefixes);
+  expect(nonBoundary.shelf).toBe("all");
+  expect(filterChoices(items, nonBoundary, new Map()).map((item) => item.id)).toEqual(["t1"]);
+
+  // Global All search includes includeInGlobal: true providers, excludes includeInGlobal: false.
+  const globalHits = filterChoices(items, parsePaletteQuery("advisory", "all", prefixes), new Map());
+  expect(globalHits.map((item) => item.id)).toEqual(["b1"]);
+
+  // Explicit prefix reaches includeInGlobal: false providers too.
+  const scopedHits = filterChoices(items, parsePaletteQuery("sc advisory", "all", prefixes), new Map());
+  expect(scopedHits.map((item) => item.id)).toEqual(["s1"]);
+  if (scopedHits[0]?.kind === "provider") {
+    scopedHits[0].run();
+  }
+  expect(ran).toEqual(["s1"]);
+
+  // Phone grouping keeps provider rank order and titles its group after the provider.
+  const phoneGroups = grouped(filterChoices(items, bare, new Map()), true, bare);
+  expect(phoneGroups.map((g) => [g.title, g.rows.map((r) => r.id)])).toEqual([["Buffers", ["b1", "b2"]]]);
 });

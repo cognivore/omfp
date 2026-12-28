@@ -136,7 +136,7 @@
 }
 
 .xterm .xterm-accessibility-tree {
-  font-family: monospace;
+  font-family: var(--omfp-font-code, monospace);
   user-select: text;
   white-space: pre;
 }
