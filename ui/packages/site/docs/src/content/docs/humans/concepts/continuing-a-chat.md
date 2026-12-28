@@ -5,11 +5,14 @@ sidebar:
   order: 7
 ---
 
+*AI-assisted guide and session link update by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
+
 Claude is working on your laptop. You have your phone with you. Where should the next reply go?
 
 | What you want | What to do | What stays with you |
 | --- | --- | --- |
 | Keep talking to Claude on Work | Open the same chat link on your phone. | The original session, sign-in, running turn and project. |
+| Cite an earlier chat on Work | Type `@@` in the new chat or paste a message link. | A reference to the source on Work. You choose when to send it. |
 | Ask Codex to pick up on Work | In **Continue this chat**, select a local account. | The text you review and the same project files. Codex starts a new session. |
 | Continue on Home | In **Continue this chat**, select **Home · atlas** and send a draft. | The text you review. You choose the account on Home and use Home's copy of the project. |
 
@@ -31,6 +34,21 @@ that opens it. On a phone that means the phone itself.
 Keep Work awake and its daemon running. Closing the laptop's browser window is fine. If you lose
 the connection, wait for the chat to reconnect and check the last reply before resending anything.
 A free slot on Home never takes over a reply to this chat.
+
+## Copy a message or link
+
+The same controls work on a phone and a desktop.
+
+- **Copy message text** is the overlapping squares beside your prompt or the agent’s reply.
+  It keeps the original Markdown and spacing. If your browser blocks the clipboard, select the
+  text in the dialog and choose **Copy**.
+- **Copy message link** is the chain beside the message. Open it to jump to that prompt or reply.
+- **Copy chat link** is the chain on the chat’s row in **Threads**. You can also find it in **⋯**.
+
+To [refer to another chat](../workspaces-and-threads/#refer-to-another-chat), paste a link into
+the message box at the same server address. For just the chat reference, choose **Copy session reference**
+in **⋯**. This is useful when your phone and laptop use different addresses for the same server.
+To send selected text to a different server, use **Continue this chat**.
 
 ## Switch agents here
 
@@ -164,5 +182,3 @@ It cannot retract text already delivered to the other machine or undo a started 
 
 Pairing lets the machines exchange drafts. To distribute work automatically across approved accounts,
 configure [worker enrollment](../swarms/) separately.
-
-*AI-assisted guide by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
