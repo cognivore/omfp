@@ -177,6 +177,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 - Long Codex, Claude Code and Antigravity turns can keep working past 4,096 tool calls. Codex also stays connected
   past 8,192 completed items. Long Antigravity replies and permission sequences no longer cut off a turn.
+- Reopening a long native chat validates each saved message separately so the size of the combined history no
+  longer prevents a follow-up.
 - On macOS, updating with Home Manager while the app is open no longer deletes the files it runs from. Window managers
   and other Accessibility tools lost control of its windows a while after such an update. The update now says to reopen
   the app, and a later one removes the old copy.
