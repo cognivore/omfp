@@ -41,6 +41,22 @@ test("the message's role, time and occurrence distinguish same-millisecond entri
   expect(messageIndex(entries, "u-21-0")).toBeUndefined();
 });
 
+// spec: UI-2145, UI-2149
+test("zero and the largest client address round-trip, while unusable journal times count as absent", () => {
+  const legacy = [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1].map(
+    (timestamp): TranscriptEntry => ({ message_id: null, message: { role: "user", timestamp, content: "draft" } }),
+  );
+  expect(legacy.map((_, i) => messageAnchor(legacy, i))).toEqual(["u-0-0", "u-x-0", "u-x-1", "u-x-2"]);
+  const last = "a-9007199254740991-4294967295";
+  const uri = threadLinkUrl("01K", last);
+  expect(parseMessageAnchor(last)).toBe(last);
+  expect([...threadReferences(uri)].map((match) => match.reference)).toEqual([{ threadId: "01K", message: last }]);
+  for (const anchor of ["u-9007199254740992-0", "a-7-4294967296", "u-1-00"]) {
+    expect(parseMessageAnchor(anchor)).toBeUndefined();
+    expect([...threadReferences(`omfp://thread/01K#message=${anchor}`)]).toEqual([]);
+  }
+});
+
 // spec: AGT-554
 test("message text preserves the author's whitespace and Markdown and excludes other content", () => {
   expect(messageText({ role: "user", content: "  no trimming\n" })).toBe("  no trimming\n");
@@ -106,6 +122,7 @@ test("canonical references round-trip and invalid message addresses never fall b
     "",
     "t2",
     "thread://t2",
+    "omfp://server/t2",
     "omfp://thread/",
     "omfp://thread/t2?x",
     `${url}&other`,

@@ -198,6 +198,14 @@ test(
     await j.click("[data-testid=message][data-role=assistant] [data-testid=copy-message-link]");
     const link = await j.until("reply link", "document.documentElement.dataset.clip");
     if (typeof link !== "string") throw new Error("The copied reply link must be text");
+    // Put the source beyond the eight newest sessions. These chats need no agent or transcript.
+    const workspace = { id: await j.workspaceId("atlas") };
+    for (let n = 0; n < 8; n++) {
+      await j.call("threads.create", {
+        workspace,
+        title: `Layout ${n} of a very long illustrated handbook for the class`,
+      });
+    }
     const recipient = await j.openThread("atlas", "Prepare a handout");
     await j.element("[data-testid=message][data-role=assistant]", "you said Prepare");
     const touch = await phone(j, 320, { mobile: true, height: 600 });
@@ -211,6 +219,26 @@ test(
       `),
       ).toBe(true);
       await touch.tap(trigger);
+      await j.element("[data-testid=session-suggestion]:nth-child(8)");
+      // Keep the full layout viewport while the keyboard leaves only 320 CSS pixels of usable height.
+      await j.session.execute(`
+        Object.defineProperty(visualViewport, "height", { configurable: true, value: 320 });
+        visualViewport.dispatchEvent(new Event("resize"));
+      `);
+      await j.until(
+        "the session choices and input fit above the keyboard",
+        `(() => {
+          const item = document.querySelector('[data-testid=session-suggestion]');
+          const rect = item?.getBoundingClientRect();
+          const input = document.querySelector('[data-testid=composer-input]');
+          const field = input.getBoundingClientRect();
+          return rect && rect.top >= 0 && rect.height >= 44 && rect.bottom <= field.top && field.bottom <= 320 &&
+            item.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)) &&
+            document.activeElement === input && document.documentElement.scrollWidth <= innerWidth;
+        })()`,
+      );
+      await j.screenshot("browse");
+      await j.keys("cover");
       const choice = `[data-testid=session-suggestion][data-thread-id="${source}"]`;
       await j.element(choice);
       await j.until(
@@ -225,6 +253,10 @@ test(
       await j.screenshot("choose");
       await touch.tap(choice);
       await j.gone("[data-testid=session-suggestions]");
+      await j.session.execute(`
+        delete visualViewport.height;
+        visualViewport.dispatchEvent(new Event("resize"));
+      `);
       await j.element("[data-testid=session-references] [data-testid=thread-link]");
       await j.session.execute(
         `
