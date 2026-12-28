@@ -175,7 +175,7 @@ test(
   JOURNEY_MS,
 );
 
-// spec: UI-1786, UI-1788
+// spec: UI-1786, UI-1788, UI-2085, UI-2089
 test(
   "320 CSS px: phone palette fits the filters and stays usable above the keyboard",
   async () => {
@@ -224,8 +224,10 @@ test(
           const foot = panel.querySelector(".omfp-palette__foot button");
           done({
             search: field.placeholder.length > 0 && ctx.measureText(field.placeholder).width <= field.clientWidth,
-            filters: buttons.length === 5 && tabs.scrollWidth <= tabs.clientWidth + 1 &&
-              buttons.every(b => b.offsetHeight >= 44 && b.offsetWidth >= 44),
+            filters: ["All", "Commands", "Threads", "Views", "Archive", "Buffers"].every(
+              label => buttons.some(b => b.textContent.trim() === label)
+            ) && tabs.scrollWidth <= tabs.clientWidth + 1 && tabs.scrollHeight <= tabs.clientHeight + 1 &&
+              buttons.every(b => b.offsetHeight >= 44 && b.offsetWidth >= 44 && b.scrollWidth <= b.clientWidth + 1),
             results: list.clientHeight >= 44 && list.getBoundingClientRect().top + 44 <= height,
             customize: foot.getBoundingClientRect().bottom <= height
           });
