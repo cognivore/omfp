@@ -259,20 +259,22 @@ export function Frame({
   const [whichKey] = useState(() => new WhichKeyState());
   useKeymap(bindings, now, keyTimers, whichKey);
   const [selectedThread] = useWindowState(SELECTED_THREAD);
-  // UI-2146. A remembered file or Thinking tab can hide the transcript and pause its effects.
-  // Reveal the conversation in this view without closing the user's other tabs.
+  // UI-204, UI-2146. A link to the selected chat must also dismiss the drawer, even without a selection change.
+  // Only a message target overrides a remembered file or Thinking tab that would hide the linked transcript.
   const [target] = useWindowState(MESSAGE_TARGET);
+  const openingChat = launching && selectedThread !== undefined;
+  const linkedMessage = target?.threadId === selectedThread ? target : undefined;
   const canReveal = !standalone && state !== undefined && view !== undefined && mainSlot === undefined;
   const conversation =
     shownWidgets.includes("omfp:transcript") && !shownWidgets.includes("omfp:chat") ? "omfp:transcript" : "omfp:chat";
   useLayoutEffect(() => {
-    if (!target || target.threadId !== selectedThread) return;
+    if (!openingChat && !linkedMessage) return;
     host.window.set(LEFT_OPEN, false);
     host.window.set(MOBILE_AREA, "chat");
-    if (canReveal && host.window.get(MESSAGE_TARGET) === target) {
+    if (linkedMessage && canReveal && host.window.get(MESSAGE_TARGET) === linkedMessage) {
       host.window.set(REVEAL_WIDGET, { reference: conversation, nonce: Date.now() });
     }
-  }, [host, target, selectedThread, canReveal, conversation]);
+  }, [host, openingChat, linkedMessage, canReveal, conversation]);
   const welcome = useWelcome(selectedThread, !standalone);
   const focused = useWindowFocus(hasFocus);
   useWindowStateReport({

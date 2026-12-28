@@ -5,7 +5,7 @@ import { JOURNEY_MS, start, stopJourneys } from "./support.ts";
 
 afterEach(stopJourneys);
 
-// spec: UI-2142, UI-2144, UI-2145, UI-2146, UI-1757, UI-204, UI-2133, UI-2150
+// spec: UI-2142, UI-2144, UI-2145, UI-2146, UI-1757, UI-204, UI-372, UI-2133, UI-2150
 test(
   "copy both authors and their links by mouse and touch, then open the same links in a running and a fresh page",
   async () => {
@@ -92,7 +92,10 @@ test(
       ).toEqual([44, 44, true]);
       expect(await copy(`[data-testid=copy-thread-link][data-thread-id="${id}"]`, tap)).toBe(chat);
       await j.screenshot("threads");
-      await tap("[data-testid=area-button][data-area=chat]");
+      // Following the selected chat's own link has no selection change to close the drawer.
+      await session.navigate(chat);
+      await j.gone("[data-testid=left-column][data-open]");
+      await j.until("the phone returns from Threads to the linked chat", inChat);
       await j.screenshot("chat");
       await tap("[data-testid=header-more]");
       expect(await copy("[data-testid=copy-session-reference]", tap)).toBe(`omfp://thread/${id}`);
@@ -125,6 +128,9 @@ test(
     }
     await j.command("thinking");
     await j.element("[data-testid=thinking-view] [data-role=assistant]");
+    await j.element("[data-slot=main] [role=tab][aria-selected=true]", "Thinking");
+    await session.navigate(chat);
+    await j.until("the thread link is consumed", "location.hash === ''");
     await j.element("[data-slot=main] [role=tab][aria-selected=true]", "Thinking");
     await session.navigate(answer);
     await j.element(`[data-testid=thread] ${item} [data-role=assistant]`, "you said Compare");
