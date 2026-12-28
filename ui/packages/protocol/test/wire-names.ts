@@ -36,6 +36,8 @@ export const WIRE_NAMES: Readonly<
       "harnesses.create",
       "harnesses.handoff",
       "handoffs.list",
+      "handoffs.peer_profiles",
+      "handoffs.peer_models",
       "handoffs.send",
       "handoffs.inbox",
       "handoffs.open",
