@@ -17,6 +17,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Right-click a web address in chat to open it in your system browser or copy the link. This also works for
+  plain URLs in prompts and inline code.
 - Mid-turn steering for Claude Code threads (`thread.steer` over the Agent SDK input stream with late-steer draining),
   persistent queued steering and follow-up drafts (with images) across daemon restarts and crashes, accurate `next` /
   `Queue next` labels for non-steerable agents, and server-anchored live tool duration timers that refresh on
