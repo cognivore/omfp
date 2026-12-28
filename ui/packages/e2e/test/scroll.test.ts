@@ -1,4 +1,4 @@
-/** Scrolling back up in an active chat keeps the reading position as history measures and new messages arrive (UI-042). */
+/** Scrolling or linking into a chat keeps the reading position as history measures and new messages arrive (UI-042, UI-2146). */
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -75,6 +75,61 @@ async function sendAndSettle(url: string, token: string, threadId: string, promp
   }
 }
 
+// spec: UI-042, UI-2144, UI-2146
+test(
+  "a copied link reveals the same reply between long unmeasured turns after the chat grows",
+  async () => {
+    const j = await start("scroll-link", { folders: ["alpha"] });
+    const { url, token } = j.daemon;
+    const id = await j.openThread("alpha", longPrompt(0));
+    await sendAndSettle(url, token, id);
+    for (let i = 1; i <= 5; i++) await sendAndSettle(url, token, id, longPrompt(i));
+    await sendAndSettle(url, token, id, "Remember this decision");
+    const reply = await j.element("[data-testid=message][data-role=assistant]", "you said Remember this decision");
+    const { session } = j;
+    const button = session.elementOf(
+      await session.execute(
+        `
+        Object.defineProperty(navigator, 'clipboard', { value: {
+          async writeText(value) { document.documentElement.dataset.clip = value; }
+        }});
+        return arguments[0].querySelector('[data-testid=copy-message-link]');
+      `,
+        [session.reference(reply)],
+      ),
+    );
+    if (!button) throw new Error("The saved reply needs a link button");
+    await session.click(button);
+    const link = await j.until("copied link", "document.documentElement.dataset.clip");
+    if (typeof link !== "string") throw new Error("Expected a reply link");
+    for (let i = 6; i <= 17; i++) await sendAndSettle(url, token, id, longPrompt(i));
+    await j.element("[data-testid=message]", "you said Turn 17");
+    await j.until("the earlier reply is virtualized", "!document.body.innerText.includes('you said Remember')");
+
+    await session.navigate("about:blank");
+    await session.navigate(link);
+    const visible = `(() => {
+      const item = document.querySelector('[data-testid=transcript-item][aria-current=true]');
+      if (!item || !item.innerText.includes('you said Remember this decision')) return false;
+      const box = item.getBoundingClientRect();
+      const list = item.closest('[data-testid=transcript]').getBoundingClientRect();
+      return document.activeElement === item && box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+    })()`;
+    await j.until("linked reply focused and entirely in view", visible);
+    const height = await session.execute("return document.querySelector('[data-testid=transcript]').scrollHeight");
+    await sendAndSettle(url, token, id, "Keep my place");
+    await j.until(
+      "a new turn below the linked reply",
+      "document.querySelector('[data-testid=transcript]').scrollHeight > args[0]",
+      [height],
+    );
+    await j.element("[data-testid=transcript][data-pinned=false]");
+    expect(await session.execute(`return ${visible}`)).toBe(true);
+    await j.screenshot("focused");
+  },
+  JOURNEY_MS,
+);
+
 // spec: UI-042
 test(
   "scrolling back up in an active chat stays put across thread switches, unmeasured history and new replies",
@@ -104,8 +159,18 @@ test(
     await j.element(`[data-testid=transcript][data-thread-id="${threadA.id}"][data-pinned=true]`);
     await j.element("[data-testid=message]", "you said short 5");
     await j.until(
-      "transcript scrolled to bottom",
-      `(() => { const el = document.querySelector('[data-testid=transcript]'); return el && el.scrollHeight > el.clientHeight + 500 && el.scrollHeight - el.scrollTop - el.clientHeight <= 2; })()`,
+      "transcript scrolled to bottom with the rendered rows measured",
+      `(() => {
+        const el = document.querySelector('[data-testid=transcript]');
+        if (!el || el.scrollHeight <= el.clientHeight + 500 || el.scrollHeight - el.scrollTop - el.clientHeight > 2)
+          return false;
+        // A late measurement above the viewport changes scrollTop even when the visible message stays still.
+        const rows = [...el.querySelectorAll('[data-testid=transcript-item]')];
+        return rows.length > 0 && rows.every((row, i) => {
+          const next = rows[i + 1];
+          return !next || Math.abs(row.getBoundingClientRect().bottom - next.getBoundingClientRect().top) <= 1;
+        });
+      })()`,
     );
 
     // 1. Slow 1 px upward scroll steps without a wheel event unpin cleanly and resist new replies.

@@ -915,8 +915,11 @@ export function Transcript({
       ({ kind }) => kind.type === "message" && (kind.index === index || kind.joined.includes(index)),
     );
     if (row < 0) return false;
+    // Follow the row as the virtualizer replaces estimates above it with measured heights.
+    userScrolls();
     dispatch({ type: "userScrollUp" });
-    latestRail.current.scrollToRow(row, true);
+    virtualizer.scrollToIndex(row, { align: "start" });
+    focusItem(row);
     return true;
   });
   const outline = transcriptOutline(state, rows);
