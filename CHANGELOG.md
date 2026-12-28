@@ -16,6 +16,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Persistent SQLite FTS5 full-text search index for `threads.search` across both Pi sessions and native journals (skipping
+  unchanged files and supporting multi-term queries across messages, titles and workspace names), paired with Command-K
+  palette recency ranking, harness/folder metadata indexing, workspace + relative age beside conversation snippets, and
+  progressive scroll loading.
 - Chats continue by themselves after a usage limit. When Codex, Claude Code, Antigravity or Pi stops a turn because the
   plan's allowance is used up, the chat says when the limit resets, and the daemon has the agent go on shortly after. An
   overloaded provider is tried again after longer and longer waits, at most 12 times in a row. **Retry now** (`:retry`),
