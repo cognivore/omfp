@@ -1,6 +1,6 @@
 /**
  * The composer's suggestion menu (UI-060, UI-732), shared by the thread's composer and the draft thread's: `/` commands
- * and `@` workspace files in one non-modal `Menu` under React Aria's `Autocomplete` (S-11), Tab completing the
+ * and `@` workspace files or `@@` sessions (UI-2147) in one non-modal `Menu` under React Aria's `Autocomplete` (S-11), Tab completing the
  * highlighted (else the first) one, Enter the highlighted one, Esc closing it until the next keystroke.
  */
 
@@ -10,11 +10,14 @@ import {
   type FileMention,
   fileMention,
   fileSuggestions,
+  type SessionSuggestion,
   type Suggestion,
+  sessionSuggestions,
   strings,
   useFindFile,
+  useSnapshot,
 } from "omfp/sdk";
-import { type KeyboardEvent, type RefObject, type SyntheticEvent, useCallback, useState } from "react";
+import { type KeyboardEvent, type RefObject, type SyntheticEvent, useCallback, useMemo, useState } from "react";
 import { useClock } from "./state.ts";
 
 const text = strings.chat.composer;
@@ -22,9 +25,10 @@ const text = strings.chat.composer;
 /** How long typing must pause before a `@` query goes to `workspaces.find_file` (UI-732). */
 export const FILE_QUERY_DELAY_MS = 120;
 
-/** One entry of the menu: a `/` command or a workspace-relative file path. */
+/** One entry of the menu: a `/` command, workspace-relative file path or session. */
 type Completion =
   | { readonly kind: "command"; readonly id: string; readonly suggestion: Suggestion }
+  | { readonly kind: "session"; readonly id: string; readonly suggestion: SessionSuggestion }
   | { readonly kind: "file"; readonly id: string; readonly path: string };
 
 /** The draft's text and the caret within it, as last measured on the text area. */
@@ -88,11 +92,19 @@ export function useCompletions({
    * (UI-732). */
   const [cursor, setCursor] = useState<Cursor>();
   const mention = commands.length > 0 || cursor?.text !== value ? undefined : fileMention(value, cursor.caret);
-  const files = useFileSuggestions(workspaceId, threadId, mention?.query);
+  const query = mention && !mention.quoted && mention.query.startsWith("@") ? mention.query.slice(1) : undefined;
+  const files = useFileSuggestions(workspaceId, threadId, query === undefined ? mention?.query : undefined);
+  const index = useSnapshot((frame) => (query === undefined ? undefined : frame.index));
+  const sessions = useMemo(
+    () => (index && query !== undefined ? sessionSuggestions(index, threadId, query) : undefined),
+    [index, threadId, query],
+  );
   const completions: Completion[] =
     commands.length > 0
       ? commands.map((suggestion) => ({ kind: "command", id: `/${suggestion.name}`, suggestion }))
-      : files.map((path) => ({ kind: "file", id: `@${path}`, path }));
+      : sessions
+        ? sessions.map((suggestion) => ({ kind: "session", id: `@@${suggestion.id}`, suggestion }))
+        : files.map((path) => ({ kind: "file", id: `@${path}`, path }));
   const open = completions.length > 0 && !dismissed;
   /** Measures the text and caret again, keeping the same object while they are unchanged. */
   const measure = () => {
@@ -106,7 +118,18 @@ export function useCompletions({
     if (completion.kind === "command") {
       onCommand?.(completion.suggestion);
     } else if (mention !== undefined) {
-      setCursor(insertFile(inputRef.current, value, mention, completion.path, onChange));
+      const next =
+        completion.kind === "file"
+          ? completeFile(value, mention, completion.path)
+          : completeSession(value, mention, completion.suggestion);
+      const input = inputRef.current;
+      // Set the caret before React renders the same value so it stays after the insertion (UI-1711).
+      if (input !== null) {
+        input.value = next.text;
+        input.setSelectionRange(next.caret, next.caret);
+      }
+      onChange(next.text);
+      setCursor(next);
     }
     setDismissed(false);
   };
@@ -139,24 +162,11 @@ export function useCompletions({
   };
 }
 
-/**
- * Picks the workspace-relative `path` for `mention` (UI-1711): the text area gets the completed text and the caret after
- * the inserted path first, so React, finding the same value, leaves the caret there. Returns the new text and caret.
- */
-function insertFile(
-  input: HTMLTextAreaElement | null,
-  text: string,
-  mention: FileMention,
-  path: string,
-  apply: (text: string) => void,
-): Cursor {
-  const next = completeFile(text, mention, path);
-  if (input !== null) {
-    input.value = next.text;
-    input.setSelectionRange(next.caret, next.caret);
-  }
-  apply(next.text);
-  return next;
+/** A session URI must be a standalone token even when a mention follows an equals sign (UI-2147). */
+function completeSession(text: string, mention: FileMention, session: SessionSuggestion): Cursor {
+  const before = text.slice(0, mention.start);
+  const head = `${before}${before.endsWith("=") ? " " : ""}${session.reference} `;
+  return { text: head + text.slice(mention.end), caret: head.length };
 }
 
 /**
@@ -186,7 +196,9 @@ function completionKey(
     event.stopPropagation();
     const id = document.getElementById(active ?? "")?.getAttribute("data-key");
     // A disabled command is never picked (UI-978).
-    const pickable = completions.filter((completion) => completion.kind === "file" || !completion.suggestion.disabled);
+    const pickable = completions.filter(
+      (completion) => completion.kind !== "command" || !completion.suggestion.disabled,
+    );
     const chosen = pickable.find((completion) => completion.id === id) ?? pickable[0];
     if (chosen !== undefined) {
       pick(chosen);
@@ -214,6 +226,7 @@ function CompletionMenu({
   pick: (completion: Completion) => void;
 }) {
   const files = completions[0]?.kind === "file";
+  const sessions = completions[0]?.kind === "session";
   return (
     <Popover
       className="omfp-composer__menu"
@@ -224,8 +237,8 @@ function CompletionMenu({
       onOpenChange={onOpenChange}
     >
       <Menu
-        aria-label={files ? text.files : text.commands}
-        data-testid={files ? "file-suggestions" : "slash-suggestions"}
+        aria-label={sessions ? text.sessions : files ? text.files : text.commands}
+        data-testid={sessions ? "session-suggestions" : files ? "file-suggestions" : "slash-suggestions"}
         items={completions}
         onAction={(key) => {
           const chosen = completions.find((completion) => completion.id === key);
@@ -249,6 +262,24 @@ function CompletionMenu({
               {completion.suggestion.description !== undefined && (
                 <span className="omfp-composer__description"> {completion.suggestion.description}</span>
               )}
+            </MenuItem>
+          ) : completion.kind === "session" ? (
+            <MenuItem
+              id={completion.id}
+              textValue={completion.suggestion.title}
+              data-testid="session-suggestion"
+              data-thread-id={completion.suggestion.id}
+            >
+              <span className="omfp-composer__session">
+                <strong>{completion.suggestion.title}</strong>
+                <span>
+                  {text.sessionContext(
+                    completion.suggestion.workspace,
+                    completion.suggestion.archived,
+                    completion.suggestion.id,
+                  )}
+                </span>
+              </span>
             </MenuItem>
           ) : (
             <MenuItem id={completion.id} textValue={completion.id} data-testid="file-suggestion">

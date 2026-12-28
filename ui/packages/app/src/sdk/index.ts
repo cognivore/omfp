@@ -75,8 +75,10 @@ export {
   restoreFailedPrompt,
   restoreFailedPrompts,
   type SendMode,
+  type SessionSuggestion,
   type Suggestion,
   sendMode,
+  sessionSuggestions,
   slashSuggestions,
   type ThreadActivity,
   type WordGhost,
@@ -216,6 +218,7 @@ export {
   startedByText,
   threadJob,
 } from "../vm/jobs.ts";
+export { parseChatLink } from "../vm/launch.ts";
 export {
   type FieldState,
   LINE_EDIT_COMMANDS,
@@ -667,7 +670,7 @@ export {
   useToolRun,
 } from "./sources.ts";
 export { useHeaderView, usePiLogin, useThreadDetails } from "./thread-details.ts";
-export { ThreadLink, ThreadReferences, threadLaunchPath, useMessageTarget } from "./thread-link.tsx";
+export { ReferencePreview, ThreadLink, ThreadReferences, threadLaunchPath, useMessageTarget } from "./thread-link.tsx";
 export {
   type TranscriptScrollListener,
   type TranscriptView,

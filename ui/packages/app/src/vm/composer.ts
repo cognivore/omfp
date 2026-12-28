@@ -1,10 +1,11 @@
 /**
- * The composer (UI-060..064): send mode while busy, `/` command completion, `@` file completion (UI-732), key bindings,
+ * The composer (UI-060..064): send mode while busy, `/` command completion, `@` files (UI-732), `@@` sessions (UI-2147), key bindings,
  * omp's word completion as ghost text (UI-175..UI-177), attachments (UI-2092), drafts restored after an abort or a failed
  * send (including overlapping failures, UI-1974), and `Ctrl-C` clearing the draft, then aborting (UI-063).
  */
 
-import type { AvailableSlashCommand, ImageContent, ThreadState } from "@omfp/core";
+import type { Index } from "@omfp/client";
+import { type AvailableSlashCommand, type ImageContent, type ThreadState, threadLinkUrl } from "@omfp/core";
 import { MAX_FRAME_BYTES, type PromptBehavior } from "@omfp/protocol";
 import { MAC } from "../keymap/keymap.ts";
 import type { Draft } from "../sdk/index.ts";
@@ -12,6 +13,7 @@ import { isObject } from "../sdk/json.ts";
 import { strings } from "../strings/index.ts";
 import { expandDraft, expandPastes, tokenSpans } from "./paste.ts";
 import { slashEntries } from "./slash.ts";
+import { displayTitle, isArchived } from "./threads.ts";
 
 /** Most suggestions shown at once. */
 const MAX_SUGGESTIONS = 8;
@@ -474,6 +476,50 @@ export function slashSuggestions(draft: string, commands: readonly AvailableSlas
 /** The draft text after picking `suggestion`. */
 export function complete(suggestion: Suggestion): string {
   return `/${suggestion.name} `;
+}
+
+export interface SessionSuggestion {
+  readonly id: string;
+  readonly title: string;
+  readonly workspace: string;
+  readonly archived: boolean;
+  readonly reference: string;
+}
+
+/** The most recent matching chats, active before archived (UI-2147). Only the index is needed. Keep at most
+ * MAX_SUGGESTIONS candidates while typing, irrespective of how many workspaces are visible. */
+export function sessionSuggestions(
+  index: Pick<Index, "threads" | "workspaces">,
+  self: string | undefined,
+  query: string,
+): readonly SessionSuggestion[] {
+  const needle = query.toLowerCase();
+  const best: (SessionSuggestion & { readonly updatedAt: number })[] = [];
+  for (const thread of index.threads.values()) {
+    if (thread.id === self) continue;
+    const title = displayTitle(thread);
+    const workspace = index.workspaces.get(thread.workspaceId)?.name ?? thread.workspaceId;
+    if (needle && ![title, workspace, thread.id].some((s) => s.toLowerCase().includes(needle))) continue;
+    const archived = isArchived(thread);
+    const at = best.findIndex((other) =>
+      archived === other.archived ? thread.updatedAt > other.updatedAt : other.archived,
+    );
+    if (at < 0 && best.length === MAX_SUGGESTIONS) continue;
+    best.splice(
+      at < 0 ? best.length : at,
+      0,
+      Object.freeze({
+        id: thread.id,
+        title,
+        workspace,
+        archived,
+        updatedAt: thread.updatedAt,
+        reference: threadLinkUrl(thread.id),
+      }),
+    );
+    if (best.length > MAX_SUGGESTIONS) best.pop();
+  }
+  return Object.freeze(best);
 }
 
 /** What ends a `@` file mention before the caret, as in omp's TUI editor: whitespace, quotes and `=`. */

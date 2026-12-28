@@ -96,3 +96,78 @@ test(
   },
   JOURNEY_MS,
 );
+
+// spec: UI-2147, UI-2148, UI-2143, UI-2146
+test(
+  "on a phone choose another chat, paste a message link, send both and jump to that reply",
+  async () => {
+    const j = await start("session-picker", { folders: ["atlas"] });
+    const source = await j.openThread("atlas", "Decide the cover colour");
+    await j.element("[data-testid=message][data-role=assistant]", "you said Decide");
+    await j.session.execute(`
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        async writeText(value) { document.documentElement.dataset.clip = value; }
+      }});
+    `);
+    await j.click("[data-testid=message][data-role=assistant] [data-testid=copy-message-link]");
+    const link = await j.until("reply link", "document.documentElement.dataset.clip");
+    if (typeof link !== "string") throw new Error("The copied reply link must be text");
+    const recipient = await j.openThread("atlas", "Prepare a handout");
+    await j.element("[data-testid=message][data-role=assistant]", "you said Prepare");
+    const touch = await phone(j, 320, { mobile: true, height: 600 });
+    try {
+      const trigger = "[data-testid=reference-session]";
+      await j.element(trigger);
+      expect(
+        await j.session.execute(`
+        const r = document.querySelector('[data-testid=reference-session]').getBoundingClientRect();
+        return r.width >= 44 && r.height >= 44;
+      `),
+      ).toBe(true);
+      await touch.tap(trigger);
+      const choice = `[data-testid=session-suggestion][data-thread-id="${source}"]`;
+      await j.element(choice);
+      await j.until(
+        "session menu is visible",
+        `(() => {
+        const item = document.querySelector('[data-testid=session-suggestion]');
+        const r = item?.getBoundingClientRect();
+        return r && r.width > 44 && r.height >= 44 && r.left >= 0 && r.right <= innerWidth &&
+          item.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
+      })()`,
+      );
+      await j.screenshot("choose");
+      await touch.tap(choice);
+      await j.gone("[data-testid=session-suggestions]");
+      await j.element("[data-testid=session-references] [data-testid=thread-link]");
+      await j.session.execute(
+        `
+        const input = document.querySelector('[data-testid=composer-input]');
+        const data = new DataTransfer();
+        data.setData('text/plain', arguments[0]);
+        input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: data }));
+      `,
+        [link],
+      );
+      const ref = `omfp://thread/${source}`;
+      expect(await j.session.execute("return document.querySelector('[data-testid=composer-input]').value")).toBe(
+        `${ref} ${ref}#${link.split("&")[1]}`,
+      );
+      expect(await j.session.execute("return document.documentElement.scrollWidth <= innerWidth")).toBe(true);
+      await j.screenshot("ready");
+      await touch.tap("[data-testid=send]");
+      const target = `[data-testid=thread][data-thread-id="${recipient}"] [data-testid=message]`;
+      const reply = `[data-testid=thread-link][data-thread-id="${source}"][href*="&message="]`;
+      await j.element(`${target}[data-role=assistant] ${reply}`);
+      await j.screenshot("sent");
+      await touch.tap(`${target}[data-role=user] ${reply}`);
+      await j.element(
+        `[data-testid=thread][data-thread-id="${source}"] [aria-current=true] [data-role=assistant]`,
+        "you said Decide",
+      );
+    } finally {
+      touch.close();
+    }
+  },
+  JOURNEY_MS,
+);

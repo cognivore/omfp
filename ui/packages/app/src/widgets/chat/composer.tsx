@@ -1,7 +1,7 @@
 /**
  * `omfp:composer`: queue chips (UI-062) and the composer (UI-060..064) of the selected thread. Multi-line input with
  * file picker, paste and drop (UI-2092), a phone layout with the saved account (UI-1271, UI-1272, UI-1762, UI-1770),
- * large pastes as chips (UI-357..UI-360), `/` command and `@` file completion (React Aria `Autocomplete` +
+ * large pastes as chips (UI-357..UI-360), `@@` session references (UI-2147..2148), `/` command and `@` file completion (React Aria `Autocomplete` +
  * `TextArea` + `Menu` in a non-modal `Popover`, S-11, UI-732), omp's word completion as ghost text
  * (UI-175..UI-179), the send mode on the send button, Esc leaving the composer (never aborting), `Ctrl-C` clearing the
  * draft (restored by `u`) then aborting without restoring the queue (UI-063), `thread.abort` restoring it (the Abort
@@ -72,6 +72,7 @@ import {
   preferredSendKey,
   presetOf,
   promptText,
+  ReferencePreview,
   rawPasteKeys,
   restoreCleared,
   restoreDraft,
@@ -102,6 +103,7 @@ import {
   useHost,
   usePromptReminder,
   useReportError,
+  useSnapshot,
   useSupports,
   useThread,
   useThreadActions,
@@ -115,6 +117,7 @@ import {
   type DragEvent,
   type KeyboardEvent,
   memo,
+  type ReactNode,
   type RefObject,
   type SyntheticEvent,
   useCallback,
@@ -380,7 +383,7 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
   };
   useFocusCommands(inputRef, leave);
   const composerBindings = useComposerBindings();
-  const { insert, pastes, word, onSelect, keyDown, field } = useComposerInput({
+  const { insert, pastes, word, onSelect, keyDown, field, reference } = useComposerInput({
     draft: message,
     setDraft: setMessage,
     inputRef,
@@ -471,6 +474,7 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
           }
         >
           <AttachmentPicker disabled={locked} onFiles={attach} />
+          {reference}
           {parts.map((part) =>
             part.DraftButton === undefined ? null : (
               <part.DraftButton key={part.id} disabled={!canSend || creating} ready={() => Promise.all(reads)} />
@@ -1107,6 +1111,31 @@ function useComposerInput({
     word.typed();
     onTyped?.();
   };
+  const hasSessions = useSnapshot(
+    ({ index }) => index.threads.size > (threadId && index.threads.has(threadId) ? 1 : 0),
+  );
+  const reference = hasSessions && (
+    <IconButton
+      label={text.referenceSession}
+      className="omfp-composer__reference"
+      data-testid="reference-session"
+      isDisabled={locked}
+      icon={<span className="omfp-composer__mention">@@</span>}
+      onPress={() => {
+        const input = inputRef.current;
+        if (!input || locked) return;
+        // Opening the picker must not replace a selection before a choice is made.
+        const at = input.selectionEnd;
+        const before = input.value.slice(0, at);
+        const prefix = before + (/\S$/.test(before) ? " @@" : "@@");
+        const after = input.value.slice(at);
+        input.focus();
+        input.value = prefix + after;
+        input.setSelectionRange(prefix.length, prefix.length);
+        typed(input.value);
+      }}
+    />
+  );
   useLineKeys(inputRef, typed, draft.pastes, (direction) => {
     if (completions.open || onLineStep?.(direction) !== true) {
       return false;
@@ -1199,6 +1228,7 @@ function useComposerInput({
         <Attachments draft={draft} setDraft={setDraft} locked={locked} />
       )}
       {draft.pastes.length > 0 && <PasteChips draft={draft} setDraft={setDraft} inputRef={inputRef} locked={locked} />}
+      <ReferencePreview text={draft.text} />
       <Autocomplete inputValue={draft.text} onInputChange={typed}>
         <ComposerTextArea
           touch={touch}
@@ -1219,7 +1249,7 @@ function useComposerInput({
       </Autocomplete>
     </>
   );
-  return { insert, pastes, word, onSelect, keyDown, field };
+  return { insert, pastes, word, onSelect, keyDown, field, reference };
 }
 
 /**
@@ -1384,7 +1414,7 @@ export const Composer = memo(function Composer({
   const summary = useThreadSummary(threadId);
   const destination = layout === "mobile" ? summary?.harness : undefined;
   const composerBindings = useComposerBindings();
-  const { insert, pastes, word, onSelect, keyDown, field } = useComposerInput({
+  const { insert, pastes, word, onSelect, keyDown, field, reference } = useComposerInput({
     draft,
     setDraft,
     inputRef,
@@ -1662,6 +1692,7 @@ export const Composer = memo(function Composer({
         })}
         <ComposerActions
           threadId={threadId}
+          reference={reference}
           abortable={abortable}
           showAbort={activityKey === undefined}
           keyless={keyless}
@@ -1771,6 +1802,7 @@ const TIGHT_BELOW_REM = 34;
  */
 const ComposerActions = memo(function ComposerActions({
   threadId,
+  reference,
   abortable,
   showAbort,
   keyless,
@@ -1788,6 +1820,7 @@ const ComposerActions = memo(function ComposerActions({
   newlineKey,
 }: {
   threadId: string;
+  reference: ReactNode;
   abortable: boolean;
   showAbort: boolean;
   keyless: boolean;
@@ -1824,6 +1857,7 @@ const ComposerActions = memo(function ComposerActions({
       }
     >
       <AttachmentPicker onFiles={onAttach} />
+      {reference}
       <PartButtons threadId={threadId} />
       {showAbort && abortable && <AbortButton short={short} onPress={onAbort} />}
       {other !== undefined && (

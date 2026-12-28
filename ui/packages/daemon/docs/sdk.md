@@ -108,6 +108,8 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 | `onThreadSignal(host, threadId, name, listener)` | Hears a plugin's `ctx.threads.signal(threadId, name, data)`: `listener(data)` while this window follows the thread; returns its removal. |
 | `usePathSources()` | `{ complete(path) }` for the kit's `PathField`: directories on the daemon's machine. |
 | `ThreadLink` | `<Markdown text={…} threadLink={ThreadLink} />` renders session and message links as the chat does. Use `<ThreadReferences text={…} />` for plain text. |
+| `sessionSuggestions(index, self, query)` | Up to eight matches for `@@` from the current index. Pass the selected thread ID as `self`, or `undefined` for a new draft. Insert the selected `reference`. |
+| `parseChatLink(address, origin)` | Returns the thread ID and optional message anchor of a clean link from this origin, or `undefined`. `<ReferencePreview text={…} />` previews up to three distinct references in a draft. |
 | `useMessageTarget(threadId, state, reveal)` | The main transcript consumes a pending message link once the thread is live. `reveal(index)` should focus the entry and return whether it found a visible row. |
 
 Both draft actions take an optional synchronous function of the new thread ID. It runs after creation succeeds,

@@ -851,6 +851,24 @@ describe("draft thread", () => {
     await waitFor(() => expect(screen.getByTestId("send").hasAttribute("disabled")).toBe(false));
   });
 
+  // spec: UI-2147, UI-023
+  test("a tap can cite another session in the middle of a new draft without creating the chat", async () => {
+    const { client, user } = setup();
+    const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    await user.type(input, "Review carefully");
+    input.setSelectionRange(7, 7);
+    await user.click(screen.getByRole("button", { name: "Reference another session" }));
+    const suggestion = await screen.findByTestId("session-suggestion");
+    expect(suggestion.textContent).toContain("older");
+    expect(suggestion.textContent).toContain("checkout");
+    await user.click(suggestion);
+    expect(input.value).toBe("Review omfp://thread/t1 carefully");
+    expect(input.selectionStart).toBe(input.value.indexOf("carefully"));
+    expect(screen.queryByTestId("session-suggestions")).toBeNull();
+    expect(client.callsTo("threads.create")).toHaveLength(0);
+    expect(client.callsTo("workspaces.find_file")).toHaveLength(0);
+  });
+
   // spec: UI-732, UI-023, UI-1711
   test("`@` completes the draft workspace's files; Enter on the highlighted file inserts it instead of sending", async () => {
     const { client, user, clock } = setup();

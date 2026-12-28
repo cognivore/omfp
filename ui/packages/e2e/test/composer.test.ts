@@ -35,7 +35,8 @@ async function expectLayout(journey: Journey, width: number, busy = false): Prom
     const box = form.getBoundingClientRect();
     const issues = [];
     const check = (ok, message) => { if (!ok) issues.push(message); };
-    const ids = ['model-switcher', 'attach-files', 'live-mic', ...(busy ? ['send-alternative'] : []), 'send'];
+    const references = form.querySelector('[data-testid=reference-session]') ? ['reference-session'] : [];
+    const ids = ['model-switcher', 'attach-files', ...references, 'live-mic', ...(busy ? ['send-alternative'] : []), 'send'];
     const field = form.querySelector('textarea');
     const fieldBox = field.getBoundingClientRect();
     const fits = (rect, container) => rect.left >= container.left - 1 && rect.right <= container.right + 1;
@@ -519,11 +520,15 @@ async function expectLongActivityHidden(journey: Journey, marker: string): Promi
   ).toEqual({ duration: true, abort: true, hiddenWhole: true });
 }
 
-/** Both composers at a phone width: previews, attachments and one touch-sized action row. */
+/** Both composers at a phone width: previews, attachments, session picker and one touch-sized action row. */
 async function phoneComposers(width: number): Promise<void> {
   const journey = await start(`composer-${width}`, { folders: ["alpha"] });
   const cdp = await phone(journey, width);
   try {
+    await journey.call("threads.create", {
+      workspace: { id: await journey.workspaceId("alpha") },
+      prompt: "a session to cite",
+    });
     const { id } = await journey.call<{ id: string }>("threads.create", {
       workspace: { id: await journey.workspaceId("alpha") },
       prompt: "hello phone",
@@ -624,14 +629,14 @@ async function phoneComposers(width: number): Promise<void> {
   }
 }
 
-// spec: UI-2092, UI-1271, UI-1272
+// spec: UI-2092, UI-1271, UI-1272, UI-2147
 test(
   "320 CSS px: phone composers fit their previews, attachments, and one touch-sized action row",
   () => phoneComposers(320),
   JOURNEY_MS,
 );
 
-// spec: UI-2092, UI-1271, UI-1272
+// spec: UI-2092, UI-1271, UI-1272, UI-2147
 test(
   "360 CSS px: phone composers fit their previews, attachments, and one touch-sized action row",
   () => phoneComposers(360),

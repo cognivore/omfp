@@ -35,6 +35,11 @@ The chain icon copies a link to that message. The same icon on a thread row copi
 Open a link on a device that can reach the same server and sign in as usual. In the chat’s **⋯** menu,
 choose **Copy session reference** to cite the session in another chat without including the web address.
 
+Tap or type `@@` in a new or existing chat to search other sessions by title, workspace or ID.
+Tap a result or press Tab. The draft shows the title and sends the session URI when you press Send.
+Pasting a chat or message link from this server also inserts the URI. Use `Ctrl-Shift-V` or
+`Cmd-Shift-V` for the literal web address.
+
 ## Command palette
 
 Open **Commands**, press `Cmd-K` on Mac or `Ctrl-K` outside a text field, or enter `:palette`.

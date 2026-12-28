@@ -19,7 +19,7 @@ import {
 import { IOS_CHANGED } from "../../../src/sdk/ios-app.ts";
 import { FILE_QUERY_DELAY_MS } from "../../../src/widgets/chat/completion.tsx";
 import { ChatWidget, ComposerWidget } from "../../../src/widgets/chat/index.ts";
-import { DEFAULT_BINDINGS } from "../../support/fixtures.ts";
+import { DEFAULT_BINDINGS, thread, workspace } from "../../support/fixtures.ts";
 import type { FakeClient } from "../../support/host.tsx";
 import { PointerMedia } from "../../support/pointer.ts";
 import { installResizeObserver, resize } from "../../support/resize.ts";
@@ -619,6 +619,117 @@ describe("composer", () => {
       ]);
     },
   );
+
+  // spec: UI-2147, UI-732
+  test("@@ searches across the index without opening another conversation, loading files or sending", async () => {
+    const clock = new ManualClock(0);
+    const { client, host, flush } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"), clock);
+    expect(screen.queryByTestId("reference-session")).toBeNull();
+    client.index({
+      workspaces: [workspace("01W"), { ...workspace("w2"), name: "Atlas" }],
+      threads: [
+        summary(THREAD),
+        thread("old", "Budget notes", "w2", { archivedAt: 3, updatedAt: 12 }),
+        thread("live", "Budget request", "01W", { updatedAt: 9 }),
+        thread("new", "Design", "w2", { updatedAt: 10 }),
+      ],
+    });
+    flush();
+    await userEvent.type(input(), "Compare @@");
+    const choices = () => screen.getAllByTestId("session-suggestion").map((item) => item.dataset.threadId);
+    expect(choices()).toEqual(["new", "live", "old"]);
+    await userEvent.keyboard("BuDg");
+    expect(choices()).toEqual(["live", "old"]);
+    const menu = screen.getByTestId("session-suggestions");
+    expect(menu.textContent).toContain("Atlas");
+    expect(menu.textContent).toContain("Archived");
+    act(() => clock.advance(FILE_QUERY_DELAY_MS));
+    expect(client.callsTo("workspaces.find_file")).toHaveLength(0);
+    await userEvent.keyboard("{Tab}");
+    expect(input().value).toBe("Compare omfp://thread/live ");
+    expect(screen.getByTestId("session-references").textContent).toContain("Budget request");
+    await userEvent.keyboard("and @@atlas");
+    expect(choices()).toEqual(["new", "old"]);
+    await userEvent.keyboard("{ArrowUp}{Enter}");
+    expect(input().value).toBe("Compare omfp://thread/live and omfp://thread/old ");
+    expect(host.window.get(SELECTED_THREAD)).toBe(THREAD);
+    expect(client.subscribed).not.toContain("thread/old");
+    expect(client.callsTo("thread.prompt")).toHaveLength(0);
+    await userEvent.keyboard("please{Enter}");
+    expect(client.callsTo("thread.prompt").map((call) => call.params)).toEqual([
+      { threadId: THREAD, text: "Compare omfp://thread/live and omfp://thread/old please" },
+    ]);
+  });
+
+  // spec: UI-2147
+  test("the picker is bounded, skips self, follows deletion and cancels without switching chat", async () => {
+    const { client, host, flush } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    client.index({
+      threads: [
+        summary(THREAD),
+        ...Array.from({ length: 15 }, (_, i) => thread(`key${i}`, "Review", "01W", { updatedAt: i })),
+      ],
+    });
+    flush();
+    await userEvent.type(input(), "Ignore mail@@key ");
+    expect(screen.queryByTestId("session-suggestions")).toBeNull();
+    await userEvent.keyboard("@@");
+    expect(screen.getAllByTestId("session-suggestion")).toHaveLength(8);
+    await userEvent.keyboard("key14");
+    expect(screen.getAllByTestId("session-suggestion")).toHaveLength(1);
+    act(() => client.indexEvents({ kind: "thread_removed", threadId: "key14" }));
+    flush();
+    expect(screen.queryByTestId("session-suggestion")).toBeNull();
+    await userEvent.keyboard("{Backspace}");
+    expect(screen.getAllByTestId("session-suggestion")).toHaveLength(5);
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByTestId("session-suggestions")).toBeNull();
+    expect(input().value).toBe("Ignore mail@@key @@key1");
+    expect(host.window.get(SELECTED_THREAD)).toBe(THREAD);
+    expect(client.callsTo("thread.prompt")).toHaveLength(0);
+  });
+
+  // spec: UI-2147
+  test("opening the picker keeps selected prose intact even on cancellation", async () => {
+    const { client, flush } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    client.indexEvents({ kind: "thread_upserted", thread: thread("t2", "Design", "01W") });
+    flush();
+    await userEvent.type(input(), "Keep this");
+    input().setSelectionRange(0, 9);
+    await userEvent.click(screen.getByTestId("reference-session"));
+    await userEvent.keyboard("{Escape}");
+    expect(input().value).toBe("Keep this @@");
+    await userEvent.keyboard("{Backspace}{Backspace}source=@@{Tab}");
+    expect(input().value).toBe("Keep this source= omfp://thread/t2 ");
+    expect(screen.getByTestId("session-references").textContent).toContain("Design");
+  });
+
+  // spec: UI-2148, UI-358
+  test("pasting only a clean local link inserts an exact reference at the selection, with a raw paste escape", async () => {
+    const { client, flush } = renderThread(<ComposerWidget />, fixtureEvents("text_reply"));
+    client.indexEvents({ kind: "thread_upserted", thread: thread("t2", "Earlier", "01W") });
+    flush();
+    const address = `${location.origin}/#thread=t2`;
+    await userEvent.type(input(), "Read here please");
+    input().setSelectionRange(5, 9);
+    expect(paste(`${address}&message=a-21-0`)).toBe(false);
+    expect(input().value).toBe("Read omfp://thread/t2#message=a-21-0 please");
+    expect(input().selectionStart).toBe(input().value.indexOf(" please"));
+    expect(screen.getByTestId("session-references").textContent).toContain("Earlier");
+    for (const literal of [
+      `${address}&token=private`,
+      `${address}&message=bad`,
+      `explain ${address}`,
+      "https://elsewhere.test/#thread=t2",
+    ]) {
+      expect(paste(literal)).toBe(true);
+    }
+    fireEvent.keyDown(input(), { key: "v", ctrlKey: true, shiftKey: true, metaKey: true });
+    expect(paste(address)).toBe(true);
+    expect(paste(address)).toBe(false);
+    expect(input().value).toContain("omfp://thread/t2#message=a-21-0 omfp://thread/t2 please");
+    expect(client.callsTo("thread.prompt")).toHaveLength(0);
+  });
 
   // spec: UI-732, UI-1711
   test("`@` asks find_file fuzzily once typing pauses; Tab inserts the workspace-relative path", async () => {

@@ -10,7 +10,7 @@
 import { type MessageAnchor, messageIndex, type ThreadState, threadReferences } from "@omfp/core";
 import { type MarkdownThreadLinkProps, StateMark } from "@omfp/kit";
 import { threadTopic } from "@omfp/protocol";
-import { type MouseEvent, type ReactNode, useLayoutEffect } from "react";
+import { type MouseEvent, memo, type ReactNode, useLayoutEffect } from "react";
 import { strings } from "../strings/index.ts";
 import { displayTitle, statusLabel, threadMark, threadStatus } from "../vm/threads.ts";
 import { reportError, useThreadActions } from "./actions.ts";
@@ -51,6 +51,26 @@ export function ThreadReferences({ text }: { text: string }): ReactNode {
   parts.push(text.slice(from));
   return parts;
 }
+
+/** A bounded preview of the references in an unsent prompt (UI-2147). Only the URI goes into the draft. */
+export const ReferencePreview = memo(function ReferencePreview({ text }: { text: string }) {
+  const links = new Map<string, ReactNode>();
+  for (const { start, end, reference } of threadReferences(text)) {
+    const uri = text.slice(start, end);
+    links.set(
+      uri,
+      <ThreadLink key={uri} {...reference} bare>
+        {uri}
+      </ThreadLink>,
+    );
+    if (links.size === 3) break;
+  }
+  return links.size ? (
+    <div className="omfp-composer__references" data-testid="session-references">
+      {Array.from(links.values())}
+    </div>
+  ) : null;
+});
 
 /** Consume once the destination transcript is live. A cached partial snapshot cannot prove absence (UI-2146). */
 export function useMessageTarget(

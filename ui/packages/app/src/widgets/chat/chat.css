@@ -1734,6 +1734,45 @@
     white-space: nowrap;
   }
 
+  .omfp-composer__menu .omfp-menu__item:has(.omfp-composer__session) {
+    min-block-size: var(--omfp-touch);
+  }
+
+  .omfp-composer__session {
+    display: grid;
+    min-inline-size: 0;
+  }
+
+  .omfp-composer__session > :is(strong, span),
+  .omfp-composer__references > :is(a, span) {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .omfp-composer__session > span,
+  .omfp-composer__references {
+    font-size: var(--omfp-fs-xs);
+    color: var(--omfp-on-surface-variant);
+  }
+
+  .omfp-composer__references {
+    display: flex;
+    gap: var(--omfp-s2);
+    padding: var(--omfp-s1) var(--omfp-s2) 0;
+  }
+
+  .omfp-composer__mention {
+    font-family: var(--omfp-font-code);
+    font-size: var(--omfp-fs-xs);
+    font-weight: var(--omfp-fw-strong);
+  }
+
+  .omfp-composer[data-touch] .omfp-compose__actions .omfp-button.omfp-composer__reference {
+    min-inline-size: var(--omfp-touch);
+    min-block-size: var(--omfp-touch);
+  }
+
   .omfp-composer__command {
     flex: none;
     font-family: var(--omfp-font-code);

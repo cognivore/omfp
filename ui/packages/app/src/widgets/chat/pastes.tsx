@@ -1,10 +1,10 @@
 /**
  * Large pastes in the composer (UI-357..UI-360): a paste of more than 10 lines or 1000 characters becomes a chip and a
  * `[Paste #N, …]` token in the text; the chip expands to its editable text, × removes it; tokens are atomic; sending
- * expands them. Ctrl+Shift+V (⌘+Shift+V on macOS) pastes raw.
+ * expands them. A clean chat link becomes a session reference (UI-2148). Ctrl+Shift+V (⌘+Shift+V on macOS) pastes raw.
  */
 
-import { Button, Chip, TextArea } from "omfp/kit";
+import { Button, Chip, TextArea, threadLinkUrl } from "omfp/kit";
 import {
   applyEdit,
   type Draft,
@@ -15,6 +15,7 @@ import {
   keyLabel,
   lineCount,
   type Modifiers,
+  parseChatLink,
   rawPasteKeys,
   removePaste,
   strings,
@@ -56,11 +57,22 @@ export function usePastes(
       const asIs = raw.current;
       raw.current = false;
       const pasted = event.clipboardData.getData("text/plain");
-      if (asIs || !isLargePaste(pasted)) {
+      if (asIs) return;
+      const input = event.currentTarget;
+      const target = parseChatLink(pasted, location.origin);
+      if (target) {
+        // UI-2148. Keep adjacent words separate and preserve any paste tokens outside the selection.
+        event.preventDefault();
+        const before = input.value.slice(0, input.selectionStart);
+        const after = input.value.slice(input.selectionEnd);
+        const head = before + (/\S$/.test(before) ? " " : "") + threadLinkUrl(target.threadId, target.message);
+        const edited = applyEdit(draft, head + (/^\S/.test(after) ? " " : "") + after, head.length);
+        place(input, edited.draft.text, edited.caret);
+        setDraft(() => edited.draft);
         return;
       }
+      if (!isLargePaste(pasted)) return;
       event.preventDefault();
-      const input = event.currentTarget;
       const edited = insertPaste(draft, pasted, input.selectionStart, input.selectionEnd);
       place(input, edited.draft.text, edited.caret);
       setDraft(() => edited.draft);

@@ -292,6 +292,10 @@ export const chat = {
     commands: "Commands",
     /** The menu of `@` file completions (UI-732). */
     files: "Files",
+    sessions: "Sessions",
+    referenceSession: "Reference another session",
+    sessionContext: (workspace: string, archived: boolean, id: string) =>
+      `${workspace} · ${archived ? "Archived · " : ""}${id.slice(-6)}`,
     focus: "Focus the composer",
     leave: "Leave the composer",
     sendCommand: "Send message (steer while busy)",
