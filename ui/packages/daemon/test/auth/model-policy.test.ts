@@ -3,11 +3,11 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai";
-import { STORED_CHOICE_METHOD } from "../../src/agent/model-choice.ts";
+import { fauxAssistantMessage, fauxProvider, normalizeContext } from "@earendil-works/pi-ai";
+import { STORED_CHOICE_METHOD, type StoredModelChoice } from "../../src/agent/model-choice.ts";
 import type { ModelChoice } from "../../src/contracts.ts";
 import type { ThreadHostContext } from "../../src/pi/feature.ts";
-import { isModelBlocked, models } from "../../src/pi/features/models.ts";
+import { isModelBlocked, models, requireUsableModel } from "../../src/pi/features/models.ts";
 import { createModelRuntime, DEFAULT_MODEL, extraProviders, usableModels } from "../../src/pi/models.ts";
 import { createThreadSession } from "../../src/pi/session.ts";
 import { Endpoint } from "../../src/rpc.ts";
@@ -33,7 +33,7 @@ function write(file: string, value: unknown): void {
 
 const key = (value: string) => ({ type: "api_key", key: value });
 
-async function start(model: ModelChoice) {
+async function start(model: ModelChoice, stored: StoredModelChoice | null = null) {
   const init = { ...sandbox.init("unused"), model };
   const host: ThreadHostContext = {
     init,
@@ -41,7 +41,7 @@ async function start(model: ModelChoice) {
     emit: () => {},
     callKernel: async (method) => {
       expect(method).toBe(STORED_CHOICE_METHOD);
-      return null;
+      return stored;
     },
     session: () => session,
     telemetry: new AgentTelemetry(
@@ -119,6 +119,43 @@ test("Google's providers have no models and no sign-in, even with a key stored o
   }
 });
 
+// spec: DMN-2118
+test("Pi cannot offer or sign into Antigravity under native, declared or reseller names", async () => {
+  write("auth.json", { "google-antigravity": key("unused") });
+  const custom = fauxProvider({ provider: "google-antigravity", models: [{ id: "claude" }] });
+  extraProviders.add(custom.provider);
+  try {
+    const baseUrl = "http://127.0.0.1:1";
+    const runtime = await createModelRuntime(agentDir, [
+      { id: "agy", baseUrl, models: [{ id: "claude" }] },
+      { id: "Antigravity", baseUrl, models: [{ id: "claude" }] },
+      {
+        id: "local",
+        baseUrl,
+        models: [{ id: "agy/claude" }, { id: "alias", name: "Antigravity Claude" }, { id: "strategy" }],
+      },
+    ]);
+    expect(runtime.getAllModels("google-antigravity")).toEqual([]);
+    expect(await runtime.checkAuth("google-antigravity")).toBeUndefined();
+    expect(runtime.getProvider("google-antigravity")?.auth.oauth).toBeUndefined();
+    expect(runtime.getProvider("google-antigravity")?.auth.apiKey?.login).toBeUndefined();
+    expect(runtime.getModel("google-antigravity", "claude")).toBeUndefined();
+    const blocked = runtime.getProvider("google-antigravity");
+    const stale = custom.getModel();
+    if (!blocked) throw new Error("The blocked Pi provider must still permit removal of a saved key.");
+    const context = normalizeContext({ messages: [] });
+    expect(() => blocked.stream(stale, context)).toThrow(/Nothing was sent/);
+    expect(() => blocked.streamSimple(stale, context)).toThrow(/Nothing was sent/);
+    expect(runtime.getProvider("agy")).toBeUndefined();
+    expect(runtime.getProvider("Antigravity")).toBeUndefined();
+    expect(runtime.getModels("local").map(({ id }) => id)).toEqual(["strategy"]);
+    await runtime.logout("google-antigravity");
+    expect((await runtime.listCredentials()).map(({ providerId }) => providerId)).not.toContain("google-antigravity");
+  } finally {
+    extraProviders.delete(custom.provider);
+  }
+});
+
 // spec: DMN-2041
 test("Gemini models of other providers are left out, their other models stay", async () => {
   write("auth.json", { openrouter: key("o") });
@@ -143,36 +180,71 @@ test("Gemini models of other providers are left out, their other models stay", a
   }
 });
 
-// spec: DMN-2041
-test("a thread that used Gemini stays readable but blocked, without moving to another model", async () => {
+// spec: DMN-2118
+test("a saved agy provider blocks Pi even when another account could answer", async () => {
   write("auth.json", { zai: key("z") });
-  const first = await start(FALLBACK);
-  const manager = first.session.sessionManager;
-  manager.appendModelChange("google", "gemini-4-argon");
-  manager.appendMessage({ role: "user", content: [{ type: "text", text: "before" }], timestamp: 1 });
-  manager.appendMessage({
-    ...fauxAssistantMessage("answer"),
-    provider: "google",
-    model: "gemini-4-argon",
+  const { session, host } = await start(FALLBACK, {
+    provider: "google-antigravity",
+    modelId: "claude",
+    thinkingLevel: null,
   });
-  first.session.dispose();
-  const init = sandbox.init("unused");
-  const host: ThreadHostContext = {
-    init: { ...init, model: FALLBACK },
-    endpoint: new Endpoint({ postMessage: () => {} }),
-    emit: () => {},
-    callKernel: async () => null,
-    session: () => session,
-    telemetry: new AgentTelemetry(
-      init,
-      () => undefined,
-      () => [],
-    ),
-  };
-  const { session, ready } = await createThreadSession(host, [models]);
-  await models.attach?.(host);
-  expect(ready.resumed).toBe(true);
-  expect(isModelBlocked(host)).toBe(true);
-  expect(session.messages.some(({ role }) => role === "user")).toBe(true);
-  session.dispose();
+  try {
+    expect(() => requireUsableModel(host)).toThrow(/google-antigravity\/claude/);
+  } finally {
+    session.dispose();
+  }
 });
+
+// spec: DMN-2118
+test("a direct Pi pin for agy cannot run or silently use a configured alternative", async () => {
+  write("auth.json", { zai: key("z") });
+  const { session, host } = await start({ provider: "agy", id: "claude" });
+  try {
+    expect(() => requireUsableModel(host)).toThrow(/agy\/claude/);
+  } finally {
+    session.dispose();
+  }
+});
+
+// spec: DMN-2041, DMN-2118
+test.each([
+  ["google", "gemini-4-argon"],
+  ["google-antigravity", "claude"],
+  ["agy", "claude"],
+  ["local", "antigravity/claude"],
+] as const)(
+  "a Pi thread that used %s/%s stays readable and blocked without switching models",
+  async (provider, model) => {
+    write("auth.json", { zai: key("z") });
+    const first = await start(FALLBACK);
+    const manager = first.session.sessionManager;
+    manager.appendModelChange(provider, model);
+    manager.appendMessage({ role: "user", content: [{ type: "text", text: "before" }], timestamp: 1 });
+    manager.appendMessage({
+      ...fauxAssistantMessage("answer"),
+      provider,
+      model,
+    });
+    first.session.dispose();
+    const init = sandbox.init("unused");
+    const host: ThreadHostContext = {
+      init: { ...init, model: FALLBACK },
+      endpoint: new Endpoint({ postMessage: () => {} }),
+      emit: () => {},
+      callKernel: async () => null,
+      session: () => session,
+      telemetry: new AgentTelemetry(
+        init,
+        () => undefined,
+        () => [],
+      ),
+    };
+    const { session, ready } = await createThreadSession(host, [models]);
+    await models.attach?.(host);
+    expect(ready.resumed).toBe(true);
+    expect(isModelBlocked(host)).toBe(true);
+    expect(() => requireUsableModel(host)).toThrow(/not usable/);
+    expect(session.messages.some(({ role }) => role === "user")).toBe(true);
+    session.dispose();
+  },
+);

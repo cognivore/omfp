@@ -165,6 +165,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   past 8,192 completed items. Long Antigravity replies and permission sequences no longer cut off a turn.
 - Reopening a long native chat validates each saved message separately so the size of the combined history no
   longer prevents a follow-up.
+- Antigravity runs through its native `agy acp` connection only. Pi keeps old Antigravity chats readable and waits
+  for you to choose another model before sending anything.
 - A phone can always open the command palette. When the bottom bar is covered by the keyboard, left out by an init file or
   fails to load, a small button for it shows at the edge of the chat.
 - Large message queues on phones (especially above an open on-screen keyboard) no longer collapse the transcript, crush

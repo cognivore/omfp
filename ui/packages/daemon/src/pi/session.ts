@@ -33,6 +33,7 @@ import { isBuiltinModelProvider } from "../workspace/model-providers.ts";
 import { loadFauxModel } from "./faux.ts";
 import type { ThreadFeature, ThreadHostContext } from "./feature.ts";
 import { restoreLegacyImages } from "./legacy-images.ts";
+import { isAntigravity } from "./model-policy.ts";
 import { configuredDefault, createModelRuntime, UNAVAILABLE_MODEL } from "./models.ts";
 import { toolAllowlist } from "./tool-names.ts";
 
@@ -144,6 +145,7 @@ export async function bindThreadSession(
 
 async function resolveModel(runtime: ModelRuntime, choice: ModelChoice) {
   if ("faux" in choice) return loadFauxModel(runtime, choice.faux);
+  if (isAntigravity(choice.provider, choice.id)) return UNAVAILABLE_MODEL;
   const model = runtime.getModel(choice.provider, choice.id);
   if (model !== undefined) return model;
   // A retired bundled daemon pin must still open history and let a thread restore or choose a saved replacement.
