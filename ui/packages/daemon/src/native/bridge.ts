@@ -15,8 +15,14 @@ const toolCall = request("tools/call", invocation, decode.str);
 
 const result = (text: string, isError = false) =>
   Response.json({ resultType: "complete", content: [{ type: "text", text }], ...(isError && { isError }) });
-function failure(error: unknown) {
+function failure(error: unknown, call?: Invocation) {
   const code = error instanceof RpcFailure ? error.code : "internal";
+  if (
+    call?.name === "omfp_call" &&
+    call.input.name === "session_read" &&
+    (code === "unauthorized" || code === "not_found")
+  )
+    return "No session text was returned. Use the exact reference shared in this turn and check that the account can access both workspaces.";
   switch (code) {
     case "conflict":
       return "The workspace or turn changed. Check the last result and read omfp_catalog before continuing.";
@@ -58,8 +64,9 @@ export function openBridge(invoke: (request: Invocation, signal: AbortSignal) =>
         if (pending >= 16)
           return result("Too many tool calls are waiting. Nothing ran. Let an earlier call finish.", true);
         pending++;
+        let call: Invocation | undefined;
         try {
-          const call = await request.json().then(
+          call = await request.json().then(
             (raw: unknown) => readRequest(toolCall, raw),
             () => undefined,
           );
@@ -74,7 +81,7 @@ export function openBridge(invoke: (request: Invocation, signal: AbortSignal) =>
             return result("The result exceeds 1 MiB. The operation ran. Read a smaller result.", true);
           return result(text);
         } catch (error) {
-          return result(failure(error), true);
+          return result(failure(error, call), true);
         } finally {
           pending--;
         }

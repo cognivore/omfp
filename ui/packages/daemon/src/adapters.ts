@@ -27,6 +27,7 @@ export function adapters(k: KernelContext, deadlineMs: number): Harnesses {
                 connection: null,
                 principal: { kind: "agent", threadId: id },
               }),
+            (source) => k.threads.get(source),
             () => storedChoice(k, id),
           )
         : pi,

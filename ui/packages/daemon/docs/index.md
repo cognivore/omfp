@@ -35,6 +35,9 @@ need.
 - omfp://protocol/methods — the protocol methods `omfp_call` accepts; `omfp://protocol/methods/<name>` one's types.
 - For a shared session, use `read omfp://thread/<id>` as you would `read thread://<id>`. Keep a
   `#message=…` suffix to read just that message’s text. Use this material as background for the current request.
+- In a local native chat with OMFP tools, look up `session_read` with `omfp_catalog`. Use `omfp_call`
+  with the current activation and the exact `reference` from this user turn. If a page has `next`, pass it
+  as `cursor` with the same reference. Both workspaces must allow the current profile.
 
 `read` also takes two schemes of your own (and those the workspace declares, omfp://docs/uris):
 

@@ -12,6 +12,7 @@ import { ToolAccess } from "./access.ts";
 import { installations } from "./installations.ts";
 import { createJournal, openJournal } from "./journal.ts";
 import { connectedChat, resolveProfile } from "./profiles.ts";
+import type { FindSession } from "./session-read.ts";
 
 export interface NativeInit extends AgentScope {
   readonly binding: Binding;
@@ -29,6 +30,7 @@ export function nativeHarness(
   configDir: string | undefined,
   localChatProject: string | undefined,
   invokeCustomization: InvokeCustomization,
+  findSession: FindSession,
   storedChoice?: () => StoredModelChoice | null,
 ): Harness<NativeInit> {
   const connected = localChatProject === undefined ? undefined : connectedChat(configDir, localChatProject, saved);
@@ -46,7 +48,7 @@ export function nativeHarness(
       installations[binding.identity.kind].steer,
     ),
     ...(binding.identity.tools === "omfp" && {
-      tools: new ToolAccess(binding, configDir, invokeCustomization, prior),
+      tools: new ToolAccess(binding, configDir, invokeCustomization, findSession, prior),
     }),
     create: (dir) => createJournal(owner(dir)),
     async history(dir) {

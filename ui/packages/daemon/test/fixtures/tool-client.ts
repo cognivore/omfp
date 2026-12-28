@@ -24,6 +24,28 @@ export async function connectTools(config: unknown) {
     close: rpc.close,
     async invoke(text: string) {
       const activation = await current();
+      if (text.startsWith("read ")) {
+        return call("omfp_call", { activation, name: "session_read", args: { reference: text.slice("read ".length) } });
+      }
+      if (text.startsWith("session ")) {
+        const target = text.slice("session ".length);
+        // A bare ID simulates a tool caller constructing a reference absent from this prompt.
+        const reference = target.startsWith("omfp:") ? target : `omfp://thread/${target}`;
+        const menu = decode.struct({ tools: decode.arrayOf(decode.struct({ name: decode.str })) })(
+          JSON.parse(await call("omfp_catalog", {})),
+        );
+        if (menu.tools.filter((t) => t.name === "session_read").length !== 1) return "missing reader";
+        const read = (args: unknown, active = activation) =>
+          call("omfp_call", { activation: active, name: "session_read", args });
+        if (reference.includes("#")) {
+          if ((await read({ reference: reference.split("#")[0] })) !== "declined") return "widened to chat";
+          if ((await read({ reference, cursor: { entry: 1, offset: 0 } })) !== "declined") return "escaped message";
+        }
+        if ((await read({ reference, workspaceId: "other" })) !== "declined") return "accepted foreign scope";
+        if ((await read({ reference }, "00000000-0000-0000-0000-000000000000")) !== "declined")
+          return "accepted stale catalog";
+        return read({ reference });
+      }
       if (text === "overlay") {
         const catalog = decode.struct({ tools: decode.arrayOf(decode.struct({ name: decode.str })) })(
           JSON.parse(await call("omfp_catalog", {})),

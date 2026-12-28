@@ -1,8 +1,10 @@
 /**
  * Kernel side of a native session's OMFP tools. Bind requests to this thread and this turn. A window's
  * one-shot answer cannot move a request to a different tool, account or registration (DMN-1738).
+ * An exact reference is readable only during the turn receiving that user message (AGT-555).
  */
-import { activity, decode, type ThreadEvent } from "@omfp/core";
+import { isDeepStrictEqual } from "node:util";
+import { activity, decode, messageText, type ThreadEvent, threadReferences } from "@omfp/core";
 import { ToolDecision } from "../agent/approval.ts";
 import type { Binding } from "../agent/binding.ts";
 import { type InteractionAnswer, LONG_CALL_DEADLINE_MS } from "../agent/conversation.ts";
@@ -18,7 +20,8 @@ import { type ToolCall, type ToolRun, WorkspaceMethods } from "../contracts.ts";
 import type { ThreadRuntime } from "../kernel/threads.ts";
 import { type Endpoint, RpcFailure } from "../rpc.ts";
 import { WorkspaceTools } from "./port.ts";
-import { resolveProfile } from "./profiles.ts";
+import { loadProfiles, resolveProfile } from "./profiles.ts";
+import { type FindSession, sessionPage, sessionRequest, sessionTool } from "./session-read.ts";
 import type { Invocation } from "./tools.ts";
 
 const { str, struct, object, arrayOf, where } = decode;
@@ -47,6 +50,7 @@ function denied() {
 
 export class ToolAccess {
   #turn: AbortController | undefined;
+  readonly #shared = new Set<string>();
   #endpoint: Endpoint | undefined;
   readonly #requests = new Map<string, AbortController>();
   readonly #questions = new Map<string, (answer: InteractionAnswer) => void>();
@@ -54,16 +58,27 @@ export class ToolAccess {
     private readonly binding: Binding,
     private readonly configDir: string | undefined,
     private readonly invokeCustomization: InvokeCustomization,
+    private readonly findSession: FindSession,
     private readonly prior?: Binding,
   ) {}
   observe(event: ThreadEvent) {
     const step = activity(event);
     if (step?.type === "agent_start") {
       this.#turn?.abort();
+      this.#shared.clear();
       this.#turn = new AbortController();
+    }
+    // Only accepted prompts and live steering, never assistant text, pending inputs or replayed history.
+    if (this.#turn && step?.type === "message_end" && step.message.role === "user") {
+      const text = messageText(step.message);
+      for (const { start, end } of threadReferences(text)) {
+        if (this.#shared.size >= 64) break;
+        this.#shared.add(text.slice(start, end));
+      }
     }
     if (step?.type === "agent_settled" || (event.kind === "process" && event.state.state !== "running")) {
       this.#turn?.abort();
+      this.#shared.clear();
       this.#turn = undefined;
     }
   }
@@ -115,14 +130,21 @@ export class ToolAccess {
       const value = await ws.callHost(WorkspaceMethods.toolCatalog, null, undefined, guard);
       guard();
       const menu = catalog(value);
-      const builtins = permit ? [...customizationTools, ...taskTools] : customizationTools;
+      const builtins = permit ? [...customizationTools, ...taskTools] : [...customizationTools, sessionTool];
       return JSON.stringify({
         activation: menu.activation,
         ...(permit && { pool: permit.pool }),
-        tools: [...builtins, ...menu.tools.filter((tool) => !builtins.some((t) => t.name === tool.name))],
+        tools: [
+          ...builtins,
+          ...menu.tools.filter((tool) => tool.name !== sessionTool.name && !builtins.some((t) => t.name === tool.name)),
+        ],
       });
     }
     const { activation } = tool.input;
+    const session =
+      tool.name === "omfp_call" && tool.input.name === sessionTool.name ? sessionRequest(tool.input.args) : undefined;
+    if (session && (thread.row.swarmId || session.target.threadId === thread.id || !this.#shared.has(session.uri)))
+      throw denied();
     const before: ToolCall = {
       threadId: thread.id,
       tool: tool.name === "omfp_eval" ? tool.name : tool.input.name,
@@ -161,10 +183,37 @@ export class ToolAccess {
       }
     }
     const { name, args } = tool.input;
-    if (isCustomizationTool(name) || (thread.row.swarmId && taskTools.some((t) => t.name === name))) {
-      const menu = catalog(await ws.callHost(WorkspaceMethods.toolCatalog, null, undefined, guard));
+    if (session || isCustomizationTool(name) || (thread.row.swarmId && taskTools.some((t) => t.name === name))) {
+      const checkActivation = async () => {
+        const menu = catalog(await ws.callHost(WorkspaceMethods.toolCatalog, null, undefined, guard));
+        guard();
+        if (menu.activation !== activation) throw denied();
+      };
+      await checkActivation();
       guard();
-      if (menu.activation !== activation) throw denied();
+      if (session) {
+        const id = session.target.threadId;
+        const source = this.findSession(id);
+        if (!source) throw denied();
+        const scope = source.workspace;
+        const checkSource = () => {
+          guard();
+          if (this.findSession(id) !== source || source.workspace !== scope) throw denied();
+          // Profile revisions include the project path. The same local identity must be eligible in both projects.
+          if (
+            scope !== ws &&
+            !loadProfiles(this.configDir, scope.path).some(({ binding }) =>
+              isDeepStrictEqual(binding.identity, this.binding.identity),
+            )
+          )
+            throw denied();
+        };
+        checkSource();
+        await source.hydrate();
+        await checkActivation();
+        checkSource();
+        return sessionPage(source.state.transcript, session);
+      }
       if (isCustomizationTool(name)) {
         const result = await this.invokeCustomization(customizationRequest(name, args, ws.id));
         guard();
