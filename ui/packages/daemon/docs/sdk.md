@@ -102,6 +102,9 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 | `useAnnounce()` | `announce(message)` for screen readers. |
 | `useConversationActions()` | `copy(threadId)`, `copyMessage(view)` and `export(threadId)` use Markdown. `copyText(message)` copies just the author’s text. `copyReference(threadId)` copies an OMFP reference. `copyLink(threadId)` and `copyMessageLink(threadId, index, message)` copy web links. Pass the saved message from the current transcript. |
 | `CopyButton` | An icon button that confirms a successful copy in place. Pass the `confirm` callback from `copy` as the last argument to `copyText`, `copyLink` or `copyMessageLink`. |
+| `ChatComposer` | The shared interactive composer element used by `omfp:composer` and custom/peer chats: live `KEYMAP_BINDINGS` (send, queue, newline, `Esc`, `i`, `Ctrl-c`/`u`, readline keys), modifier-held `Steer`/`Queue` preview, paste chips, attachments and touch/phone layout over a `Draft`. |
+| `SendStatus` | Live status row above a composer (`waiting`, `sent`, `notice`, `reminder`). |
+| `AbortButton` | Responsive danger abort control (icon button when `short`, labelled button otherwise). |
 | `useUrlActions()` | `{ open(url), copy(url) }`. |
 | `useSettings()`, `useSetSettings()` | The daemon's effective settings, live; `set(patch)` changes them until restart (omfp://docs/settings). |
 | `callUser(host, method, params?)` | Calls a daemon-wide method of the user's `init.ts` (`user.call`); the method learns this window as its `caller`. |

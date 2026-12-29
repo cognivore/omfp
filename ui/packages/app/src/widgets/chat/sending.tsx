@@ -2,7 +2,6 @@
  * Composer feedback (UI-1967, UI-1968, UI-1973..1975, UI-2094). A prompt receipt only says the
  * daemon took the message. Agent activity has its own lifetime (UI-1274).
  */
-import { StateMark } from "omfp/kit";
 import {
   type Draft,
   draftKey,
@@ -10,6 +9,7 @@ import {
   restoreFailedPrompts,
   restorePromptDraft,
   SELECTED_THREAD,
+  SendStatus,
   strings,
   useClock,
   useHost,
@@ -17,6 +17,8 @@ import {
   windowKey,
 } from "omfp/sdk";
 import { type RefObject, useEffect, useMemo } from "react";
+
+export { SendStatus };
 
 const text = strings.chat.composer;
 const CONFIRM_MS = 2_000;
@@ -166,31 +168,4 @@ export function useDelivery(threadId: string, blank: boolean, field?: Field) {
     pending: delivery?.kind === "sending" ? text.sending(delivery.pending) : undefined,
     sent: delivery?.kind === "sent" && blank && clock.now() < delivery.until ? text.sent(delivery.total) : undefined,
   };
-}
-
-/** Keep the live region mounted before its contents change. */
-export function SendStatus({
-  waiting,
-  sent,
-  notice,
-  reminder,
-}: {
-  waiting: string | undefined;
-  sent?: string | undefined;
-  notice: string | undefined;
-  reminder?: string | undefined;
-}) {
-  const label = waiting ?? (notice || reminder ? undefined : sent);
-  return (
-    <div role="status" aria-atomic="true" className="omfp-composer__status" data-testid="send-status">
-      {label && (
-        <>
-          <StateMark state={waiting ? "running" : "done"} />
-          {label}
-        </>
-      )}
-      {notice && <span>{notice}</span>}
-      {reminder && <span>{reminder}</span>}
-    </div>
-  );
 }

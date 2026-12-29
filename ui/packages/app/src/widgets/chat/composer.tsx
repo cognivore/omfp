@@ -1,44 +1,24 @@
 /**
- * `omfp:composer`: queue chips (UI-062) and the composer (UI-060..064) of the selected thread. Multi-line input with
- * file picker, paste and drop (UI-2092), a phone layout with the saved account (UI-1271, UI-1272, UI-1762, UI-1770),
- * large pastes as chips (UI-357..UI-360), `@@` session references (UI-2147..2148), `/` command and `@` file completion (React Aria `Autocomplete` +
- * `TextArea` + `Menu` in a non-modal `Popover`, S-11, UI-732), omp's word completion as ghost text
- * (UI-175..UI-179), the send mode on the send button, Esc leaving the composer (never aborting), `Ctrl-C` clearing the
- * draft (restored by `u`) then aborting without restoring the queue (UI-063), `thread.abort` restoring it (the Abort
- * button, `Ctrl-C` in normal mode, UI-368), and drafts per thread. With no thread selected, the composer of the draft
- * thread (UI-023): its first message creates the thread. Send readiness and receipts stay visible while the daemon
- * answers and attachments load. The first receipt can carry typing focus into the new chat. Failures restore in
- * submission order, keeping a reminder on an uncertain draft (UI-1967, UI-1968, UI-1970, UI-1973..1975).
+ * `omfp:composer`: queue chips (UI-062) and the composer (UI-060..064) of the selected thread, built on the shared
+ * {@link ChatComposer} element from `omfp/sdk`. Adds local-thread concerns over the shared composer: `/` command and
+ * `@`/`@@` completion, omp's word completion as ghost text (UI-175..UI-179), prompt history (UI-361..UI-362), file
+ * uploads (UI-2092), draft thread creation (UI-023), delivery receipts & failure restoration (UI-1967..UI-1975),
+ * composer parts (UI-1078), and the live activity row (UI-1274).
  */
 
 import type { AvailableSlashCommand, ImageContent } from "@omfp/core";
 import type { HarnessIdentity } from "@omfp/protocol";
+import { Autocomplete, Badge, Button, Icon, IconButton, StateMark } from "omfp/kit";
 import {
-  Autocomplete,
-  Badge,
-  Button,
-  ComposerBar,
-  ComposerHint,
-  Icon,
-  IconButton,
-  Kbd,
-  Composer as KitComposer,
-  StateMark,
-  TextArea,
-  type TextAreaProps,
-  useWidthClass,
-} from "omfp/kit";
-import {
+  AbortButton,
   activityOf,
-  alternative,
-  type Binding,
+  applyEdit,
   behavior,
+  ChatComposer,
   canAbort,
   canSendPrompt,
   commandsOf,
   complete,
-  composerCommandKeys,
-  composerQueueModifier,
   DRAFT_CREATING,
   DRAFT_MESSAGE,
   DRAFT_READS,
@@ -51,41 +31,25 @@ import {
   FOCUS_COMPOSER,
   FRAME_LAYOUT,
   formatDuration,
-  INTERRUPT_WINDOW_MS,
   imageAttachment,
   inlineImageRoom,
-  interruptAction,
   isBlank,
   isBusy,
   isSentEcho,
   isShellWithFiles,
-  KEYMAP_BINDINGS,
-  keyAction,
-  keyLabel,
-  keyToken,
   MODEL_CHANGING,
-  type Modifiers,
   mayHaveRun,
   type OmfpHost,
-  preferredNewlineKey,
-  preferredQueueKey,
-  preferredSendKey,
-  presetOf,
   promptText,
   ReferencePreview,
-  rawPasteKeys,
-  restoreCleared,
   restoreDraft,
   restoredImages,
   restoredTexts,
-  SCOPE_ATTRIBUTE,
   SELECTED_THREAD,
   type SendMode,
   type SlashRoute,
   type Suggestion,
   SWITCHER_OPEN,
-  scopesAt,
-  sendMode,
   slashAction,
   slashLineCommands,
   slashSuggestions,
@@ -109,12 +73,9 @@ import {
   useThreadActions,
   useThreadSummary,
   useWindowState,
-  type WordGhost,
   withSlashCommand,
 } from "omfp/sdk";
 import {
-  type ClipboardEvent,
-  type DragEvent,
   type KeyboardEvent,
   memo,
   type ReactNode,
@@ -127,14 +88,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { AttachmentPicker, Attachments } from "./attachments.tsx";
 import { useCompletions } from "./completion.tsx";
 import { usePromptHistory } from "./history.ts";
-import { useLineKeys } from "./line-keys.ts";
 import { DraftSwitcher, ThreadSwitcher } from "./model.tsx";
-import { PasteChips, usePastes } from "./pastes.tsx";
 import { trackPending } from "./pending.tsx";
-import { testId, type WidgetProps } from "./props.ts";
+import type { WidgetProps } from "./props.ts";
 import { QueueChips } from "./queue.tsx";
 import { RunButton } from "./run.tsx";
 import { SendStatus, trackPrompt, useDelivery, useFirstReceipt } from "./sending.tsx";
@@ -314,6 +272,136 @@ function useThreadAbort(threadId: string, abortable: boolean): () => void {
 }
 
 /**
+ * Local-thread enhancements layered onto the shared {@link ChatComposer}: `/` commands, `@` files, `@@` session
+ * references, omp's ghost word completion, and prompt-history key interception.
+ */
+function useLocalComposerExtras({
+  draft,
+  setDraft,
+  inputRef,
+  commands,
+  workspaceId,
+  threadId,
+  onCommand,
+  touch,
+  locked = false,
+  onTyped,
+  onKey,
+}: {
+  draft: Draft;
+  setDraft: (update: (previous: Draft) => Draft) => void;
+  inputRef: RefObject<HTMLTextAreaElement | null>;
+  commands: readonly Suggestion[];
+  workspaceId: string | undefined;
+  threadId: string | undefined;
+  onCommand?: (suggestion: Suggestion) => void;
+  touch: boolean;
+  locked?: boolean;
+  onTyped?: () => void;
+  onKey?: (event: KeyboardEvent<HTMLElement>) => boolean;
+}) {
+  const applyText = (value: string) => {
+    const input = inputRef.current;
+    const edited = applyEdit(draft, value, input?.selectionStart ?? value.length);
+    if (input !== null && edited.draft.text !== value) {
+      input.value = edited.draft.text;
+      input.setSelectionRange(edited.caret, edited.caret);
+    }
+    setDraft(() => edited.draft);
+  };
+  const completions = useCompletions({
+    inputRef,
+    value: draft.text,
+    commands,
+    workspaceId,
+    threadId,
+    onChange: applyText,
+    ...(onCommand === undefined ? {} : { onCommand }),
+  });
+  const word = useWordCompletion({
+    inputRef,
+    value: draft.text,
+    workspaceId,
+    enabled: !touch && !completions.open,
+  });
+  const typed = () => {
+    completions.typed();
+    word.typed();
+    onTyped?.();
+  };
+  const hasSessions = useSnapshot(
+    ({ index }) => index.threads.size > (threadId && index.threads.has(threadId) ? 1 : 0),
+  );
+  const reference = hasSessions && (
+    <IconButton
+      label={text.referenceSession}
+      className="omfp-composer__reference"
+      data-testid="reference-session"
+      isDisabled={locked}
+      icon={<span className="omfp-composer__mention">@@</span>}
+      onPress={() => {
+        const input = inputRef.current;
+        if (!input || locked) return;
+        // Opening the picker must not replace a selection before a choice is made.
+        const at = input.selectionEnd;
+        const before = input.value.slice(0, at);
+        const prefix = before + (/\S$/.test(before) ? " @@" : "@@");
+        const after = input.value.slice(at);
+        input.focus();
+        input.value = prefix + after;
+        input.setSelectionRange(prefix.length, prefix.length);
+        applyText(input.value);
+        typed();
+      }}
+    />
+  );
+  const onKeyDownIntercept = (
+    event: KeyboardEvent<HTMLElement>,
+    input: HTMLTextAreaElement,
+    helpers: { readonly onChange: (value: string) => void },
+  ): boolean => {
+    if (!locked && completions.onKeyDown(event, input)) {
+      return true;
+    }
+    if (onKey?.(event)) {
+      word.dismiss();
+      event.stopPropagation();
+      return true;
+    }
+    const plain = !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey;
+    if (word.ghost !== undefined && plain && (event.key === "Tab" || event.key === "ArrowRight")) {
+      event.stopPropagation();
+      event.preventDefault();
+      if (!locked) {
+        word.accept(event.key === "Tab", helpers.onChange);
+      }
+      return true;
+    }
+    return false;
+  };
+  const onSelect = (event: SyntheticEvent) => {
+    completions.onSelect(event);
+    word.onSelect(event);
+  };
+  const wrapInput = (field: ReactNode, onInputChange: (value: string) => void) => (
+    <Autocomplete inputValue={draft.text} onInputChange={onInputChange}>
+      {field}
+      {!locked && completions.menu}
+    </Autocomplete>
+  );
+  return {
+    completions,
+    word,
+    reference,
+    typed,
+    onKeyDownIntercept,
+    onSelect,
+    wrapInput,
+    ghostOverlay: word.ghost !== undefined ? <GhostText inputRef={inputRef} ghost={word.ghost} /> : undefined,
+  };
+}
+
+/**
  * The draft thread's composer (UI-023): Enter (or the button) creates the thread with the text and the pasted or
  * dropped files (UI-060, UI-2092) as first message; they stay when that fails. It takes the focus whenever the draft is
  * opened; Esc leaves it, discarding an empty draft. `@` completes the draft workspace's files (UI-732); with no
@@ -373,11 +461,21 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
     if (switched.current && !switching && !touch) inputRef.current?.focus();
     switched.current = switching;
   }, [switching, touch]);
+  const extras = useLocalComposerExtras({
+    draft: message,
+    setDraft: setMessage,
+    inputRef,
+    commands: [],
+    workspaceId: draft.workspaceId,
+    threadId: undefined,
+    touch,
+    locked,
+  });
   const send = () => {
     if (disabled || host.window.get(DRAFT_THREAD) !== draft || host.window.get(DRAFT_MESSAGE) !== message) {
       return;
     }
-    word.dismiss();
+    extras.word.dismiss();
     void actions.sendDraft(accepted);
   };
   // Esc: Insert → View (UI-095), where the view was focused last.
@@ -388,20 +486,6 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
     inputRef.current?.blur();
     host.commands.run("view.focus");
   };
-  useFocusCommands(inputRef, leave);
-  const composerBindings = useComposerBindings();
-  const { insert, pastes, word, onSelect, keyDown, field, reference } = useComposerInput({
-    draft: message,
-    setDraft: setMessage,
-    inputRef,
-    commands: [],
-    workspaceId: draft.workspaceId,
-    threadId: undefined,
-    touch,
-    locked,
-    bindings: composerBindings.bindings,
-  });
-  useComposerCommands(inputRef, pastes.onChange, () => send(), false, touch, locked);
   const attach = (files: readonly File[]) => {
     if (locked || host.window.get(DRAFT_CREATING) || files.length === 0) return;
     // A read belongs to the draft it started in: once that draft is gone (sent, discarded, its workspace removed),
@@ -422,227 +506,70 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
     trackRead(setReads, read);
     void read.then(watch.stop);
   };
-  const dropped = fileInput(attach, (event) => {
-    // A read-only field takes no paste, a large one included (it would become a chip).
-    if (!locked) {
-      pastes.onPaste(event);
-    }
-  });
   return (
-    <form
-      className="omfp-composer"
-      data-testid="composer"
-      data-draft="true"
-      data-touch={touch || undefined}
-      data-phone={layout === "mobile" || undefined}
-      data-workspace-id={draft.workspaceId}
-      {...{ [SCOPE_ATTRIBUTE]: "composer" }}
-      onSelect={onSelect}
-      onSubmit={(event) => {
-        event.preventDefault();
-        send();
-      }}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={dropped.onDrop}
-      onKeyDownCapture={(event) => keyDown(event, { busy: false, send, leave })}
-    >
-      {draft.harness && (
-        <p
-          className="omfp-account"
-          data-testid="draft-account"
-          data-access={draft.harness.identity.access}
-          title={`${strings.shell.header.profileName(draft.harness.identity)} · ${strings.shell.header.profileInfo(draft.harness.identity)}`}
-        >
-          <strong>{strings.shell.header.profileName(draft.harness.identity)}</strong>{" "}
-          <span className="omfp-account__meta">{strings.shell.header.profileInfo(draft.harness.identity)}</span>
-        </p>
-      )}
-      <SendStatus
-        waiting={creating ? (reading ? labels.preparing : labels.starting) : reading ? text.reading : undefined}
-        reminder={checkFirst && !creating ? text.checkThreads : undefined}
-        notice={blank || canSend ? undefined : connected && !draft.harness ? labels.needAccount : text.unavailable}
-      />
-      <KitComposer mode={insert ? "insert" : "normal"}>
-        {field({
-          keys: composerAriaKeys(composerBindings.sendKeys, undefined, composerBindings.newlineKeys, false),
-          placeholder: labels.placeholder,
-          onPaste: dropped.onPaste,
-        })}
-        <ComposerBar
-          lead={<DraftSwitcher key={draft.workspaceId} draft={draft} />}
-          hints={
-            keyless ? undefined : (
-              <KeyHints
-                abortable={false}
-                interruptHint={false}
-                newlineKey={preferredNewlineKey(composerBindings.newlineKeys)}
-              />
-            )
-          }
-        >
-          <AttachmentPicker disabled={locked} onFiles={attach} />
-          {reference}
+    <ChatComposer
+      draft={message}
+      onDraftChange={setMessage}
+      onSend={send}
+      busy={false}
+      allowQueue={false}
+      enableInterrupt={false}
+      sendDisabled={disabled}
+      locked={locked}
+      onAttach={attach}
+      attachDisabled={locked}
+      placeholder={labels.placeholder}
+      sendLabel={labels.send}
+      sendLabelShort={labels.sendShort}
+      sendDataMode="draft"
+      inputRef={inputRef}
+      formData={{ "data-draft": "true", "data-workspace-id": draft.workspaceId }}
+      before={
+        <>
+          {draft.harness && (
+            <p
+              className="omfp-account"
+              data-testid="draft-account"
+              data-access={draft.harness.identity.access}
+              title={`${strings.shell.header.profileName(draft.harness.identity)} · ${strings.shell.header.profileInfo(draft.harness.identity)}`}
+            >
+              <strong>{strings.shell.header.profileName(draft.harness.identity)}</strong>{" "}
+              <span className="omfp-account__meta">{strings.shell.header.profileInfo(draft.harness.identity)}</span>
+            </p>
+          )}
+          <SendStatus
+            waiting={creating ? (reading ? labels.preparing : labels.starting) : reading ? text.reading : undefined}
+            reminder={checkFirst && !creating ? text.checkThreads : undefined}
+            notice={blank || canSend ? undefined : connected && !draft.harness ? labels.needAccount : text.unavailable}
+          />
+        </>
+      }
+      belowAttachments={<ReferencePreview text={message.text} />}
+      lead={<DraftSwitcher key={draft.workspaceId} draft={draft} />}
+      extraActions={
+        <>
+          {extras.reference}
           {parts.map((part) =>
             part.DraftButton === undefined ? null : (
               <part.DraftButton key={part.id} disabled={!canSend || creating} ready={() => Promise.all(reads)} />
             ),
           )}
-          <Button
-            type="button"
-            variant={disabled ? "secondary" : "primary"}
-            size="sm"
-            icon={<Icon name="arrow-up" />}
-            kbd={keyless ? undefined : keyLabel(preferredSendKey(composerBindings.sendKeys))}
-            data-testid="send"
-            data-mode="draft"
-            isDisabled={disabled}
-            onPress={send}
-          >
-            {keyless ? labels.sendShort : labels.send}
-          </Button>
-        </ComposerBar>
-      </KitComposer>
-    </form>
+        </>
+      }
+      wrapInput={extras.wrapInput}
+      {...(extras.ghostOverlay === undefined ? {} : { ghostOverlay: extras.ghostOverlay })}
+      hasGhost={extras.word.ghost !== undefined}
+      onAcceptGhost={(space, onChange) => extras.word.accept(space, onChange)}
+      completionsOpen={extras.completions.open}
+      onKeyDownIntercept={extras.onKeyDownIntercept}
+      onTyped={extras.typed}
+      onSelect={extras.onSelect}
+      onFocusChange={(focused) => {
+        if (!focused) extras.word.dismiss();
+      }}
+      onLeave={leave}
+    />
   );
-}
-
-function sendKey(mode: SendMode, sendKeys?: readonly string[], queueKeyList?: readonly string[]): string {
-  return keyLabel(mode === "follow-up" ? preferredQueueKey(queueKeyList) : preferredSendKey(sendKeys));
-}
-
-function composerAriaKeys(
-  sendKeys: readonly string[] | undefined,
-  queueKeyList: readonly string[] | undefined,
-  newlineKeys: readonly string[] | undefined,
-  includeQueue: boolean,
-): string {
-  if (sendKeys === undefined && queueKeyList === undefined && newlineKeys === undefined) {
-    return includeQueue
-      ? "Enter Control+Enter Meta+Enter Shift+Enter Control+Q Alt+Enter Escape Tab ArrowRight"
-      : "Enter Alt+Enter Escape Tab ArrowRight";
-  }
-  const bound = [...(sendKeys ?? []), ...(includeQueue ? (queueKeyList ?? []) : []), ...(newlineKeys ?? [])].map(
-    ariaKeys,
-  );
-  return [...new Set([...bound, "Escape", "Tab", "ArrowRight"])].join(" ");
-}
-
-/** The key hints of the composer's bar (UI-148, UI-172); a touch screen has no such keys and shows none (UI-1273). The
- * `ctrl+c` hint comes first: when the row is short, the hints at its end give way (UI-480). */
-function KeyHints({
-  abortable,
-  interruptHint,
-  canRestore = false,
-  newlineKey = "Alt-Enter",
-}: {
-  abortable: boolean;
-  interruptHint: boolean;
-  canRestore?: boolean;
-  newlineKey?: string;
-}) {
-  return (
-    <>
-      {abortable &&
-        (interruptHint ? (
-          <ComposerHint className="omfp-composer__interrupt" role="status" data-testid="interrupt-hint">
-            <Kbd>{keyLabel("Ctrl-c")}</Kbd> {text.interruptHint}
-          </ComposerHint>
-        ) : (
-          <ComposerHint>
-            <Kbd>{keyLabel("Ctrl-c")}</Kbd> {text.hint.interrupt}
-          </ComposerHint>
-        ))}
-      {canRestore && (
-        <ComposerHint data-testid="restore-draft-hint">
-          <Kbd>{keyLabel("Esc")}</Kbd> <Kbd>u</Kbd> {text.hint.restore}
-        </ComposerHint>
-      )}
-      <ComposerHint>
-        <Kbd>{keyLabel(newlineKey)}</Kbd> {text.hint.newline}
-      </ComposerHint>
-      <ComposerHint>
-        <Kbd>{keyLabel("Esc")}</Kbd> {text.hint.leave}
-      </ComposerHint>
-    </>
-  );
-}
-
-/**
- * Alt+Enter (UI-060): a line break replaces the selection, the caret after it; a read-only field (the message on its
- * way) takes none. The field's value and caret are set first so React, finding the same value, leaves the caret where
- * it is.
- */
-function insertLineBreak(input: HTMLTextAreaElement, apply: (text: string) => void) {
-  if (input.readOnly) {
-    return;
-  }
-  const { selectionStart, selectionEnd, value } = input;
-  const text = `${value.slice(0, selectionStart)}\n${value.slice(selectionEnd)}`;
-  input.value = text;
-  input.setSelectionRange(selectionStart + 1, selectionStart + 1);
-  apply(text);
-}
-
-/**
- * The transcript of the composer's own chat: the first rendered one found walking up from the composer, so a kept
- * tab's hidden transcript or another chat earlier in the page never takes the focus (UI-400).
- */
-function nearestTranscript(from: HTMLElement | null): HTMLElement | undefined {
-  const selector = `[${SCOPE_ATTRIBUTE}="transcript"]`;
-  for (let node = from?.parentElement; node; node = node.parentElement) {
-    const found = [...node.querySelectorAll<HTMLElement>(selector)].find((element) => element.checkVisibility());
-    if (found !== undefined) return found;
-  }
-  return undefined;
-}
-
-function modifiersOf(event: KeyboardEvent): Modifiers {
-  return { shift: event.shiftKey, alt: event.altKey, ctrl: event.ctrlKey, meta: event.metaKey };
-}
-
-/**
- * The composer's own keys once its suggestions and prompt history had theirs (UI-060, UI-095): Enter sends (`send`
- * gets the mode), Alt+Enter breaks the line, Esc leaves, Tab and ArrowRight accept a shown word completion (`accept`,
- * UI-176); other keys stay in the text area, except the chords that do not send, which go on to the keymap.
- */
-function composerKey(
-  event: KeyboardEvent<HTMLElement>,
-  input: HTMLTextAreaElement,
-  actions: {
-    busy: boolean;
-    touch: boolean;
-    ghost: boolean;
-    onChange: (text: string) => void;
-    send: (mode: SendMode) => void;
-    leave: () => void;
-    accept: (space: boolean) => void;
-  },
-): void {
-  const modifiers = modifiersOf(event);
-  const action = keyAction(event.key, modifiers, {
-    busy: actions.busy,
-    hasSuggestions: false,
-    repeat: event.repeat,
-    touch: actions.touch,
-    ghost: actions.ghost,
-  });
-  if ((modifiers.ctrl || modifiers.alt || modifiers.meta) && event.key !== "Enter" && action.type !== "send") {
-    return;
-  }
-  event.stopPropagation();
-  if (action.type === "none") {
-    return;
-  }
-  event.preventDefault();
-  if (action.type === "send") {
-    actions.send(action.mode);
-  } else if (action.type === "newline") {
-    insertLineBreak(input, actions.onChange);
-  } else if (action.type === "leave") {
-    actions.leave();
-  } else if (action.type === "accept") {
-    actions.accept(action.space);
-  }
 }
 
 /** How long the keyboard may go on writing a sent message back; the same words after that are the user's. */
@@ -681,227 +608,6 @@ function useSentEcho(
   return useCallback((sent) => {
     watch.current = { sent };
   }, []);
-}
-
-/** `composer.focus`, and `focus.leave` while the focus is in the composer (UI-095). */
-function useFocusCommands(inputRef: RefObject<HTMLTextAreaElement | null>, leave: () => void): void {
-  useCommand({ id: "composer.focus", title: text.focus, run: () => inputRef.current?.focus() });
-  useCommand({ id: "focus.leave", title: text.leave, scope: "composer", run: leave });
-}
-
-interface ActiveKey {
-  readonly key: string;
-  readonly modifiers: Modifiers;
-  readonly repeat: boolean;
-}
-
-interface ComposerCommandTarget {
-  readonly input: () => HTMLTextAreaElement | null;
-  readonly onChange: (value: string) => void;
-  readonly send: (mode: SendMode) => void;
-  readonly busy: () => boolean;
-  readonly touch: () => boolean;
-  readonly locked: () => boolean;
-  activeKey: ActiveKey | undefined;
-}
-
-const composerTargets = new Set<ComposerCommandTarget>();
-
-function focusedComposerTarget(): ComposerCommandTarget | undefined {
-  for (const target of composerTargets) {
-    const input = target.input();
-    if (input !== null && input === document.activeElement) return target;
-  }
-  return undefined;
-}
-
-function recordComposerKey(input: HTMLTextAreaElement, activeKey: ActiveKey): void {
-  for (const target of composerTargets) {
-    if (target.input() === input) {
-      target.activeKey = activeKey;
-      // A browser runs microtasks between this listener and the keymap's, which still needs the key: clear it after both.
-      setTimeout(() => {
-        if (target.activeKey === activeKey) target.activeKey = undefined;
-      }, 0);
-    }
-  }
-}
-
-/** Enter or Shift+Enter without Ctrl/Meta/Alt: stays a newline on touch screens (UI-421). */
-function isTouchNewlineEnter(active: ActiveKey | undefined): boolean {
-  return (
-    active !== undefined &&
-    active.key === "Enter" &&
-    !active.modifiers.ctrl &&
-    !active.modifiers.meta &&
-    !active.modifiers.alt
-  );
-}
-
-function isPlainCtrlQ(active: ActiveKey | undefined): boolean {
-  return (
-    active !== undefined &&
-    active.key.toLowerCase() === "q" &&
-    active.modifiers.ctrl &&
-    !active.modifiers.alt &&
-    !active.modifiers.meta &&
-    !active.modifiers.shift
-  );
-}
-
-/** Effective insert-mode bindings for `composer.send`, `composer.queue`, and `composer.newline` (UI-1987). */
-function useComposerBindings() {
-  const host = useHost();
-  const [bindings] = useWindowState(KEYMAP_BINDINGS);
-  const commands = useSyncExternalStore(
-    useCallback((listener) => host.commands.subscribe(listener), [host.commands]),
-    () => host.commands.list(),
-  );
-  if (bindings === undefined) {
-    return {
-      bindings: undefined,
-      sendKeys: undefined,
-      queueKeys: undefined,
-      newlineKeys: undefined,
-    };
-  }
-  const targets = new Map<string, string>();
-  for (const command of commands) {
-    const preset = presetOf(command);
-    if (preset !== undefined) {
-      targets.set(command.id, preset.command);
-    }
-  }
-  const targetOf = (id: string) => targets.get(id) ?? id;
-  return {
-    bindings,
-    sendKeys: composerCommandKeys(bindings, "composer.send", targetOf),
-    queueKeys: composerCommandKeys(bindings, "composer.queue", targetOf),
-    newlineKeys: composerCommandKeys(bindings, "composer.newline", targetOf),
-  };
-}
-
-/** Registers rebindable `composer.send`, `composer.queue` and `composer.newline` commands (UI-1987). */
-function useComposerCommands(
-  inputRef: RefObject<HTMLTextAreaElement | null>,
-  onChange: (value: string) => void,
-  send: (mode: SendMode) => void,
-  busy: boolean,
-  touch: boolean,
-  locked: boolean,
-): void {
-  const latest = useRef({ onChange, send, busy, touch, locked });
-  latest.current = { onChange, send, busy, touch, locked };
-  useEffect(() => {
-    const target: ComposerCommandTarget = {
-      input: () => inputRef.current,
-      onChange: (value) => latest.current.onChange(value),
-      send: (mode) => latest.current.send(mode),
-      busy: () => latest.current.busy,
-      touch: () => latest.current.touch,
-      locked: () => latest.current.locked,
-      activeKey: undefined,
-    };
-    composerTargets.add(target);
-    return () => {
-      composerTargets.delete(target);
-    };
-  }, [inputRef]);
-  useCommand({
-    id: "composer.send",
-    title: text.sendCommand,
-    scope: "composer",
-    enabled: () => {
-      const target = focusedComposerTarget();
-      if (target === undefined) return false;
-      if (target.touch() && isTouchNewlineEnter(target.activeKey)) return false;
-      return true;
-    },
-    run: () => {
-      const target = focusedComposerTarget();
-      if (target === undefined || target.activeKey?.repeat || target.locked()) return;
-      target.send(sendMode(target.busy(), false));
-    },
-  });
-  useCommand({
-    id: "composer.queue",
-    title: text.queueCommand,
-    scope: "composer",
-    enabled: () => {
-      const target = focusedComposerTarget();
-      if (target === undefined) return false;
-      if (target.touch() && isTouchNewlineEnter(target.activeKey)) return false;
-      if (!target.busy() && isPlainCtrlQ(target.activeKey)) return false;
-      return true;
-    },
-    run: () => {
-      const target = focusedComposerTarget();
-      if (target === undefined || target.activeKey?.repeat || target.locked()) return;
-      target.send(sendMode(target.busy(), true));
-    },
-  });
-  useCommand({
-    id: "composer.newline",
-    title: text.newlineCommand,
-    scope: "composer",
-    enabled: () => focusedComposerTarget() !== undefined,
-    run: () => {
-      const target = focusedComposerTarget();
-      const input = target?.input() ?? null;
-      if (target === undefined || input === null || target.locked()) return;
-      insertLineBreak(input, target.onChange);
-    },
-  });
-}
-
-interface ComposerTextAreaProps
-  extends Omit<TextAreaProps, "className" | "label" | "hideLabel" | "rows" | "inputProps" | "inputRef" | "onPaste"> {
-  readonly touch: boolean;
-  /** The keys it answers, as `aria-keyshortcuts` writes them; the raw paste keys follow. */
-  readonly keys: string;
-  readonly inputRef: RefObject<HTMLTextAreaElement | null>;
-  readonly onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
-  /** The word completion drawn after the caret (UI-175). */
-  readonly ghost: WordGhost | undefined;
-}
-
-/** The text area of a composer, the thread's and the draft's (UI-060, UI-422), with its word completion (UI-175). */
-function ComposerTextArea({ touch, keys, inputRef, onPaste, ghost, ...props }: ComposerTextAreaProps) {
-  return (
-    <div className="omfp-compose__ghost-host">
-      <TextArea
-        {...props}
-        className="omfp-compose__field"
-        label={text.label}
-        hideLabel
-        rows={touch ? 1 : 2}
-        inputRef={inputRef}
-        inputProps={{
-          ...testId("composer-input"),
-          // Prose (UI-422): autocorrect, capitals, the spell check and the keyboard's suggestions on, which React Aria's
-          // `Autocomplete` would turn off as for a search field (its `autocomplete="off"` reaches Android's keyboard as
-          // "no suggestions", which also stops its autocorrect); the on-screen keyboard's Enter reads "enter" on a
-          // touch screen, where it makes a new line (UI-421), else "send".
-          autoCorrect: "on",
-          autoCapitalize: "sentences",
-          spellCheck: true,
-          autoComplete: "on",
-          enterKeyHint: touch ? "enter" : "send",
-          "aria-keyshortcuts": `${keys} ${ariaKeys(rawPasteKeys())}`,
-          onPaste,
-        }}
-      />
-      {ghost !== undefined && <GhostText inputRef={inputRef} ghost={ghost} />}
-    </div>
-  );
-}
-
-/** `Ctrl-Shift-v` as `aria-keyshortcuts` writes it: `Control+Shift+V`. */
-function ariaKeys(keys: string): string {
-  return keys
-    .split("-")
-    .map((part) => (part === "Ctrl" ? "Control" : part.length === 1 ? part.toUpperCase() : part))
-    .join("+");
 }
 
 /**
@@ -1027,239 +733,6 @@ async function fitImage(file: File): Promise<{ mime: string; bytes: Uint8Array }
 }
 
 /**
- * File paste and drop of a composer (UI-060, UI-2092): pasted or dropped files go to `attach`; any other paste goes to
- * `onTextPaste`. The thread's composer and the draft thread's (UI-023) share it.
- */
-function fileInput(
-  attach: (files: readonly File[]) => void,
-  onTextPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void,
-) {
-  return {
-    onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => {
-      const files = [...event.clipboardData.files];
-      if (files.length > 0) {
-        event.preventDefault();
-        attach(files);
-        return;
-      }
-      onTextPaste(event);
-    },
-    onDrop: (event: DragEvent<HTMLFormElement>) => {
-      event.preventDefault();
-      attach([...event.dataTransfer.files]);
-    },
-  };
-}
-
-/**
- * The input both composers share (UI-060): large pastes as chips (UI-357), the `/` and `@` suggestions (UI-732), the
- * word completion (UI-175), the line keys (UI-760) and the composer's keys over `draft`, and whether the text area has
- * the focus (`insert`: the keymap is in insert mode, UI-098, drawn as the gradient border, UI-172). While `locked`, the
- * suggestions insert nothing, Alt+Enter breaks no line and no word completion is accepted: only leaving works.
- */
-function useComposerInput({
-  draft,
-  setDraft,
-  inputRef,
-  commands,
-  workspaceId,
-  threadId,
-  onCommand,
-  touch,
-  locked = false,
-  onTyped,
-  onModifiers,
-  onKey,
-  onLineStep,
-  bindings,
-}: {
-  draft: Draft;
-  setDraft: (update: (previous: Draft) => Draft) => void;
-  inputRef: RefObject<HTMLTextAreaElement | null>;
-  commands: readonly Suggestion[];
-  workspaceId: string | undefined;
-  threadId: string | undefined;
-  onCommand?: (suggestion: Suggestion) => void;
-  touch: boolean;
-  locked?: boolean;
-  /** Typing, once the draft and the suggestions followed it. */
-  onTyped?: () => void;
-  /** The modifiers held at each key down in the text area. */
-  onModifiers?: (modifiers: Modifiers) => void;
-  /** A key after the suggestions' and before the composer's: whether it took the key (ending the word completion). */
-  onKey?: (event: KeyboardEvent<HTMLElement>) => boolean;
-  /** `Ctrl-p` / `Ctrl-n` at the first / last line while no suggestion shows: whether it took the key (which ends the
-   * word completion, UI-177). */
-  onLineStep?: (direction: "up" | "down") => boolean;
-  /** Live window keymap bindings when mounted inside the frame (UI-1987). */
-  bindings?: readonly Binding[] | undefined;
-}) {
-  const host = useHost();
-  const [insert, setInsert] = useState(false);
-  const pastes = usePastes(draft, setDraft, inputRef);
-  const completions = useCompletions({
-    inputRef,
-    value: draft.text,
-    commands,
-    workspaceId,
-    threadId,
-    onChange: pastes.onChange,
-    ...(onCommand === undefined ? {} : { onCommand }),
-  });
-  const word = useWordCompletion({
-    inputRef,
-    value: draft.text,
-    workspaceId,
-    enabled: !touch && !completions.open,
-  });
-  const typed = (value: string) => {
-    pastes.onChange(value);
-    completions.typed();
-    word.typed();
-    onTyped?.();
-  };
-  const hasSessions = useSnapshot(
-    ({ index }) => index.threads.size > (threadId && index.threads.has(threadId) ? 1 : 0),
-  );
-  const reference = hasSessions && (
-    <IconButton
-      label={text.referenceSession}
-      className="omfp-composer__reference"
-      data-testid="reference-session"
-      isDisabled={locked}
-      icon={<span className="omfp-composer__mention">@@</span>}
-      onPress={() => {
-        const input = inputRef.current;
-        if (!input || locked) return;
-        // Opening the picker must not replace a selection before a choice is made.
-        const at = input.selectionEnd;
-        const before = input.value.slice(0, at);
-        const prefix = before + (/\S$/.test(before) ? " @@" : "@@");
-        const after = input.value.slice(at);
-        input.focus();
-        input.value = prefix + after;
-        input.setSelectionRange(prefix.length, prefix.length);
-        typed(input.value);
-      }}
-    />
-  );
-  useLineKeys(inputRef, typed, draft.pastes, (direction) => {
-    if (completions.open || onLineStep?.(direction) !== true) {
-      return false;
-    }
-    word.dismiss();
-    return true;
-  });
-  // Captured before React Aria's Autocomplete: while no suggestion list is open the text area keeps its own keys
-  // (arrows move the caret), and the composer's bindings apply. Chords other than the send ones (Ctrl-C, Alt-a, …)
-  // go on to the keymap (UI-095).
-  const keyDown = (
-    event: KeyboardEvent<HTMLElement>,
-    keys: { busy: boolean; send: (mode: SendMode) => void; leave: () => void },
-  ) => {
-    if (event.target !== inputRef.current || event.nativeEvent.isComposing) {
-      return;
-    }
-    const modifiers = modifiersOf(event);
-    recordComposerKey(inputRef.current, { key: event.key, modifiers, repeat: event.repeat });
-    pastes.onKeyDown(event, modifiers);
-    onModifiers?.(modifiers);
-    if (!locked && completions.onKeyDown(event, inputRef.current)) {
-      return;
-    }
-    if (onKey?.(event)) {
-      word.dismiss();
-      event.stopPropagation();
-      return;
-    }
-    if (bindings !== undefined) {
-      // Word completion ghost accept stays local to the composer (UI-176).
-      const plain = !modifiers.shift && !modifiers.alt && !modifiers.ctrl && !modifiers.meta;
-      if (word.ghost !== undefined && plain && (event.key === "Tab" || event.key === "ArrowRight")) {
-        event.stopPropagation();
-        event.preventDefault();
-        if (!locked) {
-          word.accept(event.key === "Tab", pastes.onChange);
-        }
-        return;
-      }
-      // When the completion menu is open and did not claim Enter (modified Enter or no highlighted option), run the
-      // active insert-mode binding before React Aria's Autocomplete can consume Enter (UI-1987).
-      if (completions.open && event.key === "Enter") {
-        event.stopPropagation();
-        const token = keyToken(event.nativeEvent);
-        const binding = token === undefined ? undefined : bindings.find((b) => b.mode === "insert" && b.keys === token);
-        if (binding !== undefined) {
-          const args = binding.args ?? [];
-          const command = host.commands.resolve(binding.command, scopesAt(inputRef.current), args);
-          if (command !== undefined && (binding.source !== "palette" || presetOf(command) !== undefined)) {
-            event.preventDefault();
-            void command.run(args);
-          }
-        }
-      }
-      return;
-    }
-    composerKey(event, inputRef.current, {
-      busy: keys.busy,
-      touch,
-      ghost: word.ghost !== undefined,
-      onChange: pastes.onChange,
-      send: keys.send,
-      leave: keys.leave,
-      accept: (space) => {
-        if (!locked) {
-          word.accept(space, pastes.onChange);
-        }
-      },
-    });
-  };
-  const onSelect = (event: SyntheticEvent) => {
-    completions.onSelect(event);
-    word.onSelect(event);
-  };
-  /** The attached images and files, the paste chips and the text area with its suggestions. */
-  const field = ({
-    keys,
-    placeholder,
-    onPaste,
-    onBlur,
-  }: {
-    keys: string;
-    placeholder: string;
-    onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
-    onBlur?: () => void;
-  }) => (
-    <>
-      {(draft.images.length > 0 || draft.files !== undefined) && (
-        <Attachments draft={draft} setDraft={setDraft} locked={locked} />
-      )}
-      {draft.pastes.length > 0 && <PasteChips draft={draft} setDraft={setDraft} inputRef={inputRef} locked={locked} />}
-      <ReferencePreview text={draft.text} />
-      <Autocomplete inputValue={draft.text} onInputChange={typed}>
-        <ComposerTextArea
-          touch={touch}
-          keys={keys}
-          placeholder={placeholder}
-          onFocus={() => setInsert(true)}
-          onBlur={() => {
-            onBlur?.();
-            setInsert(false);
-            word.dismiss();
-          }}
-          isReadOnly={locked}
-          inputRef={inputRef}
-          onPaste={onPaste}
-          ghost={word.ghost}
-        />
-        {!locked && completions.menu}
-      </Autocomplete>
-    </>
-  );
-  return { insert, pastes, word, onSelect, keyDown, field, reference };
-}
-
-/**
  * The thread's `/` commands: those of the last `available_commands_update` (UI-060), or, while the state has none,
  * `thread.commands` asked once the draft starts with `/` (`slash`): showing or focusing the composer asks nothing
  * (UI-998).
@@ -1374,19 +847,10 @@ export const Composer = memo(function Composer({
   const host = useHost();
   const call = useCall();
   const announce = useAnnounce();
-  const clock = useClock();
   const [draft, setDraft] = useWindowState(draftKey(threadId));
   const checkThread = usePromptReminder(draftKey(threadId));
   const [cleared, setCleared] = useWindowState(clearedDraftKey(threadId));
-  /** When `Ctrl-C` last cleared the draft: a second press within {@link INTERRUPT_WINDOW_MS}, with no typing in
-   * between, aborts (UI-063). */
-  const lastInterrupt = useRef<number | undefined>(undefined);
-  /** "Ctrl-C again to abort" shows while a second press would abort. */
-  const [interruptHint, setInterruptHint] = useState(false);
-  const [queueHeld, setQueueHeld] = useState(false);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const box = useRef<HTMLFormElement>(null);
-  const tight = useWidthClass(box, (width, rem) => width > 0 && width < TIGHT_BELOW_REM * rem);
   const touch = useTouchTyping();
   // A phone's composer shows no keys, even with a keyboard (UI-1273); Enter still follows the pointer (UI-421).
   const [layout] = useWindowState(FRAME_LAYOUT);
@@ -1418,8 +882,6 @@ export const Composer = memo(function Composer({
       setFocusRequest(undefined);
     }
   }, [focusRequest, threadId, setFocusRequest]);
-  const mode = sendMode(busy, queueHeld);
-  const other = alternative(mode);
   // Native harnesses interpret their slash commands. Pi's local routes apply to its command interface only.
   const routes = useSupports("thread.commands", threadId);
   const commands = useThreadCommands(threadId, known, routes && draft.text.startsWith("/"));
@@ -1427,8 +889,7 @@ export const Composer = memo(function Composer({
   useSlashLineCommands(threadId, commands, setDraft, inputRef);
   const summary = useThreadSummary(threadId);
   const destination = layout === "mobile" ? summary?.harness : undefined;
-  const composerBindings = useComposerBindings();
-  const { insert, pastes, word, onSelect, keyDown, field, reference } = useComposerInput({
+  const extras = useLocalComposerExtras({
     draft,
     setDraft,
     inputRef,
@@ -1437,19 +898,10 @@ export const Composer = memo(function Composer({
     threadId,
     onCommand: (suggestion) => setDraft((previous) => ({ ...previous, text: complete(suggestion) })),
     touch,
-    bindings: composerBindings.bindings,
-    onTyped: () => {
-      // Typing ends a history walk; the recalled text stays as the draft (UI-362).
-      history.end();
-      // Typing ends a `Ctrl-C` sequence: the next press clears what was typed rather than aborting (UI-063).
-      lastInterrupt.current = undefined;
-      setInterruptHint(false);
-    },
-    onModifiers: (modifiers) => setQueueHeld(composerQueueModifier(modifiers, composerBindings.queueKeys)),
+    // Typing ends a history walk; the recalled text stays as the draft (UI-362).
+    onTyped: () => history.end(),
     // Up on the first line, Down on the last line: the prompt history (UI-361, UI-362).
     onKey: history.onKey,
-    // `Ctrl-p` / `Ctrl-n` walk the prompt history at the first / last line (UI-760).
-    onLineStep: history.step,
   });
 
   const actions = useThreadActions();
@@ -1508,7 +960,7 @@ export const Composer = memo(function Composer({
       return;
     }
     history.end();
-    word.dismiss();
+    extras.word.dismiss();
     setDraft(EMPTY_DRAFT);
     watchEcho(draft.text);
     if (slash.type === "route") {
@@ -1564,173 +1016,97 @@ export const Composer = memo(function Composer({
     );
   };
   const abort = useThreadAbort(threadId, abortable);
-  // The action bar gets one stable function that sends the latest draft.
-  const latestSend = useRef(send);
-  latestSend.current = send;
-  const sendLatest = useCallback((chosen: SendMode) => latestSend.current(chosen), []);
-  // Esc: Insert → View (UI-095), on the conversation; without one, where the view was focused last.
-  const leave = () => {
-    const input = inputRef.current;
-    input?.blur();
-    const transcript = nearestTranscript(input);
-    if (transcript === undefined) {
-      host.commands.run("view.focus");
-    } else {
-      transcript.focus();
-    }
-  };
-
-  /** `Ctrl-C` (UI-063): clears a non-empty draft, kept for `u`; aborts an empty one (or on a second press within
-   * {@link INTERRUPT_WINDOW_MS}) without putting the queued texts back. */
-  const interrupt = () => {
-    const now = clock.now();
-    const current = host.window.get(draftKey(threadId));
-    if (interruptAction(current, now, lastInterrupt.current) === "clear") {
-      lastInterrupt.current = now;
-      setCleared(current);
-      setDraft(EMPTY_DRAFT);
-      setInterruptHint(true);
-      announce(strings.chat.announce.draftCleared);
-      return;
-    }
-    lastInterrupt.current = undefined;
-    setInterruptHint(false);
-    if (abortable) {
-      call("thread.abort", { threadId }).then(
-        () => announce(strings.chat.announce.aborted),
-        () => announce(strings.chat.announce.abortFailed),
-      );
-    }
-  };
-  useEffect(() => {
-    if (!interruptHint) {
-      return undefined;
-    }
-    return clock.every(INTERRUPT_WINDOW_MS / 4, () => {
-      const since = lastInterrupt.current;
-      if (since === undefined || clock.now() - since > INTERRUPT_WINDOW_MS) {
-        setInterruptHint(false);
-      }
-    });
-  }, [clock, interruptHint]);
-
-  useFocusCommands(inputRef, leave);
-  useComposerCommands(inputRef, pastes.onChange, send, busy, touch, false);
-  useCommand({ id: "composer.interrupt", title: text.interruptCommand, scope: "composer", run: interrupt });
-  useCommand({
-    id: "composer.restore",
-    title: text.restoreCommand,
-    enabled: () => cleared !== undefined,
-    run: () => {
-      if (cleared !== undefined) {
-        setDraft((previous) => restoreCleared(previous, cleared));
-        setCleared(undefined);
-      }
-    },
-  });
-
-  const { onPaste, onDrop } = fileInput(attach, pastes.onPaste);
+  /** `Ctrl-C` aborts without putting the queued texts back (UI-063). */
+  const interruptAbort = useCallback(() => {
+    call("thread.abort", { threadId }).then(
+      () => announce(strings.chat.announce.aborted),
+      () => announce(strings.chat.announce.abortFailed),
+    );
+  }, [call, threadId, announce]);
   const live = useSupports("thread.steer", threadId);
-  const placeholder =
-    layout === "mobile"
-      ? text.label
-      : busy
-        ? live
-          ? keyless
-            ? text.placeholderBusyTouch
-            : text.placeholderBusy
-          : keyless
-            ? text.placeholderBusyQueueTouch
-            : text.placeholderBusyQueue
-        : text.placeholderIdle;
 
   return (
-    <form
-      ref={box}
-      className="omfp-composer"
-      data-testid="composer"
-      data-busy={busy}
-      data-touch={touch || undefined}
-      data-phone={layout === "mobile" || undefined}
-      data-tight={tight || undefined}
-      {...{ [SCOPE_ATTRIBUTE]: "composer" }}
-      onSelect={onSelect}
-      onSubmit={(event) => {
-        event.preventDefault();
-        send(mode);
-      }}
-      onDragOver={(event) => event.preventDefault()}
-      onDrop={onDrop}
-      onKeyDownCapture={(event) => keyDown(event, { busy, send, leave })}
-      onKeyUpCapture={(event) => setQueueHeld(composerQueueModifier(modifiersOf(event), composerBindings.queueKeys))}
-    >
-      {destination && (
-        <div className="omfp-account omfp-composer__destination" data-testid="composer-account">
-          <div>
-            <strong>{strings.shell.header.profileTitle(destination)}</strong>{" "}
-            {strings.shell.header.profileLocation(destination)}
-          </div>{" "}
-          <PhoneAccess profile={destination} threadId={threadId} />
-        </div>
+    <ChatComposer
+      draft={draft}
+      onDraftChange={setDraft}
+      onSend={send}
+      busy={busy}
+      supportsSteer={live}
+      abortable={abortable}
+      showAbort={activityKey === undefined}
+      onAbort={abort}
+      onInterruptAbort={interruptAbort}
+      sendDisabled={disabled}
+      clearedDraft={cleared}
+      onClearedDraftChange={setCleared}
+      getCurrentDraft={() => host.window.get(draftKey(threadId))}
+      onAttach={attach}
+      inputRef={inputRef}
+      before={({ tight }) => (
+        <>
+          {destination && (
+            <div className="omfp-account omfp-composer__destination" data-testid="composer-account">
+              <div>
+                <strong>{strings.shell.header.profileTitle(destination)}</strong>{" "}
+                {strings.shell.header.profileLocation(destination)}
+              </div>{" "}
+              <PhoneAccess profile={destination} threadId={threadId} />
+            </div>
+          )}
+          <SendStatus
+            waiting={delivery.pending}
+            reminder={checkThread ? text.checkThread : undefined}
+            notice={
+              switching
+                ? text.switching
+                : reads.length > 0
+                  ? text.reading
+                  : !canSend && !blank
+                    ? text.unavailable
+                    : undefined
+            }
+            sent={delivery.sent}
+          />
+          {row !== undefined && (
+            <ActivityRow
+              threadId={threadId}
+              activityKey={row.key}
+              kind={row.kind}
+              label={row.label}
+              {...(row.startedAt === undefined ? {} : { startedAt: row.startedAt })}
+              short={keyless || tight}
+              onAbort={abort}
+            />
+          )}
+        </>
       )}
-      <SendStatus
-        waiting={delivery.pending}
-        reminder={checkThread ? text.checkThread : undefined}
-        notice={
-          switching
-            ? text.switching
-            : reads.length > 0
-              ? text.reading
-              : !canSend && !blank
-                ? text.unavailable
-                : undefined
+      belowAttachments={<ReferencePreview text={draft.text} />}
+      lead={summary && <ThreadSwitcher summary={summary} />}
+      extraActions={
+        <>
+          {extras.reference}
+          <PartButtons threadId={threadId} />
+        </>
+      }
+      wrapInput={extras.wrapInput}
+      {...(extras.ghostOverlay === undefined ? {} : { ghostOverlay: extras.ghostOverlay })}
+      hasGhost={extras.word.ghost !== undefined}
+      onAcceptGhost={(space, onChange) => extras.word.accept(space, onChange)}
+      completionsOpen={extras.completions.open}
+      onKeyDownIntercept={extras.onKeyDownIntercept}
+      onLineStep={(direction) => {
+        if (extras.completions.open || history.step(direction) !== true) {
+          return false;
         }
-        sent={delivery.sent}
-      />
-      {row !== undefined && (
-        <ActivityRow
-          threadId={threadId}
-          activityKey={row.key}
-          kind={row.kind}
-          label={row.label}
-          {...(row.startedAt === undefined ? {} : { startedAt: row.startedAt })}
-          short={keyless || tight}
-          onAbort={abort}
-        />
-      )}
-      <KitComposer mode={insert ? "insert" : "normal"}>
-        {field({
-          keys: composerAriaKeys(
-            composerBindings.sendKeys,
-            composerBindings.queueKeys,
-            composerBindings.newlineKeys,
-            true,
-          ),
-          placeholder,
-          onPaste,
-          onBlur: () => setQueueHeld(false),
-        })}
-        <ComposerActions
-          threadId={threadId}
-          reference={reference}
-          abortable={abortable}
-          showAbort={activityKey === undefined}
-          keyless={keyless}
-          tight={tight}
-          interruptHint={interruptHint}
-          canRestore={cleared !== undefined}
-          mode={mode}
-          other={other}
-          onAbort={abort}
-          onSend={sendLatest}
-          onAttach={attach}
-          sendDisabled={disabled}
-          sendKeys={composerBindings.sendKeys}
-          queueKeys={composerBindings.queueKeys}
-          newlineKey={preferredNewlineKey(composerBindings.newlineKeys)}
-        />
-      </KitComposer>
-    </form>
+        extras.word.dismiss();
+        return true;
+      }}
+      onTyped={extras.typed}
+      onSelect={extras.onSelect}
+      onFocusChange={(focused) => {
+        if (!focused) extras.word.dismiss();
+      }}
+    />
   );
 });
 
@@ -1800,116 +1176,6 @@ function ActivityRow({
     </div>
   );
 }
-
-/** Abort (UI-063): an icon in a short composer (UI-1273, UI-481), else a labelled button. */
-function AbortButton({ short, ...props }: { short: boolean; className?: string; onPress: () => void }) {
-  return short ? (
-    <IconButton {...props} variant="danger" label={text.abort} icon={<Icon name="square" />} data-testid="abort" />
-  ) : (
-    <Button {...props} variant="danger" size="sm" icon={<Icon name="square" />} data-testid="abort">
-      {text.abort}
-    </Button>
-  );
-}
-
-/** Narrower than this (in `rem`) the composer is tight: the busy actions with their long labels would not fit on one
- * row (UI-481). */
-const TIGHT_BELOW_REM = 34;
-
-/**
- * The hints and buttons under the input; memoized with stable callbacks, so typing does not render them. The
- * actions in one order at the bar's end, the primary last (UI-480): attach, mic, Abort, the other send mode,
- * then the send button. Without keys (a touch screen, a phone: UI-1273) and in a tight composer (UI-481) the mic and
- * Abort are icons and the send buttons have short labels; only without keys does it drop the key hints and chips.
- */
-const ComposerActions = memo(function ComposerActions({
-  threadId,
-  reference,
-  abortable,
-  showAbort,
-  keyless,
-  tight,
-  interruptHint,
-  canRestore,
-  mode,
-  other,
-  onAbort,
-  onSend,
-  onAttach,
-  sendDisabled,
-  sendKeys,
-  queueKeys: queueKeyList,
-  newlineKey,
-}: {
-  threadId: string;
-  reference: ReactNode;
-  abortable: boolean;
-  showAbort: boolean;
-  keyless: boolean;
-  tight: boolean;
-  interruptHint: boolean;
-  canRestore: boolean;
-  mode: SendMode;
-  other: SendMode | undefined;
-  onAbort: () => void;
-  onSend: (mode: SendMode) => void;
-  onAttach: (files: readonly File[]) => void;
-  sendDisabled: boolean;
-  sendKeys?: readonly string[] | undefined;
-  queueKeys?: readonly string[] | undefined;
-  newlineKey: string;
-}) {
-  const short = keyless || tight;
-  const labels = short ? text.sendShort : text.send;
-  const live = useSupports("thread.steer", threadId);
-  const summary = useThreadSummary(threadId);
-  const label = (item: SendMode) => (item === "steer" && !live ? (short ? text.nextShort : text.next) : labels[item]);
-  return (
-    <ComposerBar
-      lead={summary && <ThreadSwitcher summary={summary} />}
-      hints={
-        keyless ? undefined : (
-          <KeyHints
-            abortable={abortable}
-            interruptHint={interruptHint}
-            canRestore={canRestore}
-            newlineKey={newlineKey}
-          />
-        )
-      }
-    >
-      <AttachmentPicker onFiles={onAttach} />
-      {reference}
-      <PartButtons threadId={threadId} />
-      {showAbort && abortable && <AbortButton short={short} onPress={onAbort} />}
-      {other !== undefined && (
-        <Button
-          size="sm"
-          kbd={keyless ? undefined : sendKey(other, sendKeys, queueKeyList)}
-          data-testid="send-alternative"
-          data-mode={other}
-          isDisabled={sendDisabled}
-          onPress={() => onSend(other)}
-        >
-          {label(other)}
-        </Button>
-      )}
-      <Button
-        type="button"
-        variant={sendDisabled ? "secondary" : "primary"}
-        size="sm"
-        icon={<Icon name="arrow-up" />}
-        kbd={keyless ? undefined : sendKey(mode, sendKeys, queueKeyList)}
-        data-testid="send"
-        data-mode={mode}
-        isDisabled={sendDisabled}
-        onPress={() => onSend(mode)}
-      >
-        {label(mode)}
-      </Button>
-    </ComposerBar>
-  );
-});
 
 /** The composer parts' buttons follow the thread's state themselves, so thread events render them alone. */
 function PartButtons({ threadId }: { threadId: string }) {

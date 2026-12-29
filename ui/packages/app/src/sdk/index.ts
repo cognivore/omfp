@@ -434,6 +434,16 @@ export { changeRunsKey, useChangeRuns } from "./change-runs.ts";
 export { type Clock, ClockContext, useClock, useTickingClock } from "./clock.ts";
 export { type Command, CommandRegistry, presetOf, SCOPE_ATTRIBUTE, scopesAt } from "./commands.ts";
 export {
+  AbortButton,
+  AttachmentPicker,
+  Attachments,
+  ChatComposer,
+  type ChatComposerProps,
+  PasteChips,
+  SendStatus,
+  usePastes,
+} from "./composer.tsx";
+export {
   type ComposerPart,
   type ComposerPartProps,
   ComposerParts,
@@ -592,6 +602,7 @@ export {
   undecided,
   ZEN_MODE,
 } from "./keys.ts";
+export { replaceLineEdit, useLineKeys } from "./line-keys.ts";
 export { type Mcp, type McpOptions, mcpText, useMcp, useMcpTool } from "./mcp.ts";
 export { callUser, callWorkspace, onThreadSignal, useDeclaresMethod, useMethod } from "./methods.ts";
 export type { Importer, LoadedWidget, WidgetLoadError } from "./modules.ts";
@@ -673,6 +684,7 @@ export {
 } from "./sources.ts";
 export { useHeaderView, usePiLogin, useThreadDetails } from "./thread-details.ts";
 export { ReferencePreview, ThreadLink, ThreadReferences, threadLaunchPath, useMessageTarget } from "./thread-link.tsx";
+export { useCoarsePointer, useTouchTyping } from "./touch.ts";
 export {
   type TranscriptScrollListener,
   type TranscriptView,
