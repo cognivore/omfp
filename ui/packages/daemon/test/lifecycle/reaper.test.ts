@@ -116,7 +116,6 @@ test("`watch` needs a live subscription, and only a thread's can be kept without
 });
 
 // spec: DMN-034
-// spec: DMN-103
 test("a running turn, a dialog or a live session keeps an unwatched host", async () => {
   const life = await lifecycle();
   const thread = await created(life, "hello");

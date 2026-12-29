@@ -36,7 +36,8 @@ async function expectLayout(journey: Journey, width: number, busy = false): Prom
     const issues = [];
     const check = (ok, message) => { if (!ok) issues.push(message); };
     const references = form.querySelector('[data-testid=reference-session]') ? ['reference-session'] : [];
-    const ids = ['model-switcher', 'attach-files', ...references, 'live-mic', ...(busy ? ['send-alternative'] : []), 'send'];
+    const mic = form.querySelector('[data-testid=voice-mic]') ? ['voice-mic'] : [];
+    const ids = ['model-switcher', 'attach-files', ...references, ...mic, ...(busy ? ['send-alternative'] : []), 'send'];
     const field = form.querySelector('textarea');
     const fieldBox = field.getBoundingClientRect();
     const fits = (rect, container) => rect.left >= container.left - 1 && rect.right <= container.right + 1;

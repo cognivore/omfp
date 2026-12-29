@@ -17,6 +17,12 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Opt-in local MacBook Whisper MLX speech-to-text (`mlx-community/whisper-large-v3-mlx`) and parallel pyannote speaker
+  diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style with runtime Rageveil HuggingFace token
+  lookup) in `@omfp/flavor` (`voice: true` / `voicePlugin`). Disabled by default; opting in exposes the read-only
+  `transcribe_audio` agent tool to every agent (Pi, Claude, Codex, Antigravity), adds an optional composer dictation mic
+  and `:dictate` command that transcribes into the current draft, and ships a MacBook LaunchAgent setup kit under
+  `contrib/whisper-mlx/` so remote Linux hosts can forward audio to a MacBook over loopback/SSH.
 - Right-click a web address in chat to open it in your system browser or copy the link. This also works for
   plain URLs in prompts and inline code.
 - Mid-turn steering for Claude Code threads (`thread.steer` over the Agent SDK input stream with late-steer draining),

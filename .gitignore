@@ -9,3 +9,7 @@ ui/packages/site/dist/
 
 # TypeScript incremental build state
 *.tsbuildinfo
+
+# Python bytecode from Whisper MLX worker/tests
+__pycache__/
+*.py[cod]

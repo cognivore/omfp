@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""Persistent loopback HTTP server for Whisper MLX + pyannote on Apple Silicon MacBooks.
+
+Zero external web dependencies (pure Python stdlib `http.server.ThreadingHTTPServer`) so it
+runs directly inside an existing `~/whisper-mlx/.venv` or a minimal MLX venv.
+
+Endpoints:
+  GET  /health         - liveness, platform/arch, model names, loaded status
+  POST /v1/transcribe  - transcribe a local file (`path`) or uploaded audio (`audioBase64`)
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import binascii
+import hmac
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import platform
+import signal
+import sys
+import tempfile
+import threading
+from typing import Any
+
+# Ensure sibling import works whether invoked by path or as module.
+_HERE = str(Path(__file__).resolve().parent)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from whisper_mlx_worker import (  # noqa: E402
+    DEFAULT_HF_RAGEVEIL_PATH,
+    DEFAULT_PYANNOTE_MODEL,
+    DEFAULT_WHISPER_MODEL,
+    AuthRejectedError,
+    DependencyError,
+    InvalidInputError,
+    MissingHfTokenError,
+    PlatformError,
+    WhisperMlxEngine,
+    WhisperWorkerError,
+    extension_for_audio,
+    is_apple_silicon,
+    require_apple_silicon,
+)
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 7469
+DEFAULT_MAX_BODY_BYTES = 384 * 1024 * 1024  # ~256 MiB raw audio encoded as base64
+
+
+def load_bearer_token(
+    *,
+    token_env: str | None = "OMFP_WHISPER_API_KEY",
+    token_file: str | None = None,
+) -> str | None:
+    if token_file:
+        content = Path(token_file).read_text(encoding="utf-8").strip()
+        if content:
+            return content
+    if token_env:
+        value = os.environ.get(token_env, "").strip()
+        if value:
+            return value
+    return None
+
+
+def _status_for_error(exc: WhisperWorkerError) -> int:
+    if isinstance(exc, InvalidInputError):
+        return int(HTTPStatus.BAD_REQUEST)
+    if isinstance(exc, PlatformError):
+        return int(HTTPStatus.SERVICE_UNAVAILABLE)
+    if isinstance(exc, (MissingHfTokenError, AuthRejectedError)):
+        return int(HTTPStatus.UNAUTHORIZED)
+    if isinstance(exc, DependencyError):
+        return int(HTTPStatus.SERVICE_UNAVAILABLE)
+    return int(HTTPStatus.INTERNAL_SERVER_ERROR)
+
+
+class WhisperHttpServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        *,
+        engine: WhisperMlxEngine,
+        bearer_token: str | None = None,
+        max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+    ) -> None:
+        self.engine = engine
+        self.bearer_token = bearer_token
+        self.max_body_bytes = max_body_bytes
+        self.inference_lock = threading.Lock()
+        self.busy = False
+        super().__init__(server_address, _WhisperRequestHandler)
+
+
+class _WhisperRequestHandler(BaseHTTPRequestHandler):
+    server: WhisperHttpServer
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        # Keep stdout clean for machine-readable readiness JSON.
+        sys.stderr.write(f"[whisper-mlx-server] {format % args}\n")
+        sys.stderr.flush()
+
+    def _write_json(self, status: int, payload: dict[str, Any]) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _authorized(self) -> bool:
+        expected = self.server.bearer_token
+        if not expected:
+            return True
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return False
+        provided = header[7:].strip()
+        return hmac.compare_digest(provided, expected)
+
+    def do_GET(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path != "/health":
+            self._write_json(int(HTTPStatus.NOT_FOUND), {"error": {"code": "not_found", "message": "Unknown route"}})
+            return
+
+        self._write_json(
+            int(HTTPStatus.OK),
+            {
+                "ok": True,
+                "platform": platform.system().lower(),
+                "arch": platform.machine().lower(),
+                "appleSilicon": is_apple_silicon(),
+                "model": self.server.engine.default_model,
+                "diarizationModel": self.server.engine.default_diarization_model,
+                "whisperLoadedModels": sorted(self.server.engine.whisper_loaded_models),
+                "pyannoteLoadedModels": self.server.engine.pyannote_loaded_models,
+                "busy": self.server.busy,
+            },
+        )
+
+    def do_POST(self) -> None:  # noqa: N802
+        path = self.path.split("?", 1)[0]
+        if path != "/v1/transcribe":
+            self._write_json(int(HTTPStatus.NOT_FOUND), {"error": {"code": "not_found", "message": "Unknown route"}})
+            return
+
+        if not self._authorized():
+            self._write_json(
+                int(HTTPStatus.UNAUTHORIZED),
+                {"error": {"code": "unauthorized", "message": "Missing or invalid bearer token."}},
+            )
+            return
+
+        content_length_raw = self.headers.get("Content-Length")
+        if content_length_raw is None:
+            self._write_json(
+                int(HTTPStatus.LENGTH_REQUIRED),
+                {"error": {"code": "bad_request", "message": "Content-Length header is required."}},
+            )
+            return
+
+        try:
+            content_length = int(content_length_raw)
+        except ValueError:
+            self._write_json(
+                int(HTTPStatus.BAD_REQUEST),
+                {"error": {"code": "bad_request", "message": "Invalid Content-Length header."}},
+            )
+            return
+
+        if content_length <= 0:
+            self._write_json(
+                int(HTTPStatus.BAD_REQUEST),
+                {"error": {"code": "bad_request", "message": "Request body is empty."}},
+            )
+            return
+
+        if content_length > self.server.max_body_bytes:
+            self._write_json(
+                int(HTTPStatus.REQUEST_ENTITY_TOO_LARGE),
+                {
+                    "error": {
+                        "code": "payload_too_large",
+                        "message": f"Request exceeds maximum allowed size ({self.server.max_body_bytes} bytes).",
+                    }
+                },
+            )
+            return
+
+        raw_body = self.rfile.read(content_length)
+        try:
+            body = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._write_json(
+                int(HTTPStatus.BAD_REQUEST),
+                {"error": {"code": "bad_request", "message": f"Invalid JSON body: {exc}"}},
+            )
+            return
+
+        if not isinstance(body, dict):
+            self._write_json(
+                int(HTTPStatus.BAD_REQUEST),
+                {"error": {"code": "bad_request", "message": "JSON body must be an object."}},
+            )
+            return
+
+        temp_file: Path | None = None
+        try:
+            audio_b64 = body.get("audioBase64")
+            file_path = body.get("path")
+            seed_name: str | None = None
+
+            if isinstance(audio_b64, str) and audio_b64.strip():
+                try:
+                    raw_audio = base64.b64decode(audio_b64, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise InvalidInputError(f"audioBase64 is not valid base64: {exc}") from exc
+                if not raw_audio:
+                    raise InvalidInputError("audioBase64 decoded to empty audio.")
+                mime_type = body.get("mimeType") if isinstance(body.get("mimeType"), str) else None
+                filename = body.get("filename") if isinstance(body.get("filename"), str) else None
+                suffix = extension_for_audio(mime_type, filename)
+                fd, temp_name = tempfile.mkstemp(prefix="omfp-whisper-http-", suffix=suffix)
+                os.chmod(temp_name, 0o600)
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(raw_audio)
+                temp_file = Path(temp_name)
+                resolved_path = str(temp_file)
+                seed_name = filename or "uploaded-audio"
+            elif isinstance(file_path, str) and file_path.strip():
+                resolved_path = file_path.strip()
+            else:
+                raise InvalidInputError("Provide either `path` or `audioBase64`.")
+
+            diarize = bool(body.get("diarize", False))
+            raw_num = body.get("numSpeakers")
+            if raw_num is not None and (isinstance(raw_num, bool) or not isinstance(raw_num, int)):
+                raise InvalidInputError("numSpeakers must be an integer.")
+            word_level = bool(body.get("wordLevel", False))
+            fmt = body.get("format", "text")
+            if not isinstance(fmt, str):
+                raise InvalidInputError("format must be a string.")
+            language = body.get("language")
+            if language is not None and not isinstance(language, str):
+                raise InvalidInputError("language must be a string.")
+            task = body.get("task", "transcribe")
+            if not isinstance(task, str):
+                raise InvalidInputError("task must be a string.")
+            model = body.get("model")
+            if model is not None and not isinstance(model, str):
+                raise InvalidInputError("model must be a string.")
+            diarization_model = body.get("diarizationModel")
+            if diarization_model is not None and not isinstance(diarization_model, str):
+                raise InvalidInputError("diarizationModel must be a string.")
+            hf_rageveil_path = body.get("hfTokenRageveilPath")
+            if hf_rageveil_path is not None and not isinstance(hf_rageveil_path, str):
+                raise InvalidInputError("hfTokenRageveilPath must be a string.")
+
+            with self.server.inference_lock:
+                self.server.busy = True
+                try:
+                    result = self.server.engine.transcribe(
+                        resolved_path,
+                        diarize=diarize,
+                        num_speakers=raw_num,
+                        word_level=word_level,
+                        fmt=fmt,
+                        language=language,
+                        task=task,
+                        model=model,
+                        diarization_model=diarization_model,
+                        hf_rageveil_path=hf_rageveil_path,
+                        seed_name=seed_name,
+                    )
+                finally:
+                    self.server.busy = False
+
+            if temp_file is not None:
+                try:
+                    temp_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                temp_file = None
+
+            self._write_json(int(HTTPStatus.OK), result)
+        except WhisperWorkerError as exc:
+            self._write_json(_status_for_error(exc), {"error": {"code": exc.code, "message": exc.message}})
+        except Exception as exc:
+            self._write_json(
+                int(HTTPStatus.INTERNAL_SERVER_ERROR),
+                {"error": {"code": "internal", "message": str(exc)}},
+            )
+        finally:
+            if temp_file is not None:
+                try:
+                    temp_file.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run the persistent loopback Whisper MLX + pyannote HTTP server on Apple Silicon.",
+    )
+    parser.add_argument("--host", default=DEFAULT_HOST, help=f"Bind address (default: {DEFAULT_HOST})")
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Bind port; 0 for ephemeral (default: {DEFAULT_PORT})")
+    parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help=f"Default Whisper MLX model (default: {DEFAULT_WHISPER_MODEL})")
+    parser.add_argument(
+        "--diarization-model",
+        default=DEFAULT_PYANNOTE_MODEL,
+        help=f"Default pyannote model (default: {DEFAULT_PYANNOTE_MODEL})",
+    )
+    parser.add_argument(
+        "--hf-rageveil-path",
+        default=DEFAULT_HF_RAGEVEIL_PATH,
+        help=f"Default Rageveil path for HF token (default: {DEFAULT_HF_RAGEVEIL_PATH})",
+    )
+    parser.add_argument("--token-file", default=None, help="Optional file containing bearer auth token (mode 0600)")
+    parser.add_argument(
+        "--token-env",
+        default="OMFP_WHISPER_API_KEY",
+        help="Optional env var holding bearer auth token (default: OMFP_WHISPER_API_KEY)",
+    )
+    parser.add_argument(
+        "--max-body-bytes",
+        type=int,
+        default=DEFAULT_MAX_BODY_BYTES,
+        help=f"Maximum HTTP request body size in bytes (default: {DEFAULT_MAX_BODY_BYTES})",
+    )
+    parser.add_argument(
+        "--allow-non-apple-silicon",
+        action="store_true",
+        help="Allow starting without Apple Silicon check (tests only).",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    if not args.allow_non_apple_silicon:
+        try:
+            require_apple_silicon()
+        except PlatformError as exc:
+            print(json.dumps({"error": {"code": exc.code, "message": exc.message}}), file=sys.stderr)
+            return 1
+
+    bearer_token = load_bearer_token(token_env=args.token_env, token_file=args.token_file)
+    engine = WhisperMlxEngine(
+        default_model=args.model,
+        default_diarization_model=args.diarization_model,
+        hf_rageveil_path=args.hf_rageveil_path,
+        enforce_apple_silicon=not args.allow_non_apple_silicon,
+    )
+    server = WhisperHttpServer(
+        (args.host, args.port),
+        engine=engine,
+        bearer_token=bearer_token,
+        max_body_bytes=args.max_body_bytes,
+    )
+    host, port = server.server_address[:2]
+
+    def _shutdown(_signum: int, _frame: Any) -> None:
+        threading.Thread(target=server.shutdown, daemon=True).start()
+
+    signal.signal(signal.SIGTERM, _shutdown)
+    signal.signal(signal.SIGINT, _shutdown)
+
+    # Emit one readiness line on stdout so managed parents can discover ephemeral ports.
+    print(
+        json.dumps(
+            {
+                "ready": True,
+                "url": f"http://{host}:{port}",
+                "host": host,
+                "port": port,
+                "pid": os.getpid(),
+                "model": args.model,
+                "diarizationModel": args.diarization_model,
+            }
+        ),
+        flush=True,
+    )
+    try:
+        server.serve_forever()
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -405,8 +405,8 @@ function useLocalComposerExtras({
  * The draft thread's composer (UI-023): Enter (or the button) creates the thread with the text and the pasted or
  * dropped files (UI-060, UI-2092) as first message; they stay when that fails. It takes the focus whenever the draft is
  * opened; Esc leaves it, discarding an empty draft. `@` completes the draft workspace's files (UI-732); with no
- * thread yet there are no `/` commands. The composer parts' draft buttons (the flavor's mic, UI-180) may create the
- * thread themselves; nothing is sent while a part holds the draft.
+ * thread yet there are no `/` commands. The composer parts' draft buttons (such as the opt-in voice mic, UI-2163) may
+ * populate or create the draft themselves; nothing is sent while a part holds the draft.
  */
 function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => void }) {
   const swarms = useSupports("swarms.start");

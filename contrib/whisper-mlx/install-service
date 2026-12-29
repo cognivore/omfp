@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# Install OMFP's persistent Whisper MLX + pyannote loopback HTTP server as a macOS LaunchAgent.
+# Runs strictly on an Apple Silicon MacBook (127.0.0.1:7469 by default).
+# Usage: ./install-service [install|uninstall|status|restart|logs]
+set -euo pipefail
+
+SERVICE_ID="com.omfp.whisper-mlx"
+PLIST="$HOME/Library/LaunchAgents/${SERVICE_ID}.plist"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+SERVER_SCRIPT="$REPO_ROOT/ui/packages/flavor/src/voice/python/whisper_mlx_server.py"
+STATE_DIR="$HOME/.local/state/omfp-whisper-mlx"
+LOG_DIR="$HOME/Library/Logs/omfp-whisper-mlx"
+PORT="${OMFP_WHISPER_PORT:-7469}"
+MODEL="${OMFP_WHISPER_MODEL:-mlx-community/whisper-large-v3-mlx}"
+DIARIZATION_MODEL="${OMFP_WHISPER_DIARIZATION_MODEL:-pyannote/speaker-diarization-community-1}"
+HF_RAGEVEIL_PATH="${OMFP_WHISPER_HF_RAGEVEIL_PATH:-huggingface.co/doma@doma.dev/Big_Token_Doma}"
+
+find_python() {
+  for candidate in \
+    "${OMFP_WHISPER_PYTHON:-}" \
+    "$SCRIPT_DIR/.venv/bin/python3" \
+    "$SCRIPT_DIR/.venv/bin/python" \
+    "$HOME/whisper-mlx/.venv/bin/python3" \
+    "$HOME/whisper-mlx/.venv/bin/python"; do
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+check_prerequisites() {
+  if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
+    echo "Error: Whisper MLX server must run on an Apple Silicon MacBook (Darwin/arm64)." >&2
+    exit 1
+  fi
+  if [[ ! -f "$SERVER_SCRIPT" ]]; then
+    echo "Error: whisper_mlx_server.py not found at $SERVER_SCRIPT" >&2
+    exit 1
+  fi
+  if ! find_python >/dev/null; then
+    echo "Error: No Whisper MLX Python venv found. Run ./install or set OMFP_WHISPER_PYTHON." >&2
+    exit 1
+  fi
+}
+
+generate_plist() {
+  local python_bin="$1"
+  mkdir -p "$LOG_DIR" "$STATE_DIR" "$(dirname "$PLIST")"
+  chmod 700 "$STATE_DIR"
+
+  local token_args=""
+  if [[ -f "$STATE_DIR/token" ]]; then
+    token_args="        <string>--token-file</string>
+        <string>${STATE_DIR}/token</string>"
+  fi
+
+  cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>${SERVICE_ID}</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>${python_bin}</string>
+        <string>${SERVER_SCRIPT}</string>
+        <string>--host</string>
+        <string>127.0.0.1</string>
+        <string>--port</string>
+        <string>${PORT}</string>
+        <string>--model</string>
+        <string>${MODEL}</string>
+        <string>--diarization-model</string>
+        <string>${DIARIZATION_MODEL}</string>
+        <string>--hf-rageveil-path</string>
+        <string>${HF_RAGEVEIL_PATH}</string>
+${token_args}
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>HOME</key>
+        <string>${HOME}</string>
+        <key>PATH</key>
+        <string>${HOME}/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+        <key>TOKENIZERS_PARALLELISM</key>
+        <string>false</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+        <key>Crashed</key>
+        <true/>
+    </dict>
+    <key>ThrottleInterval</key>
+    <integer>10</integer>
+    <key>StandardOutPath</key>
+    <string>${LOG_DIR}/stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>${LOG_DIR}/stderr.log</string>
+    <key>ProcessType</key>
+    <string>Background</string>
+</dict>
+</plist>
+EOF
+  echo "Wrote LaunchAgent plist: $PLIST"
+}
+
+do_install() {
+  check_prerequisites
+  local python_bin
+  python_bin="$(find_python)"
+
+  if launchctl list 2>/dev/null | grep -q "$SERVICE_ID"; then
+    launchctl unload "$PLIST" 2>/dev/null || true
+  fi
+  generate_plist "$python_bin"
+  launchctl load "$PLIST"
+  sleep 2
+  do_status
+}
+
+do_uninstall() {
+  if [[ -f "$PLIST" ]]; then
+    launchctl unload "$PLIST" 2>/dev/null || true
+    rm -f "$PLIST"
+    echo "Uninstalled $SERVICE_ID."
+  else
+    echo "$SERVICE_ID is not installed."
+  fi
+}
+
+do_status() {
+  echo "=== OMFP Whisper MLX Server ==="
+  if launchctl list 2>/dev/null | grep -q "$SERVICE_ID"; then
+    echo "  LaunchAgent: loaded ($SERVICE_ID)"
+  else
+    echo "  LaunchAgent: not loaded"
+  fi
+  if curl -fsS "http://127.0.0.1:${PORT}/health" 2>/dev/null; then
+    echo ""
+  else
+    echo "  HTTP (127.0.0.1:${PORT}): not responding"
+  fi
+}
+
+do_logs() {
+  echo "=== stderr.log ==="
+  tail -n 40 "$LOG_DIR/stderr.log" 2>/dev/null || echo "(no logs)"
+}
+
+case "${1:-help}" in
+  install) do_install ;;
+  uninstall|remove) do_uninstall ;;
+  status) do_status ;;
+  restart) do_uninstall; do_install ;;
+  logs) do_logs ;;
+  *)
+    echo "Usage: $0 [install|uninstall|status|restart|logs]"
+    echo "  Default bind: http://127.0.0.1:${PORT}"
+    echo "  Default model: ${MODEL}"
+    ;;
+esac

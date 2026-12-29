@@ -10,13 +10,15 @@ import flavor, {
   gitPlugin,
   keysPlugin,
   layoutPlugin,
-  livePlugin,
   longTasksPlugin,
   readersPlugin,
   SLOTS,
   settingsPlugin,
   THREADS,
   UI,
+  voicePlugin,
+  voiceToolPlugin,
+  voiceUserPlugin,
   WIDGETS,
   webPlugin,
   widgetEntry,
@@ -29,7 +31,7 @@ interface Plugin {
   apply(ctx: Context, options?: unknown): void;
 }
 
-/** The parts whose declarations these tests check; the others (activity, predict, live) are only seen loaded. */
+/** The parts whose declarations these tests check; the others (activity, predict, voice) are only seen loaded. */
 const APPLIED = new Set([
   "flavor",
   "flavor-layout",
@@ -69,8 +71,8 @@ function load(options?: Parameters<typeof flavor.apply>[1]) {
 }
 
 describe("the flavor plugin", () => {
-  // spec: DMN-1219, DMN-1470, AGT-510
-  test("by default loads every part with its defaults; the URI parts load in workspace hosts only, live in the user host", () => {
+  // spec: DMN-1219, DMN-1470, DMN-2120, AGT-510
+  test("by default loads every default-on part without loading opt-in voice; URI and voice parts declare their host injectors", () => {
     const { plugins, of } = load();
     expect(plugins).toEqual([
       ["flavor-layout", {}],
@@ -86,7 +88,6 @@ describe("the flavor plugin", () => {
       ["flavor-activity", {}],
       ["flavor-long-tasks", undefined],
       ["flavor-predict", {}],
-      ["flavor-live", {}],
       ["flavor-browser", {}],
     ]);
     expect([
@@ -94,14 +95,12 @@ describe("the flavor plugin", () => {
       githubPlugin.inject,
       readersPlugin.inject,
       longTasksPlugin.inject,
-      livePlugin.inject,
-    ]).toEqual([["omfp"], ["omfp"], ["omfp"], ["omfp"], ["auth"]]);
-    expect([layoutPlugin, keysPlugin, settingsPlugin, widgetsPlugin].map((plugin) => "inject" in plugin)).toEqual([
-      false,
-      false,
-      false,
-      false,
-    ]);
+      voiceUserPlugin.inject,
+      voiceToolPlugin.inject,
+    ]).toEqual([["omfp"], ["omfp"], ["omfp"], ["omfp"], ["auth"], ["omfp"]]);
+    expect(
+      [layoutPlugin, keysPlugin, settingsPlugin, widgetsPlugin, voicePlugin].map((plugin) => "inject" in plugin),
+    ).toEqual([false, false, false, false, false]);
     expect(of("view")).toEqual([["default", { title: "Default", layout: DEFAULT_LAYOUT }]]);
     expect(of("slot")).toEqual(Object.entries(SLOTS));
     expect(of("key").length).toBe(BINDINGS.length);
@@ -128,7 +127,7 @@ describe("the flavor plugin", () => {
       activity: false,
       longTasks: false,
       predict: false,
-      live: false,
+      voice: false,
       browser: false,
       web: { private: false },
       widgets: { exclude: ["terminal", "web"] },
@@ -165,5 +164,16 @@ describe("the flavor plugin", () => {
     ]);
     expect(controls({ layout: { slots: { modeLine: false, phoneBar: "omfp:custom" } } })).toEqual([]);
     expect(controls({ layout: false })).toEqual([]);
+  });
+
+  // spec: DMN-2120
+  test("voice is opt-in and only loads when explicitly enabled", () => {
+    expect(load().plugins.map(([name]) => name)).not.toContain("flavor-voice");
+    expect(load({ voice: false }).plugins.map(([name]) => name)).not.toContain("flavor-voice");
+    expect(load({ voice: true }).plugins).toContainEqual(["flavor-voice", {}]);
+    expect(load({ voice: { endpoint: "http://127.0.0.1:7469" } }).plugins).toContainEqual([
+      "flavor-voice",
+      { endpoint: "http://127.0.0.1:7469" },
+    ]);
   });
 });

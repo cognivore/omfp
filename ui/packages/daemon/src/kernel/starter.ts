@@ -18,6 +18,7 @@ import flavor from "@omfp/flavor";
 
 export default (ctx: Context) => {
   // The default flavor: threads column, keys, look, widgets, https:// pr:// issue:// for agents (omfp://docs/flavor).
+  // Opt into local MacBook Whisper MLX voice recognition & diarization with: ctx.plugin(flavor, { voice: true });
   ctx.plugin(flavor);
   // A browser the agents drive (needs Chromium on PATH).
   ctx.plugin(browser);

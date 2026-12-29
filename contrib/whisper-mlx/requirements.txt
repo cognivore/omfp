@@ -1,0 +1,6 @@
+# OMFP opt-in MacBook Whisper MLX + pyannote dependencies
+# Apple Silicon (aarch64-darwin) only.
+mlx-whisper>=0.4.0
+numpy>=1.26.0
+torch>=2.3.0
+pyannote-audio>=3.1.0

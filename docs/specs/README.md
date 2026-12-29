@@ -97,7 +97,9 @@ which remain in git history; a row kept its old ID when the behavior stayed the 
   a retired ID defined or cited. UI-1065 called the child read-only without distinguishing prompts from file access.
   UI-1270 attached image files only; its replacement takes any file.
   UI-1860..UI-1862 only folded status-only successes into the activity strip, leaving bare status-only failures as full
-  cards.
+  cards. DMN-100..DMN-105, DMN-118, DMN-946, DMN-947, DMN-1230, DMN-1654, DMN-1655, DMN-1668, UI-180, UI-182..UI-184,
+  UI-186, UI-188, UI-531, UI-533, UI-999 and UI-1315..UI-1318 belonged to the retired undocumented Codex Live voice
+  backend, replaced by opt-in MacBook Whisper MLX voice recognition and diarization.
 - One observable behavior per row: ideally ≤300 characters, never over 600. A row states what a user, window, agent,
   widget or script can observe (UI, protocol shapes and errors, files, CLI flags, config keys, user-facing strings,
   limits) and may name public API. It leaves out source paths and internal identifiers (code doc comments hold them),

@@ -225,7 +225,7 @@
     inline-size: var(--omfp-ctl-h-sm);
   }
 
-  /* A toggled icon button (the mic while a live session runs, UI-180), or a viewer's Fit toggle (UI-544, UI-549). */
+  /* A toggled icon button (the mic while voice dictation records, UI-2163), or a viewer's Fit toggle (UI-544, UI-549). */
   .omfp-icon-button[aria-pressed="true"],
   .omfp-pdf__bar .omfp-button[aria-pressed="true"],
   .omfp-image__bar .omfp-button[aria-pressed="true"] {

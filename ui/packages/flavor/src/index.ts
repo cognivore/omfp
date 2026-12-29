@@ -27,12 +27,15 @@
  * - `longTasks` (`long-tasks.ts`): what the workspace's agents are told about reporting long tasks (AGT-510);
  * - `predict` (`predict.ts`): the composer's word completion (`prompts.predict_word`), learned from the prompts the
  *   user sent;
- * - `live` (`live/`): live voice with Codex realtime, `{ voice, endpoint }`: the composer's mic and live panel, and the
- *   call that hands the voice's requests to the thread's agent.
+ * - `voice` (`voice/`): **opt-in** (off by default) local MacBook Whisper MLX speech-to-text and pyannote speaker
+ *   diarization (`mlx-community/whisper-large-v3-mlx`), providing the `transcribe_audio` workspace agent tool and
+ *   optional composer dictation mic (`voice: true` or `{ ... }`);
+ * - `browser` (`browser/`): built-in Vimperator-style multi-buffer browser (`omfp:browser`).
  *
  * Load it from the user's init file: the layout, keys and look then reach every window daemon-wide, and the URI
- * schemes, the file readers, the activity log, long-task guidance and word completion reach every workspace (they
- * load in workspace hosts only, `inject: ["omfp"]`); live voice runs daemon-wide in the user host (`inject: ["auth"]`).
+ * schemes, the file readers, the activity log, long-task guidance, word completion and (when opted in) the
+ * `transcribe_audio` tool reach every workspace (they load in workspace hosts only, `inject: ["omfp"]`); opt-in voice
+ * dictation runs daemon-wide in the user host (`inject: ["auth"]`).
  */
 
 import type { Context } from "@omfp/daemon/workspace";
@@ -43,7 +46,6 @@ import { gitPlugin } from "./git.ts";
 import { type GithubOptions, github } from "./github.ts";
 import { keys } from "./keys.ts";
 import { type LayoutOptions, layout } from "./layout.ts";
-import { type LiveOptions, live } from "./live/index.ts";
 import { longTasksPlugin } from "./long-tasks.ts";
 import { type PredictOptions, predict } from "./predict.ts";
 import {
@@ -56,6 +58,7 @@ import {
   type SqliteOptions,
 } from "./readers/index.ts";
 import { settings } from "./settings.ts";
+import { type VoiceOptions, voicePlugin } from "./voice/index.ts";
 import { type WebOptions, web } from "./web.ts";
 import { type WidgetsOptions, widgets } from "./widgets.ts";
 
@@ -75,9 +78,30 @@ export { fileViewersPlugin } from "./file-viewers/index.ts";
 export { gitPlugin } from "./git.ts";
 export { BINDINGS, type FlavorBinding } from "./keys.ts";
 export { DEFAULT_LAYOUT, type LayoutOptions, SLOTS, type SlotName } from "./layout.ts";
-export type { LiveThread, LiveVoice } from "./live/types.ts";
 export { longTasksPlugin } from "./long-tasks.ts";
 export { THREADS, UI } from "./settings.ts";
+export {
+  DEFAULT_DIARIZATION_MODEL,
+  DEFAULT_HF_TOKEN_RAGEVEIL_PATH,
+  DEFAULT_MAX_AUDIO_BYTES,
+  DEFAULT_VOICE_TIMEOUT_MS,
+  DEFAULT_WHISPER_MODEL,
+  TRANSCRIBE_TOOL_NAME,
+  type TranscribeResult,
+  type TranscribeSegment,
+  type TranscribeToolArgs,
+  VoiceBackendError,
+  type VoiceEndpoint,
+  type VoiceFormat,
+  type VoiceOptions,
+  type VoiceStatus,
+  type VoiceTask,
+  type VoiceTranscribeParams,
+  voicePlugin,
+  voiceToolPlugin,
+  voiceUserPlugin,
+  WhisperMlxBackend,
+} from "./voice/index.ts";
 export type { ActivityEntry, ActivityPage, ListActivityParams } from "./widgets/activity/types.ts";
 export { WIDGETS, type WidgetsOptions, widgetEntry } from "./widgets.ts";
 export type {
@@ -85,7 +109,6 @@ export type {
   ArchiveOptions,
   GithubOptions,
   JsonOptions,
-  LiveOptions,
   NotebookOptions,
   PdfOptions,
   PredictOptions,
@@ -94,7 +117,7 @@ export type {
   WebOptions,
 };
 
-/** The flavor's options: one per part; `false` leaves it out. */
+/** The flavor's options: one per part; `false` leaves a default-on part out, `voice` is opt-in (off by default). */
 export interface FlavorOptions {
   layout?: boolean | LayoutOptions;
   keys?: boolean;
@@ -108,14 +131,21 @@ export interface FlavorOptions {
   activity?: boolean | ActivityOptions;
   longTasks?: boolean;
   predict?: boolean | PredictOptions;
-  live?: boolean | LiveOptions;
+  /** Opt-in local MacBook Whisper MLX speech-to-text & speaker diarization (off unless `true` or an options object). */
+  voice?: boolean | VoiceOptions;
   browser?: boolean | BrowserOptions;
 }
 
-/** A part's options: `undefined` (default on) and `true` its defaults, an object those, `false` off. */
+/** A default-on part's options: `undefined` and `true` use defaults, an object configures it, `false` leaves it out. */
 function optionsOf<T extends object>(value: boolean | T | undefined): T | undefined {
   if (value === false) return undefined;
   return value === true || value === undefined ? ({} as T) : value;
+}
+
+/** An opt-in part's options: `undefined` and `false` leave it out, `true` uses defaults, an object configures it. */
+function optInOptionsOf<T extends object>(value: boolean | T | undefined): T | undefined {
+  if (value === undefined || value === false) return undefined;
+  return value === true ? ({} as T) : value;
 }
 
 /** The layout part. */
@@ -136,8 +166,6 @@ export const readersPlugin = { name: "flavor-readers", inject: ["omfp"], apply: 
 export const activityPlugin = { name: "flavor-activity", inject: ["omfp"], apply: activity };
 /** The word completion part; workspace hosts only. */
 export const predictPlugin = { name: "flavor-predict", inject: ["omfp"], apply: predict };
-/** The live voice part; the user host only. */
-export const livePlugin = { name: "flavor-live", inject: ["auth"], apply: live };
 
 function apply(ctx: Context, options: FlavorOptions = {}): void {
   const layoutOptions = optionsOf(options.layout);
@@ -159,8 +187,8 @@ function apply(ctx: Context, options: FlavorOptions = {}): void {
   if (options.longTasks !== false) ctx.plugin(longTasksPlugin);
   const predictOptions = optionsOf(options.predict);
   if (predictOptions !== undefined) ctx.plugin(predictPlugin, predictOptions);
-  const liveOptions = optionsOf(options.live);
-  if (liveOptions !== undefined) ctx.plugin(livePlugin, liveOptions);
+  const voiceOptions = optInOptionsOf(options.voice);
+  if (voiceOptions !== undefined) ctx.plugin(voicePlugin, voiceOptions);
   const browserOptions = optionsOf(options.browser);
   if (browserOptions !== undefined) ctx.plugin(browserPlugin, browserOptions);
 }

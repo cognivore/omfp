@@ -46,7 +46,7 @@ ctx.plugin(flavor, {
 | `readers` | File readers for agents' `read` (omfp://docs/readers), each `false` or its options: `archive` (zip, tar, tar.gz, tar.zst), `sqlite` (read-only), `json` (JSON and JSON Lines through `jq`), `pdf` (text by page), `notebook` (`.ipynb`). | `archive`: `zip`, `tar` (extensions), `maxMemberBytes` (8 MiB), `timeoutMs` (30 s); `sqlite`: `extensions`, `rows` (100), `maxCellChars` (500), `timeoutMs` (10 s); `json`: `jq` (command), `json`, `jsonl` (extensions), `maxOutputBytes` (4 MiB), `timeoutMs` (30 s); `pdf`: `extensions`, `maxBytes` (64 MiB), `maxPages` (100), `timeoutMs` (60 s); `notebook`: `extensions`, `maxBytes` (32 MiB), `maxOutputChars` (2000) |
 | `activity` | The log of what agents did through omfp (`omfp:activity`), as the workspace method `activity.list` (`workspace.call`). | `keep` (entries kept, 10000) |
 | `predict` | The composer's word completion from the user's sent prompts, as the workspace methods `prompts.predict_word` and `prompts.predict_word_feedback`. | `learnChars` (characters learned per request, 64000) |
-| `live` | Live voice: the composer's mic, the live panel, `:live`, `:mute` and `:voice <voice>`; a call with Codex realtime (your `openai-codex` login) that hands what you ask to the thread's agent. It runs daemon-wide in the user's own host and ends with its window, its thread or the daemon. | `voice` (the calls' voice, `sol`), `endpoint` (`{ baseUrl, apiKey? }`: an OpenAI Realtime compatible server instead of Codex; default from `OMFP_LIVE_ENDPOINT`, `OMFP_LIVE_API_KEY`) |
+| `voice` | **Opt-in** (off by default): local Apple Silicon MacBook Whisper MLX speech-to-text (`mlx-community/whisper-large-v3-mlx`) and parallel pyannote speaker diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style). Adds the `transcribe_audio` workspace agent tool (usable by Pi, Claude, Codex, Antigravity) and optional composer mic dictation (`:dictate`). Set `voice: true` or `{ ... }` to opt in. | `model` (`mlx-community/whisper-large-v3-mlx`), `diarizationModel` (`pyannote/speaker-diarization-community-1`), `hfTokenRageveilPath` (`huggingface.co/doma@doma.dev/Big_Token_Doma`), `endpoint` (`http://127.0.0.1:7469` or `{ baseUrl, apiKey?, tokenFile? }`; default `OMFP_WHISPER_ENDPOINT`), `python`, `whisperDir` (`~/whisper-mlx`), `execution` (`"server"` \| `"subprocess"`), `maxAudioBytes` (256 MiB), `timeoutMs` (10 min), `composer` (`true`), `tool` (`true`) |
 | `browser` | Built-in Vimperator-style multi-buffer browser (`omfp:browser` and `browser` view) with daemon-wide SQLite buffer & bookmark persistence, full-text `buf` Command-K search across every view, `:buffers`/`:bnew`/`:bd`, `Space B`, isolated Page Assist (`omfp.browser.pageAssist`), and pluggable `omfp.browserAugmenter` support. | `homeUrl` (initial URL, default `https://github.com`), `view` (layout or `false`), `title` (`"Browser"`) |
 
 Your own declarations after `ctx.plugin(flavor)` win: `ctx.settings({ ui: { theme: "nord" } })`, `ctx.keys.bind(…)` of
@@ -57,24 +57,28 @@ is chosen. So does a slot it fills with a module path (`ctx.shell.slot("left", "
 widget `shell.left`.
 
 Each part is also a plugin of its own, for a fork that picks some: `layoutPlugin`, `keysPlugin`, `settingsPlugin`,
-`widgetsPlugin`, `fileViewersPlugin`, `webPlugin`, `gitPlugin`, `githubPlugin`, `readersPlugin`, `activityPlugin`, `predictPlugin`, `livePlugin`, `browserPlugin` and
-`longTasksPlugin` (`ctx.plugin(webPlugin, { private: false })`). `web`, `github`, `readers`, `activity`, `predict` and
-`longTasks` load in workspace hosts only (`inject: ["omfp"]`), `live` in the user's own host only (`inject: ["auth"]`); `activity` and
-`predict` keep their data in their `ctx.dataDir` (`<data>/workspaces/<id>/plugins/flavor-activity|flavor-predict/`). The exports `BINDINGS`,
+`widgetsPlugin`, `fileViewersPlugin`, `webPlugin`, `gitPlugin`, `githubPlugin`, `readersPlugin`, `activityPlugin`, `predictPlugin`, `voicePlugin`, `voiceUserPlugin`, `voiceToolPlugin`, `browserPlugin` and
+`longTasksPlugin` (`ctx.plugin(webPlugin, { private: false })`). `web`, `github`, `readers`, `activity`, `predict`, `voiceToolPlugin` and
+`longTasks` load in workspace hosts only (`inject: ["omfp"]`), `voiceUserPlugin` in the user's own host only (`inject: ["auth"]`); `activity`, `predict` and `voiceUserPlugin`
+keep their data in their `ctx.dataDir` (`<data>/workspaces/<id>/plugins/flavor-activity|flavor-predict/` and `<data>/plugins/flavor-voice-user/`). The exports `BINDINGS`,
 `DEFAULT_LAYOUT`, `SLOTS`, `UI` and `WIDGETS` are the parts' data.
 
 The `layout` part provides the `omfp:views` and `omfp:areas` widget modules for their active slots, independently
 of `widgets`. A slot set to `false` draws nothing. An init that uses one of these references without the flavor
 can load `layoutPlugin` or declare its own widget under that name. The core still provides the threads column.
 
-The live panel opens maximized in the chat pane. The dock button shrinks it below the written thread without
-ending the call; use the same button to expand it again. The panel docks automatically while the thread needs
-an approval or another answer. The transcript separates what you said from the spoken
-answers. The voice speaks for the thread. It can answer stable public facts directly; requests to verify something
-or use tools go through the thread's usual tools and approvals.
+Whisper MLX voice recognition is **opt-in** and runs the model strictly on an Apple Silicon MacBook (`darwin/arm64`) —
+never piggybacking undocumented Codex or Claude voice endpoints. To opt in from `~/.config/omfp/init.ts`:
 
-While your live call is running, the mic button, `:live`, and `:mute` mute or unmute the microphone without closing
-the call. Use **End** or Escape with the live panel focused to hang up. `:voice <name>` sets the voice of new calls.
+```ts
+ctx.plugin(flavor, { voice: true });
+```
+
+On a non-MacBook host (such as Linux), point `voice.endpoint` (or `OMFP_WHISPER_ENDPOINT`) at your MacBook's persistent
+Whisper MLX HTTP server (`contrib/whisper-mlx/install-service`), e.g. over an SSH reverse tunnel. When opted in, the
+composer offers a mic button and `:dictate` command that transcribes speech into the current draft, and every workspace
+agent gets the `transcribe_audio` tool for speech-to-text and speaker diarization (`diarize: true` reads the HuggingFace
+token at runtime from `HF_TOKEN`, `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or HuggingFace cache).
 
 ## Changing a flavor widget
 
