@@ -18,6 +18,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 *AI-assisted hidden chat fix note by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort 80.*
 *AI-assisted dictation fix note by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 *AI-assisted note on dictation in chats on other machines by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
+*AI-assisted note on busy icon buttons by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 
 ### Added
 
@@ -214,6 +215,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- An icon button spins while it is busy, as other buttons do (`isPending` of `IconButton`, `omfp/kit`).
 - Dictated text goes in at the caret of the message box, or over the selected text, instead of at the end of the
   message, and undo takes it back. You can open another chat while Whisper works: the words still go where you left the
   caret. Widgets with a message box of their own get the same with `insertAtCaret` and the `slot` of `ChatComposer`
