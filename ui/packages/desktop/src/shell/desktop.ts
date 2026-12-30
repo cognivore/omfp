@@ -16,6 +16,7 @@ import type { DesktopSettings } from "@omfp/protocol";
 import {
   app,
   BrowserWindow,
+  ipcMain,
   Menu,
   type MenuItemConstructorOptions,
   nativeTheme,
@@ -67,6 +68,15 @@ import {
 } from "./policy.ts";
 import { selfCommand, useProfile } from "./self.ts";
 import {
+  addSavedServer,
+  discoverServers,
+  type KnownServer,
+  removeSavedServer,
+  resolveServerToken,
+  serverPickerPage,
+  toPickerServers,
+} from "./servers.ts";
+import {
   fillsView,
   GUEST_PARTITION,
   guestHost,
@@ -110,6 +120,7 @@ const PROBE = `((wait) => {
     notification: typeof Notification === "function" ? Notification.permission : "undefined",
     mediaDevices: typeof navigator.mediaDevices,
     webViews: typeof window.__omfpWebViews,
+    servers: typeof window.omfpServers?.show,
     smoke: document.body.dataset.smoke ?? null,
     desktop: window.omfpDesktop ?? null,
   };
@@ -123,6 +134,7 @@ interface Shown {
   owner: Owner;
   daemon: WindowSpec["daemon"];
   host: Host;
+  home: string;
   code: number;
 }
 
@@ -132,13 +144,161 @@ interface Followed {
   desktop?: DesktopConfig;
 }
 
+interface WindowsOptions {
+  readonly dataDir: string;
+  readonly configDir: string;
+  readonly localDaemon?: { readonly base: string; readonly token: string | undefined } | undefined;
+}
+
 /** The windows of this process. */
 class Windows {
+  readonly #dataDir: string;
+  readonly #configDir: string;
+  readonly #localDaemon: { readonly base: string; readonly token: string | undefined } | undefined;
   readonly #shown = new Map<BrowserWindow, Shown>();
   /** The daemons of the windows, by base URL. */
   readonly #daemons = new Map<string, Followed>();
   /** The number of the next window (UI-1231), never reused. */
   #number = 1;
+  /** The single native server-picker modal when open, and the window it targets (UI-2163, UI-2164). */
+  #picker: { window: BrowserWindow; target: BrowserWindow | undefined } | undefined;
+
+  constructor(options: WindowsOptions) {
+    this.#dataDir = options.dataDir;
+    this.#configDir = options.configDir;
+    this.#localDaemon = options.localDaemon;
+  }
+
+  /** Installs the IPC handlers for the main process's native server picker window (UI-2163, UI-2164). */
+  installPickerIpc(): void {
+    const fromPicker = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
+      this.#picker !== undefined &&
+      !this.#picker.window.isDestroyed() &&
+      event.sender === this.#picker.window.webContents;
+    const currentBase = () => {
+      const target = this.#pickerTarget();
+      return target === undefined ? undefined : this.#shown.get(target)?.daemon?.base;
+    };
+    const listServers = (): KnownServer[] =>
+      discoverServers({
+        local: this.#localDaemon,
+        currentBase: currentBase(),
+        dataDir: this.#dataDir,
+        configDir: this.#configDir,
+      });
+
+    ipcMain.handle("omfp:picker:list", (event) => {
+      if (!fromPicker(event)) return [];
+      return toPickerServers(listServers(), currentBase());
+    });
+    ipcMain.handle("omfp:picker:select", (event, id: unknown, mode: unknown) => {
+      if (!fromPicker(event) || typeof id !== "string") return false;
+      const server = listServers().find((entry) => entry.id === id);
+      if (server === undefined) return false;
+      const target = this.#pickerTarget();
+      this.#closePicker();
+      if (mode === "window" || target === undefined || target.isDestroyed()) {
+        this.openServer(server);
+      } else {
+        this.switchServer(target, server);
+      }
+      return true;
+    });
+    ipcMain.handle("omfp:picker:add", (event, name: unknown, url: unknown) => {
+      if (!fromPicker(event) || typeof url !== "string") return { error: "Invalid request." };
+      try {
+        const added = addSavedServer(this.#dataDir, typeof name === "string" ? name : "", url);
+        return { added, servers: toPickerServers(listServers(), currentBase()) };
+      } catch (error) {
+        return { error: error instanceof Error ? error.message : String(error) };
+      }
+    });
+    ipcMain.handle("omfp:picker:remove", (event, id: unknown) => {
+      if (!fromPicker(event) || typeof id !== "string") return [];
+      removeSavedServer(this.#dataDir, id);
+      return toPickerServers(listServers(), currentBase());
+    });
+    ipcMain.on("omfp:picker:close", (event) => {
+      if (fromPicker(event)) this.#closePicker();
+    });
+  }
+
+  #pickerTarget(): BrowserWindow | undefined {
+    const candidate = this.#picker?.target;
+    if (candidate !== undefined && !candidate.isDestroyed() && this.#shown.has(candidate)) return candidate;
+    return this.focused();
+  }
+
+  #closePicker(): void {
+    const picker = this.#picker;
+    this.#picker = undefined;
+    if (picker !== undefined && !picker.window.isDestroyed()) picker.window.close();
+  }
+
+  /** Opens or focuses the native server switcher modal (UI-2163, UI-2164). */
+  showServerPicker(target?: BrowserWindow): void {
+    const parent = target !== undefined && !target.isDestroyed() && this.#shown.has(target) ? target : this.focused();
+    if (this.#picker !== undefined && !this.#picker.window.isDestroyed()) {
+      this.#picker.target = parent;
+      this.#picker.window.focus();
+      return;
+    }
+    const picker = new BrowserWindow({
+      width: 520,
+      height: 460,
+      minWidth: 380,
+      minHeight: 320,
+      title: "Switch Server — omfp",
+      ...(parent !== undefined ? { parent } : {}),
+      minimizable: false,
+      maximizable: false,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? "#181920" : "#f7f7f8",
+      ...(process.platform === "linux" ? { icon: iconPath() } : {}),
+      webPreferences: {
+        preload: new URL("./server-picker-preload.cjs", import.meta.url).pathname,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        spellcheck: false,
+      },
+    });
+    picker.setMenuBarVisibility(false);
+    this.#picker = { window: picker, target: parent };
+    picker.on("closed", () => {
+      if (this.#picker?.window === picker) this.#picker = undefined;
+      if (parent !== undefined && !parent.isDestroyed()) parent.focus();
+    });
+    picker.webContents.on("will-navigate", (event) => event.preventDefault());
+    picker.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+    const html = serverPickerPage(nativeTheme.shouldUseDarkColors);
+    picker.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch((error: unknown) => {
+      note(`omfp desktop: cannot open server picker: ${String(error)}`);
+    });
+  }
+
+  /** Switches an existing desktop window to `server`, moving its origin policy and subscriptions (UI-2164). */
+  switchServer(window: BrowserWindow, server: KnownServer): void {
+    const shown = this.#shown.get(window);
+    if (shown === undefined || window.isDestroyed()) return;
+    const token = resolveServerToken(server);
+    const url = windowUrl(server.base, token, server.local, {});
+    const nextOrigin = new URL(url).origin;
+    shown.daemon = { base: server.base, token, local: server.local };
+    shown.home = url;
+    shown.host.retarget(nextOrigin);
+    this.#unfollow();
+    if (token !== undefined) this.#follow(server.base, token, shown.host);
+    window.loadURL(url).catch((error: unknown) => {
+      note(`omfp desktop: cannot load ${redacted(url, token)}: ${redacted(String(error), token)}`);
+    });
+  }
+
+  /** Opens a new desktop window on `server` (UI-2164). */
+  openServer(server: KnownServer): BrowserWindow {
+    const token = resolveServerToken(server);
+    const url = windowUrl(server.base, token, server.local, {});
+    return this.open({ url, daemon: { base: server.base, token, local: server.local } }, undefined, { kind: "nobody" });
+  }
 
   /** Opens a window on `spec` for `owner` (on the main thread, once the app is ready). */
   open(spec: WindowSpec, smoke: SmokeWait | undefined, owner: Owner): BrowserWindow {
@@ -170,16 +330,17 @@ class Windows {
       event.preventDefault();
       host.retitle(windowTitle(number, explicitSet ? page : ""));
     });
-    // DMN-182: the page never leaves the daemon's origin; other web pages and mail links go to the system.
-    let home = spec.url;
+    // DMN-182: the page never leaves its active daemon's origin; other web pages and mail links go to the system.
+    const shown: Shown = { owner, daemon: spec.daemon, host, home: spec.url, code: 0 };
     const leave = (event: { preventDefault(): void; url: string; isMainFrame: boolean }) => {
+      const currentOrigin = shown.host.origin;
       if (!event.isMainFrame) {
-        if (navigation(event.url, origin) === "deny") event.preventDefault();
+        if (navigation(event.url, currentOrigin) === "deny") event.preventDefault();
         return;
       }
-      const sort = navigation(event.url, origin);
+      const sort = navigation(event.url, currentOrigin);
       if (sort === "allow") {
-        if (event.url.startsWith(origin)) home = event.url;
+        if (event.url.startsWith(currentOrigin)) shown.home = event.url;
         return;
       }
       event.preventDefault();
@@ -188,21 +349,24 @@ class Windows {
     contents.on("will-frame-navigate", leave);
     contents.on("will-redirect", leave);
     contents.setWindowOpenHandler(({ url: target }) => {
-      const launch = linkedThread(target, origin);
+      const currentOrigin = shown.host.origin;
+      const launch = linkedThread(target, currentOrigin);
       if (launch !== undefined) {
         setImmediate(() => this.openBeside(window, launch));
-      } else if (navigation(target, origin) === "external") openExternal(target);
+      } else if (navigation(target, currentOrigin) === "external") openExternal(target);
       return { action: "deny" };
     });
     // The keys go to the page from the start.
     contents.on("did-finish-load", () => contents.focus());
     contents.on("render-process-gone", () =>
-      window.loadURL(home).catch((error: unknown) => note(`omfp desktop: cannot reload the window: ${String(error)}`)),
+      window
+        .loadURL(shown.home)
+        .catch((error: unknown) => note(`omfp desktop: cannot reload the window: ${String(error)}`)),
     );
-    const shown: Shown = { owner, daemon: spec.daemon, host, code: 0 };
     this.#shown.set(window, shown);
     window.on("closed", () => {
       this.#shown.delete(window);
+      if (this.#shown.size === 0 || this.#picker?.target === window) this.#closePicker();
       this.#closed(shown);
       this.#unfollow();
     });
@@ -594,6 +758,7 @@ function macMenu(windows: Windows): void {
       label: "File",
       submenu: [
         { label: "New Window", accelerator: "CmdOrCtrl+N", click: () => windows.openBeside(windows.focused(), {}) },
+        { label: "Switch Server…", accelerator: "CmdOrCtrl+Shift+O", click: () => windows.showServerPicker() },
         { role: "close" },
       ],
     },
@@ -673,7 +838,11 @@ export async function runDesktop(args: string[]): Promise<number> {
     spec = { url: windowUrl(base, token, true, options.launch), daemon: { base, token, local: true } };
     console.log(browserLine(base, token, tokenFile(local.dataDir), process.stdout.isTTY === true));
   }
-  const windows = new Windows();
+  const windows = new Windows({
+    dataDir: local.dataDir,
+    configDir: defaultConfigDir(),
+    localDaemon: spec.daemon?.local ? { base: spec.daemon.base, token: spec.daemon.token } : undefined,
+  });
   const smokeWait =
     smoke === undefined ? undefined : { scheme: process.env.OMFP_SMOKE_SCHEME, wait: process.env.OMFP_SMOKE_WAIT };
   const claimed = await claim(
@@ -689,7 +858,8 @@ export async function runDesktop(args: string[]): Promise<number> {
   setupSessions();
   if (process.platform === "darwin") macMenu(windows);
   else Menu.setApplicationMenu(null);
-  installWebViews(app, zoomWindow);
+  windows.installPickerIpc();
+  installWebViews(app, zoomWindow, (window) => windows.showServerPicker(window));
   if (process.platform === "linux") {
     void followColorScheme((scheme) => {
       nativeTheme.themeSource = scheme;

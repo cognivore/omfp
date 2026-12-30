@@ -9,7 +9,8 @@
 //   placeholder with `data-instance-key` (UI-1720) takes the native view the main process keeps under that key for
 //   every window instead: the window showing it moves it there, the others show a live mirror of its page (UI-1722);
 // - `window.omfpGuestMedia` (UI-1708): the app's media prompt, never relayed through a guest;
-// - `window.omfpOwnMenus` (UI-1005), `window.omfpEdit(action)` (UI-1006) and `window.omfpOpenExternal(url)` (UI-380);
+// - `window.omfpOwnMenus` (UI-1005), `window.omfpEdit(action)` (UI-1006), `window.omfpOpenExternal(url)` (UI-380),
+//   and `window.omfpServers.show()` (UI-2163);
 // - the system accent as `--omfp-system-accent` (UI-512, macOS);
 // - `window.omfpDesktop` (UI-1232): `{ host, pid, title }` of the native window, which the page reports (PRT-460);
 //   the shell retitles the window after the page's `<title>` (UI-1231), and then `omfp-desktop-changed` on `window`
@@ -32,6 +33,7 @@ if (config) {
       (id, key, setup, url, popup) => ipcRenderer.invoke("omfp:keep", id, key, setup, url, popup),
       (action) => ipcRenderer.invoke("omfp:edit", action),
       (url) => ipcRenderer.send("omfp:open-external", String(url)),
+      () => ipcRenderer.send("omfp:servers-show"),
       (listener) => ipcRenderer.on("omfp:desktop", (_event, desktop) => listener(desktop)),
       (listener) => {
         ipcRenderer.on("omfp:shortcut", (_event, ...args) => listener(...args));
@@ -87,6 +89,7 @@ function bridge(
   keep,
   edit,
   openExternal,
+  showServers,
   onDesktop,
   onShortcut,
   onMedia,
@@ -99,6 +102,9 @@ function bridge(
     value: (action) => navigator.userActivation.isActive && edit(action),
   });
   Object.defineProperty(window, "omfpOpenExternal", { value: (url) => openExternal(String(url)) });
+  Object.defineProperty(window, "omfpServers", {
+    value: Object.freeze({ show: () => showServers() }),
+  });
   if (config.desktop) {
     let desktop = Object.freeze({ ...config.desktop });
     Object.defineProperty(window, "omfpDesktop", { get: () => desktop });

@@ -15,6 +15,7 @@ import type { ReactNode } from "react";
 import { CommandLine } from "../../src/frame/command-line.tsx";
 import { GlobalCommands } from "../../src/frame/commands.tsx";
 import { ContextMenuLayer } from "../../src/frame/context-menu.tsx";
+import { browserDraftStorage, TICKET } from "../../src/frame/draft-storage.ts";
 import { runRequested } from "../../src/frame/window-requests.tsx";
 import {
   ERRORS,
@@ -206,6 +207,39 @@ test("older apps and ordinary browsers have no phone picker", () => {
   expect(screen.queryByRole("button", { name: "Switch server" })).toBeNull();
   expect([...test.host.commands.list()].some(({ id }) => id === "window.servers")).toBe(false);
   expect(test.host.commands.resolve("window.servers", [])).toBeUndefined();
+});
+
+// spec: UI-2163
+test("the desktop bridge offers Switch server in Threads and :servers without triggering single-window phone drafts", async () => {
+  const win = window as { omfpServers?: unknown; omfpDesktop?: unknown };
+  const prevServers = win.omfpServers;
+  const prevDesktop = win.omfpDesktop;
+  let shown = 0;
+  try {
+    win.omfpDesktop = { host: "test-host", pid: 123, title: "omfp · 1" };
+    win.omfpServers = { show: () => (shown += 1) };
+    const test = column();
+    await test.user.click(within(screen.getByTestId("sidebar")).getByRole("button", { name: "Switch server" }));
+    act(() => {
+      test.host.commands.run("cmdline.open");
+    });
+    await test.user.type(screen.getByTestId("command-line-input"), "servers{Enter}");
+    await waitFor(() => expect(shown).toBe(2));
+
+    // Even with a leftover phone draft ticket in localStorage, desktop is multi-window and must not return `phone`.
+    const map = new Map<string, string>([[TICKET, "ticket-1"]]);
+    const local = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => void map.set(k, v),
+      removeItem: (k: string) => void map.delete(k),
+    };
+    expect(browserDraftStorage(local, "tok").phone).toBeUndefined();
+  } finally {
+    if (prevServers === undefined) delete win.omfpServers;
+    else win.omfpServers = prevServers;
+    if (prevDesktop === undefined) delete win.omfpDesktop;
+    else win.omfpDesktop = prevDesktop;
+  }
 });
 
 const messageItems = ["Fork from here", "Copy message text", "Copy message link", "Copy as Markdown"];

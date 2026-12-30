@@ -78,6 +78,7 @@ async function desktop(home: string, env: Record<string, string>, args: string[]
 
 // spec: TST-033
 // spec: UI-1231
+// spec: UI-2163
 test("the desktop window renders the shell", async () => {
   const home = place();
   const data = join(home, "data");
@@ -89,6 +90,8 @@ test("the desktop window renders the shell", async () => {
   expect(state.pageFocus).toBe(true);
   // The window draws the widgets' web pages itself (UI-682); the UI's notifications are granted (DMN-182).
   expect(state.webViews).toBe("object");
+  // UI-2163: the daemon's own top-level page gets the native server picker trigger.
+  expect(state.servers).toBe("function");
   expect(state.notification).toBe("granted");
   expect(state.rtcPeerConnection).toBe("function");
   // UI-1231: the window's own title, bare while the page shows no thread or view, which its page knows with the

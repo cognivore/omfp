@@ -51,7 +51,8 @@ export function browserDraftStorage(local: Shelf | undefined, token: string): Dr
     get phone() {
       const app = iosApp(window);
       if (app) return app.windows ? undefined : local;
-      return serverPicker(window) && local?.getItem(TICKET) ? local : undefined;
+      const desktop = "omfpDesktop" in window && (window as { omfpDesktop?: unknown }).omfpDesktop != null;
+      return !desktop && serverPicker(window) && local?.getItem(TICKET) ? local : undefined;
     },
     device: draftDevice,
     login,

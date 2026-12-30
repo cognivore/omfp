@@ -272,7 +272,7 @@ const mirrorGrants = new Map<number, { deadline: number }[]>();
 export class Host {
   readonly window: BrowserWindow;
   /** The daemon's origin: its page is the only one with the bridge. */
-  readonly origin: string;
+  origin: string;
   /** The system accent (UI-512), when the platform has one. */
   readonly accent: string | undefined;
   /** The native window as the page reports it (UI-1232, PRT-460): the shell's machine and process, the title. */
@@ -359,6 +359,18 @@ export class Host {
   invalidateDesktopPolicy(): void {
     this.desktopPolicyReady = false;
     this.#media?.finish();
+  }
+
+  /** Moves this window's bridge and policy boundary to another daemon origin (DMN-182, UI-2164). */
+  retarget(origin: string): void {
+    if (this.origin === origin) return;
+    this.mediaUiReady(false);
+    this.#detachAll();
+    this.#restoreGuestFullscreen();
+    this.#closeWaiting();
+    this.desktop = DEFAULT_DESKTOP;
+    this.desktopPolicyReady = false;
+    this.origin = origin;
   }
 
   mediaUiReady(ready: boolean): void {
@@ -1599,7 +1611,11 @@ function watchGuest(contents: WebContents, origin: string, host?: Host): void {
 }
 
 /** Installs the IPC of the window's and the pages' scripts, and the rules of every `<webview>`. */
-export function installWebViews(app: Electron.App, zoom: (window: BrowserWindow, step: Zoom) => void): void {
+export function installWebViews(
+  app: Electron.App,
+  zoom: (window: BrowserWindow, step: Zoom) => void,
+  openServers?: (window: BrowserWindow) => void,
+): void {
   // Only the window's own top-level page, on the daemon's origin, gets the bridge (DMN-182).
   const owner = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => {
     const host = hosts.get(event.sender.id);
@@ -1704,6 +1720,11 @@ export function installWebViews(app: Electron.App, zoom: (window: BrowserWindow,
   ipcMain.on("omfp:zoom", (event, step: unknown) => {
     const host = hosts.get(event.sender.id);
     if (host !== undefined && (step === "in" || step === "out" || step === "reset")) zoom(host.window, step);
+  });
+  // UI-2163: only the daemon's own top-level page can ask to show the native server picker.
+  ipcMain.on("omfp:servers-show", (event) => {
+    const host = owner(event);
+    if (host !== undefined) openServers?.(host.window);
   });
   app.on("web-contents-created", (_event, contents) => {
     // Widgets run in the window's page: a `<webview>` they make themselves gets the same locked-down preferences.

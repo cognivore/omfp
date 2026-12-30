@@ -54,3 +54,12 @@ test("a signed-out page cannot request browser sign-in through the SDK or read a
   serverPicker(page)?.();
   expect(calls).toEqual(["unauthenticated", "show"]);
 });
+
+// spec: UI-2163
+test("the desktop preload bridge exposes serverPicker without webkit messageHandlers", () => {
+  let shown = 0;
+  const page = { omfpServers: { show: () => (shown += 1) } };
+  serverPicker(page)?.();
+  expect(shown).toBe(1);
+  expect(serverPicker({ omfpServers: {} })).toBeUndefined();
+});

@@ -61,6 +61,7 @@ const icons = new Map<string, IconName>([
   ["thread.access", "external-link"],
   ["thread.archive", "archive"],
   ["window.theme", "settings-2"],
+  ["window.servers", "globe"],
   ["window.zen", "fold-vertical"],
   ["window.io", "wrench"],
   ["view.thinking", "brain"],
