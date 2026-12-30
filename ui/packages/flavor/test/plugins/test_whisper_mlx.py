@@ -207,6 +207,33 @@ class TestAlignmentAndEngine(unittest.TestCase):
         self.assertEqual(aligned[1]["speaker"], "SPEAKER_01")
         self.assertEqual(aligned[1]["text"].strip(), "thanks")
 
+    def test_word_level_spans_stay_inside_their_whisper_segment(self) -> None:
+        segments = [
+            {
+                "start": 0.0,
+                "end": 2.0,
+                "text": " One two",
+                "words": [{"start": 0.0, "end": 0.9, "word": " One"}, {"start": 1.0, "end": 1.9, "word": " two"}],
+            },
+            {
+                "start": 2.0,
+                "end": 4.0,
+                "text": " three four",
+                "words": [{"start": 2.0, "end": 2.9, "word": " three"}, {"start": 3.0, "end": 3.9, "word": " four"}],
+            },
+        ]
+        turns = [(0.0, 3.0, "SPEAKER_00"), (3.0, 4.0, "SPEAKER_01")]
+        aligned = worker.align_segments(segments, turns, word_level=True)
+        # One speaker across two segments keeps both timestamps; a change inside a segment splits it.
+        self.assertEqual(
+            [(seg["start"], seg["end"], seg["text"].strip(), seg["speaker"]) for seg in aligned],
+            [
+                (0.0, 1.9, "One two", "SPEAKER_00"),
+                (2.0, 2.9, "three", "SPEAKER_00"),
+                (3.0, 3.9, "four", "SPEAKER_01"),
+            ],
+        )
+
     def test_speech_just_outside_a_turn_joins_the_nearest_turn(self) -> None:
         turns = [(0.0, 2.0, "SPEAKER_00"), (5.0, 8.0, "SPEAKER_01")]
         segments = [

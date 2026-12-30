@@ -774,6 +774,9 @@ def align_segments(
     Whisper's timestamps and a diarizer's turn edges disagree by fractions of a second, so speech that
     overlaps no turn goes to the turn that starts or ends within `nearest_turn_seconds` of it; speech
     farther from every turn stays "Unknown".
+
+    With `word_level`, each Whisper segment is split where its speaker changes; a span never outgrows its
+    segment, so the transcript keeps Whisper's timestamps.
     """
 
     def find_speaker(start: float, end: float) -> str:
@@ -812,23 +815,23 @@ def align_segments(
             copy["speaker"] = find_speaker(float(seg.get("start", 0.0)), float(seg.get("end", 0.0)))
             merged.append(copy)
             continue
+        span: dict[str, Any] | None = None
         for word_info in words:
             w_start = float(word_info["start"])
             w_end = float(word_info["end"])
             word_text = str(word_info["word"])
             speaker = find_speaker(w_start, w_end)
-            if merged and merged[-1]["speaker"] == speaker:
-                merged[-1]["text"] += word_text
-                merged[-1]["end"] = w_end
+            if span is not None and span["speaker"] == speaker:
+                span["text"] += word_text
+                span["end"] = w_end
             else:
-                merged.append(
-                    {
-                        "start": w_start,
-                        "end": w_end,
-                        "text": word_text,
-                        "speaker": speaker,
-                    }
-                )
+                span = {
+                    "start": w_start,
+                    "end": w_end,
+                    "text": word_text,
+                    "speaker": speaker,
+                }
+                merged.append(span)
     return merged
 
 

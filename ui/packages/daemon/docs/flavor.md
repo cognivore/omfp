@@ -87,8 +87,8 @@ engine in `diarizationRuntime`. pyannote takes over when `numSpeakers` exceeds 8
 installed, or when its recount of a crowded recording finds more than 8 speakers; only then is the HuggingFace token
 read (from `HF_TOKEN`, `OMFP_WHISPER_HF_TOKEN_FILE`, `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or
 the HuggingFace cache). When opted in, the composer offers a mic button and `:dictate` command that transcribes
-speech into the current draft, and every workspace agent gets the `transcribe_audio` tool for speech-to-text and
-speaker diarization.
+speech into the current draft, and every workspace agent gets the `transcribe_audio` tool, which attributes
+transcripts to speakers by default.
 
 ## Changing a flavor widget
 

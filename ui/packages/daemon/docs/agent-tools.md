@@ -111,8 +111,10 @@ When opted in, every workspace exposes the read-only `transcribe_audio` tool to 
 Antigravity):
 
 - `path`: workspace-relative or absolute path to an audio/video file (any format `ffmpeg` decodes).
-- `diarize`: attribute the transcript to speakers (default `false`). A recording with one voice comes back without
-  speaker prefixes.
+- `diarize`: whether to attribute the transcript to speakers. Leave it out and the tool diarizes whenever a GPU
+  worker is ready to, or returns a plain transcript that says speakers were not attributed. `true` requires
+  diarization; `false` skips it (a short dictation, say). A recording with one voice comes back without speaker
+  prefixes either way.
 - `numSpeakers`: the speaker count when you know it. Nemotron tells at most 8 speakers apart and treats the number
   as an upper bound; above 8, `pyannote/speaker-diarization-community-1` diarizes instead (it needs a HuggingFace
   token on the worker: `HF_TOKEN`, `OMFP_WHISPER_HF_TOKEN_FILE`,
@@ -120,8 +122,9 @@ Antigravity):
   Without it, a recording where Nemotron detects 6 or more speakers is recounted by pyannote when that worker has
   it, and pyannote's speakers are used if it finds more than 8. The result's `diarizationModel` and
   `diarizationFallback` say which model labelled the speakers and why.
-- `wordLevel`, `format` (`"text"` | `"timestamped"` | `"json"`), `language`, `task`
-  (`"transcribe"` | `"translate"`), `model`.
+- `wordLevel`: match speakers to words instead of whole Whisper segments. On by default when diarizing; set `false`
+  to keep whole segments (transcription is about a quarter faster, quick exchanges are attributed worse).
+- `format` (`"text"` | `"timestamped"` | `"json"`), `language`, `task` (`"transcribe"` | `"translate"`), `model`.
 
 See `contrib/whisper-mlx/README.md` for MacBook MLX and Linux CUDA GPU worker setup.
 

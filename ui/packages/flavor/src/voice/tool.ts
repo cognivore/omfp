@@ -1,7 +1,7 @@
 /**
- * OMFP workspace agent tool `transcribe_audio` (AGT-556): lets any agent (Pi, Claude, Codex, Antigravity)
- * transcribe speech and optionally attribute it to speakers across the opt-in GPU pool (Apple Silicon MLX MacBook
- * and peered CUDA/ROCm GPU hosts).
+ * OMFP workspace agent tool `transcribe_audio` (AGT-559, AGT-560): lets any agent (Pi, Claude, Codex, Antigravity)
+ * transcribe speech and attribute it to speakers across the opt-in GPU pool (Apple Silicon MLX MacBook and peered
+ * CUDA/ROCm GPU hosts). Without a `diarize` argument the tool diarizes whenever the pool can.
  */
 
 import { basename, isAbsolute, resolve } from "node:path";
@@ -54,7 +54,7 @@ const PARAMETERS = {
     diarize: {
       type: "boolean",
       description:
-        "When true, attribute each turn to a speaker with Nemotron 3 Diarization (default: false). A recording with one voice comes back without speaker prefixes.",
+        "Whether to attribute the transcript to speakers. Omit it to diarize whenever a GPU worker is ready to (the default). true requires diarization and fails when no worker can do it. false skips it, e.g. for a short single-voice dictation.",
     },
     numSpeakers: {
       type: "integer",
@@ -64,7 +64,8 @@ const PARAMETERS = {
     },
     wordLevel: {
       type: "boolean",
-      description: "Use word-level timestamps for finer speaker boundary alignment when diarize is true (slower).",
+      description:
+        "Match speakers to words instead of whole Whisper segments. On by default when diarizing: it attributes quick exchanges far better for about a third more transcription time. Set false to keep whole segments.",
     },
     format: {
       type: "string",
@@ -92,14 +93,42 @@ const PARAMETERS = {
   additionalProperties: false,
 } as const;
 
-/** Formats the final text block returned to the calling agent. */
-export function formatToolOutput(result: TranscribeResult): string {
+/** Told to the agent when the tool left speakers out on its own, so the plain transcript is not mistaken for one voice. */
+const SPEAKERS_NOT_ATTRIBUTED =
+  "Speakers were not attributed: no reachable GPU worker is ready to diarize. Install a Nemotron 3 Diarization " +
+  "runtime (mlx-audio on Apple Silicon, transformers on CUDA/ROCm) on a GPU worker, or pass diarize: true to get " +
+  "the workers' own errors.";
+
+/** What one call does about speakers. */
+export type SpeakerPlan = { readonly diarize: true } | { readonly diarize: false; readonly note?: string };
+
+/**
+ * Speakers are attributed when the caller asks, left out when the caller declines, and otherwise attributed
+ * unless the pool is known to have no worker ready to diarize.
+ */
+export function planSpeakers(requested: boolean | undefined, diarizationReady: boolean | undefined): SpeakerPlan {
+  if (requested === true) return { diarize: true };
+  if (requested === false) return { diarize: false };
+  if (diarizationReady === false) return { diarize: false, note: SPEAKERS_NOT_ATTRIBUTED };
+  return { diarize: true };
+}
+
+/** Formats the final text block returned to the calling agent; `note` says why speakers were left out. */
+export function formatToolOutput(result: TranscribeResult, note?: string): string {
   if (result.format === "json") {
-    if (result.worker !== undefined) {
+    if (result.worker !== undefined || note !== undefined) {
       try {
         const parsed = JSON.parse(result.formatted) as Record<string, unknown>;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.worker === undefined) {
-          return JSON.stringify({ ...parsed, worker: result.worker }, null, 2);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          return JSON.stringify(
+            {
+              ...parsed,
+              ...(result.worker !== undefined && parsed.worker === undefined ? { worker: result.worker } : {}),
+              ...(note !== undefined ? { speakersNote: note } : {}),
+            },
+            null,
+            2,
+          );
         }
       } catch {
         // Keep original formatted payload if not a JSON object.
@@ -120,6 +149,9 @@ export function formatToolOutput(result: TranscribeResult): string {
   if (result.diarizationFallback !== undefined) {
     const used = result.diarizationModel ?? FALLBACK_DIARIZATION_MODEL;
     footer.push(`Diarization: ${used} — ${result.diarizationFallback.message}`);
+  }
+  if (note !== undefined) {
+    footer.push(note);
   }
   if (result.worker !== undefined) {
     const gpu = result.worker.gpuName ? ` — ${result.worker.gpuName}` : "";
@@ -145,9 +177,10 @@ export function transcribeAudioTool(
     label: "Whisper GPU",
     description:
       `Transcribes an audio or video file using the pooled Whisper large-v3 GPU fleet (${DEFAULT_WHISPER_MODEL} ` +
-      `on Apple Silicon MLX, large-v3 on CUDA/ROCm peers) with optional speaker diarization by ` +
+      `on Apple Silicon MLX, large-v3 on CUDA/ROCm peers) and attributes it to speakers with ` +
       `${DEFAULT_DIARIZATION_MODEL} (up to ${NEMOTRON_MAX_SPEAKERS} speakers; ${FALLBACK_DIARIZATION_MODEL} when ` +
-      `numSpeakers is higher). Supports any format ffmpeg decodes (wav, mp3, m4a, ogg, webm, flac, mp4, mov, …).`,
+      `numSpeakers is higher). Speakers are diarized unless diarize is false; a recording with one voice comes ` +
+      `back as a plain transcript. Supports any format ffmpeg decodes (wav, mp3, m4a, ogg, webm, flac, mp4, mov, …).`,
     readOnly: true,
     parameters: PARAMETERS,
     async run(rawArgs: unknown, { signal, update }: ToolRunCall): Promise<ToolResult> {
@@ -158,7 +191,14 @@ export function transcribeAudioTool(
       const rawPath = args.path.trim();
       const resolvedPath = isAbsolute(rawPath) ? rawPath : resolve(workspacePath, rawPath);
       const name = basename(resolvedPath);
-      const diarize = args.diarize === true;
+      const requested = typeof args.diarize === "boolean" ? args.diarize : undefined;
+      // Only an unstated preference needs the pool's view of who can diarize.
+      const readiness =
+        requested !== undefined
+          ? undefined
+          : (await (isPeerPool(executor) ? executor.status({}, signal) : executor.status(signal))).diarizationReady;
+      const plan = planSpeakers(requested, readiness);
+      const diarize = plan.diarize;
       const modelOverride = typeof args.model === "string" && args.model.trim() !== "" ? args.model.trim() : undefined;
       update({
         content: [
@@ -174,7 +214,8 @@ export function transcribeAudioTool(
       const request: BackendTranscribeRequest = {
         filePath: resolvedPath,
         diarize,
-        wordLevel: args.wordLevel === true,
+        // In a conversation a Whisper segment often holds several voices; word timestamps tell them apart.
+        wordLevel: typeof args.wordLevel === "boolean" ? args.wordLevel : diarize,
         format: args.format ?? "text",
         task: args.task ?? "transcribe",
         ...(args.numSpeakers !== undefined ? { numSpeakers: args.numSpeakers } : {}),
@@ -195,7 +236,7 @@ export function transcribeAudioTool(
         : await executor.transcribe(request, signal);
 
       return {
-        content: [{ type: "text", text: formatToolOutput(result) }],
+        content: [{ type: "text", text: formatToolOutput(result, plan.diarize ? undefined : plan.note) }],
         details: result,
       };
     },

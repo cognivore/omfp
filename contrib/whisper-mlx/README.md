@@ -149,13 +149,17 @@ request for `nvidia/Nemotron-3-Diarization` with a diarization error, and the po
 
 ## Agent Tool: `transcribe_audio`
 
-Once opted in, every agent in every workspace (Pi, Claude, Codex, Antigravity) can call `transcribe_audio`:
+Once opted in, every agent in every workspace (Pi, Claude, Codex, Antigravity) can call `transcribe_audio`. Speakers
+are attributed by default, word by word:
 
 ```json
 {
   "path": "recordings/standup.m4a",
-  "diarize": true,
-  "format": "timestamped",
-  "wordLevel": true
+  "format": "timestamped"
 }
 ```
+
+Pass `"diarize": false` for a plain transcript, `"numSpeakers"` when you know the count (the reliable way to get
+more than 8 speakers right), and `"wordLevel": false` to label whole Whisper segments instead. Word timestamps
+added 6% to 70% to Whisper's time in four timings (a third on average) and raised correctly attributed words on the
+AMI meetings from 93.8% to 98.1%.

@@ -33,7 +33,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   `diarizationRuntime`) and any fallback (`diarizationFallback`); `voice.status` names the node's engine.
   **To get Nemotron on an existing worker**, install its runtime into the worker's Python environment
   (`contrib/whisper-mlx/install --dir <dir>` on a MacBook, `requirements-cuda.txt` on a CUDA peer); until then that
-  worker keeps diarizing with pyannote and says so. A recording with one voice comes back without speaker prefixes.
+  worker keeps diarizing with pyannote and says so.
+- `transcribe_audio` attributes transcripts to speakers by default (whenever a GPU worker is ready to diarize) and
+  matches speakers word by word; pass `diarize: false` for a plain transcript. A recording with one voice comes
+  back without speaker prefixes.
 - Opt-in GPU-pooled Whisper Large v3 speech-to-text (`mlx-community/whisper-large-v3-mlx` on Apple Silicon MLX,
   `large-v3` on CUDA/ROCm GPU peers with automatic precision & low-VRAM handling) and speaker diarization (above;
   the pyannote fallback reads its HuggingFace token at runtime from Rageveil or a secret file) in `@omfp/flavor`

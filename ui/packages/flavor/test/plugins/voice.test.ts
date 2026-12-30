@@ -1,7 +1,7 @@
 /**
  * Tests for `@omfp/flavor`'s opt-in GPU-pooled Whisper voice recognition, multi-GPU peer scheduling,
  * chunked async job RPCs, Nemotron/pyannote speaker diarization, and `transcribe_audio` agent tool
- * (DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-556).
+ * (DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-559, AGT-560).
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -373,7 +373,7 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     expect(cpuStatus.reason).toContain("CPU-only");
   });
 
-  // spec: DMN-2128, DMN-2129
+  // spec: DMN-2128, DMN-2129, AGT-560
   test("configures Nemotron 3 Diarization by default and keeps what a worker reports about its diarizer", async () => {
     expect(DEFAULT_DIARIZATION_MODEL).toBe("nvidia/Nemotron-3-Diarization");
     expect(FALLBACK_DIARIZATION_MODEL).toBe("pyannote/speaker-diarization-community-1");
@@ -755,7 +755,7 @@ describe("VoicePeerPool multi-GPU load balancing, diarization preference, and fa
 });
 
 describe("transcribe_audio OMFP agent tool and real two-daemon peered integration", () => {
-  // spec: AGT-556
+  // spec: AGT-559
   test("transcribe_audio tool resolves workspace-relative paths, reports progress, and formats speakers + worker", async () => {
     const wsDir = makeTempDir("omfp-whisper-ws-");
     mkdirSync(join(wsDir, "recordings"), { recursive: true });
@@ -821,7 +821,74 @@ describe("transcribe_audio OMFP agent tool and real two-daemon peered integratio
     ).toBe("(No speech detected in audio.)");
   });
 
-  // spec: DMN-2120, DMN-2122, DMN-2124, AGT-556
+  // spec: AGT-560
+  test("transcribe_audio diarizes on its own when a worker is ready for it and says when speakers were left out", async () => {
+    const wsDir = makeTempDir("omfp-whisper-auto-");
+    writeFileSync(join(wsDir, "call.m4a"), Buffer.from("m4a-data"));
+    const call = {
+      threadId: "t1",
+      toolCallId: "c1",
+      signal: new AbortController().signal,
+      update: () => {},
+    };
+    const textOf = (output: Awaited<ReturnType<ReturnType<typeof transcribeAudioTool>["run"]>>): string => {
+      const first = output.content[0];
+      return first?.type === "text" ? first.text : "";
+    };
+    const lastBody = (remote: ReturnType<typeof fakeWhisperServer>): Record<string, unknown> | undefined =>
+      remote.requests.filter((r) => r.url === "/v1/transcribe").at(-1)?.body;
+    const lastDiarize = (remote: ReturnType<typeof fakeWhisperServer>): unknown => lastBody(remote)?.diarize;
+    const poolOver = (remote: ReturnType<typeof fakeWhisperServer>): VoicePeerPool => {
+      const pool = new VoicePeerPool(
+        {
+          local: false,
+          selfName: "dune",
+          buddyConfigPath: false,
+          peersFile: false,
+          peers: [{ name: "septnesis", kind: "http", url: remote.url }],
+        },
+        { platform: "linux", arch: "x64", env: {} },
+      );
+      disposables.push(pool);
+      return pool;
+    };
+
+    const ready = fakeWhisperServer({ label: "MacBook", diarizationReady: true });
+    const readyTool = transcribeAudioTool(wsDir, poolOver(ready));
+    expect(readyTool.description).toContain("nvidia/Nemotron-3-Diarization");
+
+    // No `diarize` argument: speakers are attributed because a diarization-ready worker exists.
+    const automatic = textOf(await readyTool.run({ path: "call.m4a" }, call));
+    expect(lastDiarize(ready)).toBe(true);
+    // Speakers are matched word by word unless the caller prefers whole Whisper segments.
+    expect(lastBody(ready)?.wordLevel).toBe(true);
+    expect(automatic).toContain("Skittish Banana: Hello from MacBook.");
+    expect(automatic).not.toContain("Speakers were not attributed");
+    await readyTool.run({ path: "call.m4a", wordLevel: false }, call);
+    expect(lastBody(ready)).toMatchObject({ diarize: true, wordLevel: false });
+
+    // `diarize: false` is honoured without comment, and needs no word timestamps.
+    const plain = textOf(await readyTool.run({ path: "call.m4a", diarize: false }, call));
+    expect(lastDiarize(ready)).toBe(false);
+    expect(lastBody(ready)?.wordLevel).toBe(false);
+    expect(plain).toContain("Transcribed 8 bytes on MacBook.");
+    expect(plain).not.toContain("Speakers were not attributed");
+
+    const unready = fakeWhisperServer({ label: "Laptop", diarizationReady: false });
+    const unreadyTool = transcribeAudioTool(wsDir, poolOver(unready));
+
+    // No `diarize` argument and no ready worker: a plain transcript that says what is missing.
+    const skipped = textOf(await unreadyTool.run({ path: "call.m4a" }, call));
+    expect(lastDiarize(unready)).toBe(false);
+    expect(skipped).toContain("Transcribed 8 bytes on Laptop.");
+    expect(skipped).toContain("Speakers were not attributed: no reachable GPU worker is ready to diarize.");
+
+    // `diarize: true` is sent as asked, whatever the pool reported.
+    await unreadyTool.run({ path: "call.m4a", diarize: true }, call);
+    expect(lastDiarize(unready)).toBe(true);
+  });
+
+  // spec: DMN-2120, DMN-2122, DMN-2124, AGT-559
   test("Dune daemon (local:false) delegates chunked voice.job_* and transcribe_audio over OMFP buddy peering to GPU peer", async () => {
     // 1. Start a fake local GPU server that our "septnesis" peer daemon will own via its local managed server / subprocess.
     const dir = makeTempDir("omfp-peered-voice-");
