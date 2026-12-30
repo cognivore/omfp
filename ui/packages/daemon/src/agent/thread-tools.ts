@@ -100,7 +100,11 @@ export async function runThreadTool(
     return { threadId, title };
   }
   const wanted =
-    name === "thread_list" ? checked(list, args) : name === "thread_create" ? checked(create, args) : checked(move, args);
+    name === "thread_list"
+      ? checked(list, args)
+      : name === "thread_create"
+        ? checked(create, args)
+        : checked(move, args);
   const { workspaces } = Workspaces(await call("workspaces.list", {}));
   const { threads } = Threads(await call("threads.list", {}));
   /** By id, else by name: exact first, then in any letter case when only one matches. */
@@ -143,10 +147,10 @@ export async function runThreadTool(
     const target =
       named !== undefined
         ? find(named)
-        : workspaces.find(({ id }) => id === ownWorkspaceId) ??
+        : (workspaces.find(({ id }) => id === ownWorkspaceId) ??
           (() => {
             throw new RpcFailure("not_found", "Could not determine this thread's workspace. Nothing changed.");
-          })();
+          })());
     const created = Created(
       await call("threads.create", {
         workspace: { id: target.id },
