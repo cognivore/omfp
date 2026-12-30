@@ -592,6 +592,7 @@ describe("transcribe_audio OMFP agent tool and real two-daemon peered integratio
     const pool = new VoicePeerPool(
       {
         local: false,
+        selfName: "dune",
         buddyConfigPath: false,
         peersFile: false,
         peers: [{ name: "septnesis", kind: "http", url: remote.url }],
