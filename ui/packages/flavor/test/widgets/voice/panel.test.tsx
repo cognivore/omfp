@@ -1,4 +1,4 @@
-/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2171, UI-2175, UI-2176). */
+/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2171, UI-2175..UI-2178). */
 
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
@@ -7,6 +7,7 @@ import {
   DRAFT_MESSAGE,
   DRAFT_THREAD,
   draftKey,
+  ERRORS,
   OmfpProvider,
   SELECTED_THREAD,
   useComposerParts,
@@ -17,6 +18,7 @@ import type { ReactNode } from "react";
 import { ChatWidget } from "../../../../app/src/widgets/chat/index.ts";
 import { thread, workspace } from "../../../../app/test/support/fixtures.ts";
 import { FakeClient, renderWithHost, testHost } from "../../../../app/test/support/host.tsx";
+import { PointerMedia } from "../../../../app/test/support/pointer.ts";
 import { DEFAULT_WHISPER_MODEL, type VoiceJobSnapshot } from "../../../src/voice/types.ts";
 import { installVoice } from "../../../src/voice/window/index.tsx";
 import type { RecordedAudio, VoiceMedia } from "../../../src/voice/window/media.ts";
@@ -469,6 +471,129 @@ test("a failure in a remote chat shows in its panel, until dismissed", async () 
     expect(panel.textContent).toContain("could not open the microphone: Permission denied");
     await press("voice-dismiss");
     expect(screen.queryByTestId("voice-panel")).toBeNull();
+  } finally {
+    f.dispose();
+  }
+});
+
+const panelStatus = () => screen.queryByTestId("voice-panel")?.getAttribute("data-status") ?? null;
+
+// spec: UI-2177
+test("recording is the level, the time, a gradient check and a bordered cross, in no words", async () => {
+  const f = setup();
+  try {
+    await press("voice-mic");
+    f.emitLevel(0.42);
+    const panel = screen.getByTestId("voice-panel");
+    expect(panel.querySelector("meter")?.getAttribute("value")).toBe("42");
+    expect(panel.textContent).toBe("0:00");
+    const buttons = [...panel.querySelectorAll("button")];
+    expect(buttons.map((button) => [button.getAttribute("aria-label"), button.getAttribute("data-variant")])).toEqual([
+      ["Stop and transcribe", "primary"],
+      ["Cancel dictation", "secondary"],
+    ]);
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2177
+test("Escape anywhere on the line ends that dictation alone, and the composer has its caret back", async () => {
+  const around: string[] = [];
+  const f = setup({
+    chat: (
+      // biome-ignore lint/a11y/noStaticElementInteractions: what a dialog around the chat would hear
+      <div onKeyDown={(event) => around.push(event.key)}>
+        <RemoteChat chatId={DUNE} />
+      </div>
+    ),
+  });
+  try {
+    act(() => f.base.host.window.set(draftKey(DUNE), { text: "Find the binary", images: [], pastes: [] }));
+    for (const part of ["voice-stop", "voice-cancel"]) {
+      caretAt("Find the ".length);
+      await press("voice-mic");
+      await act(async () => {
+        screen.getByTestId(part).focus();
+        fireEvent.keyDown(screen.getByTestId(part), { key: "Escape" });
+      });
+      expect([part, panelStatus(), ...focus()]).toEqual([part, null, "composer-input", 9, 9]);
+    }
+    expect([f.cancelCount, f.jobStartCalls, around]).toEqual([2, [], []]);
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2177
+test("the check has the focus from the start until Whisper answers, but never takes it from typing", async () => {
+  const around: string[] = [];
+  const hear = (event: KeyboardEvent) => around.push(event.key);
+  document.addEventListener("keydown", hear);
+  const f = setup({ clip: CLIP });
+  try {
+    for (const stop of ["voice-stop", "voice-mic"]) {
+      await press("voice-mic");
+      expect(focus()[0]).toBe("voice-stop");
+      await press(stop);
+      const check = screen.getByTestId("voice-stop");
+      expect([stop, panelStatus(), focus()[0]]).toEqual([stop, "transcribing", "voice-stop"]);
+      expect([check.getAttribute("aria-label"), check.hasAttribute("data-pending")]).toEqual(["Transcribing…", true]);
+      // Pressed again, it says nothing to the keymap, whose leader Space is.
+      for (const key of [" ", "Enter"]) fireEvent.keyDown(check, { key });
+      expect([panelStatus(), around]).toEqual(["transcribing", []]);
+      await press("voice-cancel");
+    }
+    await press("voice-mic");
+    caretAt(0);
+    await act(async () => {
+      f.base.host.commands.run("dictate");
+    });
+    expect([panelStatus(), focus()[0]]).toEqual(["transcribing", "composer-input"]);
+  } finally {
+    document.removeEventListener("keydown", hear);
+    f.dispose();
+  }
+});
+
+// spec: UI-2177
+test("a cancelled dictation leaves a touch screen's keyboard down", async () => {
+  const pointer = new PointerMedia(true);
+  const f = setup();
+  try {
+    await press("voice-mic");
+    await press("voice-cancel");
+    expect(panelStatus()).toBeNull();
+    expect(focus()[0]).not.toBe("composer-input");
+  } finally {
+    f.dispose();
+    pointer.restore();
+  }
+});
+
+// spec: UI-2177, UI-2178
+test("a new chat has the same line over its message, which also says what went wrong", async () => {
+  const f = setup({ clip: CLIP });
+  try {
+    const { window } = f.base.host;
+    act(() => {
+      window.set(SELECTED_THREAD, undefined);
+      window.set(DRAFT_THREAD, { workspaceId: "w1" });
+    });
+    await press("voice-mic");
+    expect(panelStatus()).toBe("recording");
+    expect(focus()[0]).toBe("voice-stop");
+    const [first, second] = document.querySelectorAll("[data-testid=voice-panel], [data-testid=composer]");
+    expect([first, second].map((element) => element?.getAttribute("data-testid"))).toEqual(["voice-panel", "composer"]);
+
+    await press("voice-stop");
+    expect(panelStatus()).toBe("transcribing");
+    await f.rejectTranscribe("no GPU worker answered");
+    expect(panelStatus()).toBe("error");
+    expect(screen.getByRole("alert").textContent).toBe("whisper transcription failed: no GPU worker answered");
+    expect([focus()[0], window.get(ERRORS)]).toEqual(["voice-dismiss", []]);
+    await press("voice-dismiss");
+    expect([panelStatus(), focus()[0]]).toEqual([null, "composer-input"]);
   } finally {
     f.dispose();
   }

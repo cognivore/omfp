@@ -18,7 +18,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 *AI-assisted hidden chat fix note by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort 80.*
 *AI-assisted dictation fix note by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 *AI-assisted note on dictation in chats on other machines by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
-*AI-assisted notes on busy icon buttons and composer parts' draft panels by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
+*AI-assisted notes on dictation in one line, composer parts' draft panels and busy icon buttons by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 
 ### Added
 
@@ -175,6 +175,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Changed
 
+- Dictation takes one line above the message instead of a box: how loud you are, the time, `✓` to transcribe and `×` to
+  cancel. `Space`, `Enter` and `Escape` still do the same. A new chat shows the line too, where only the mic changed
+  before.
 - Pi no longer runs Google's models. Its Google providers have no login or models, even with a key stored or in the
   environment, and Gemini models resold by other providers are left out. Antigravity is not affected.
 - A new Pi chat starts with the default model saved in Pi's `settings.json`, else one of the providers you logged in to,
@@ -216,6 +219,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- After a cancelled dictation you can type on: the message box takes the focus back with its caret where it was
+  (`focusComposer`, `omfp/sdk`). The keys you typed next used to go to the thread list. `Escape` also cancels a
+  transcription that you started with the mouse.
 - An icon button spins while it is busy, as other buttons do (`isPending` of `IconButton`, `omfp/kit`).
 - Dictated text goes in at the caret of the message box, or over the selected text, instead of at the end of the
   message, and undo takes it back. You can open another chat while Whisper works: the words still go where you left the

@@ -439,6 +439,7 @@ export {
   Attachments,
   ChatComposer,
   type ChatComposerProps,
+  focusComposer,
   insertAtCaret,
   PasteChips,
   SendStatus,

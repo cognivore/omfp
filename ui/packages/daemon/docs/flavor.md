@@ -89,7 +89,9 @@ read (from `HF_TOKEN`, `OMFP_WHISPER_HF_TOKEN_FILE`, `rageveil show huggingface.
 the HuggingFace cache). The local GPU server loads models on demand and unloads them after `idleUnloadSeconds` without
 a request, so an idle host holds no GPU or unified memory for voice. When opted in, the composer offers a mic button
 and `:dictate` command that transcribes speech into the current draft at its caret, and every workspace agent gets the
-`transcribe_audio` tool, which attributes transcripts to speakers by default.
+`transcribe_audio` tool, which attributes transcripts to speakers by default. While you dictate, in a chat or a new one,
+a line above the message shows how loud you are and for how long: `✓`, `Space` or `Enter` transcribes, `×` or `Escape`
+cancels.
 
 ## Changing a flavor widget
 

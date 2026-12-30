@@ -1,117 +1,90 @@
-/** Styles for the opt-in Whisper MLX dictation panel, built strictly with OMFP theme tokens. */
+/** Styles for the opt-in Whisper MLX dictation line (UI-2177), built strictly with OMFP theme tokens. */
 export const VOICE_CSS = `@layer omfp-kit {
+  /* As tall as the composer's own small buttons, its ends over theirs. */
   .omfp-voice {
-    --bbox-line: var(--omfp-rule);
-    --bbox-bg: var(--omfp-surface-container-low);
-  }
-
-  .omfp-voice__body {
-    --bbox-pad-x: var(--omfp-s4);
-    display: grid;
+    display: flex;
+    flex: none;
+    align-items: center;
     gap: var(--omfp-s2);
-    padding-block: var(--omfp-s2) var(--omfp-s3);
+    min-block-size: var(--omfp-ctl-h-sm);
+    padding-inline: var(--omfp-s2);
+    font-size: var(--omfp-fs-xs);
   }
 
-  .omfp-voice[data-status="recording"] {
-    --bbox-line: color-mix(in oklab, var(--omfp-tertiary) 55%, transparent);
+  .omfp-composer-area > .omfp-voice {
+    margin-block-end: var(--omfp-s2);
   }
 
-  .omfp-voice[data-status="transcribing"] {
-    --bbox-line: color-mix(in oklab, var(--omfp-primary) 50%, transparent);
+  .omfp-voice__level,
+  .omfp-voice .omfp-progress__track {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    block-size: var(--omfp-s2);
   }
 
-  .omfp-voice[data-status="error"] {
-    --bbox-line: color-mix(in oklab, var(--omfp-error) 50%, transparent);
-  }
-
-  .omfp-voice:focus-visible,
-  .omfp-voice.is-focus {
-    outline: var(--omfp-focus-w) solid var(--omfp-focus-color);
-    outline-offset: var(--omfp-focus-off);
-  }
-
-  .omfp-voice__meter {
-    display: grid;
-    align-content: center;
-    block-size: 1rem;
-  }
-
-  .omfp-voice__meter-track {
-    display: block;
-    block-size: 0.45rem;
+  .omfp-voice__level {
     overflow: hidden;
     border-radius: 999px;
     background: color-mix(in oklab, var(--omfp-on-surface) 10%, transparent);
   }
 
-  .omfp-voice__meter-fill {
+  /* Mirrored, so the accent leads. */
+  .omfp-voice__level-fill {
     display: block;
     block-size: 100%;
     border-radius: inherit;
-    background: linear-gradient(90deg, var(--omfp-grad-end), var(--omfp-tertiary) 38%, var(--omfp-primary));
+    background: var(--omfp-grad);
+    transform: scaleX(-1);
     transition: inline-size 100ms linear;
   }
 
-  .omfp-voice__message {
-    margin: 0;
-    font-size: var(--omfp-fs-sm);
-    color: var(--omfp-error);
-  }
-
-  .omfp-voice__status {
-    display: flex;
-    flex-wrap: wrap;
+  /* The kit's progress bar with its label after the track, as the time stands after the level. */
+  .omfp-voice > .omfp-progress {
+    flex: 1 1 auto;
+    flex-direction: row-reverse;
     align-items: center;
-    gap: var(--omfp-s1);
-    font-size: var(--omfp-fs-xs);
-    color: var(--omfp-on-surface-variant);
+    gap: var(--omfp-s2);
   }
 
-  .omfp-voice__dot {
-    color: var(--omfp-outline);
+  /* Centred by their letters, which their line box is not. */
+  .omfp-voice__elapsed,
+  .omfp-voice .omfp-progress__head > * {
+    text-box: trim-both cap alphabetic;
+    font-variant-numeric: tabular-nums;
   }
 
-  .omfp-voice[data-status="recording"] .omfp-voice__dot {
-    color: var(--omfp-tertiary);
-  }
-
-  .omfp-voice[data-status="transcribing"] .omfp-voice__dot {
-    color: var(--omfp-primary);
-  }
-
-  .omfp-voice[data-status="error"] .omfp-voice__dot {
+  .omfp-voice__message {
+    flex: 1 1 auto;
+    min-inline-size: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
     color: var(--omfp-error);
   }
 
-  .omfp-voice__state {
-    color: var(--omfp-on-surface);
+  .omfp-voice > .omfp-button {
+    flex: none;
   }
 
-  .omfp-voice__elapsed {
-    font-variant-numeric: tabular-nums;
-    color: var(--omfp-on-surface-variant);
+  /* An icon alone needs a border that says button. */
+  .omfp-voice > .omfp-button[data-variant="secondary"] {
+    border-color: var(--omfp-outline);
   }
 
-  .omfp-voice__hint {
-    display: inline-flex;
-    align-items: baseline;
-    gap: var(--omfp-s1);
-  }
+  /* A finger's targets (UI-205) reach over the edges of the line, which stays as slim. */
+  @media (pointer: coarse) {
+    .omfp-composer-area > .omfp-voice {
+      margin-block-start: var(--omfp-s1);
+    }
 
-  .omfp-voice__sep {
-    color: var(--omfp-rule-strong);
-  }
+    .omfp-voice > .omfp-button::after {
+      position: absolute;
+      inset: calc((var(--omfp-ctl-h-sm) - var(--omfp-touch)) / 2 - var(--omfp-bw));
+      content: "";
+    }
 
-  .omfp-voice__actions {
-    display: inline-flex;
-    flex-wrap: wrap;
-    justify-content: flex-end;
-    gap: var(--omfp-s2);
-    margin-inline-start: auto;
-  }
-
-  .omfp-composer-area > .omfp-voice {
-    margin-block-end: var(--omfp-s2);
+    .omfp-voice > .omfp-button + .omfp-button {
+      margin-inline-start: calc(var(--omfp-touch) - var(--omfp-ctl-h-sm) - var(--omfp-s2));
+    }
   }
 }
 `;

@@ -8,12 +8,14 @@
 import {
   callUser,
   DRAFT_MESSAGE,
+  type Draft,
   daemonMessage,
   draftKey,
   errorMessage,
+  focusComposer,
   insertAtCaret,
   type OmfpHost,
-  reportError,
+  type WindowKey,
 } from "omfp/sdk";
 import type { TranscribeResult, VoiceJobSnapshot } from "../types.ts";
 import type { VoiceMedia, VoiceRecording } from "./media.ts";
@@ -27,6 +29,11 @@ const JOB_POLL_WAIT_MS = 3_000;
 function isMethodNotFound(error: unknown): boolean {
   const msg = daemonMessage(error) ?? errorMessage(error);
   return /method not found|unknown method|not_found/i.test(msg);
+}
+
+/** The draft that gets the words spoken for `target`. */
+function slotOf(target: VoiceTarget): WindowKey<Draft> {
+  return target === "draft" ? DRAFT_MESSAGE : draftKey(target);
 }
 
 /** Manages one dictation session at a time inside an OMFP window. */
@@ -77,9 +84,7 @@ export class VoiceClient {
   async start(target: VoiceTarget): Promise<void> {
     const support = this.#media.support();
     if (support !== "ready") {
-      const message = text[support];
-      if (target === "draft") reportError(this.#host, message);
-      this.#set({ kind: "error", target, message });
+      this.#set({ kind: "error", target, message: text[support] });
       return;
     }
 
@@ -102,9 +107,7 @@ export class VoiceClient {
       this.#set({ kind: "recording", target, startedAt: this.#media.now(), level: 0 });
     } catch (error) {
       if (this.#generation !== gen) return;
-      const message = text.microphone(errorMessage(error));
-      if (target === "draft") reportError(this.#host, message);
-      this.#set({ kind: "error", target, message });
+      this.#set({ kind: "error", target, message: text.microphone(errorMessage(error)) });
     }
   }
 
@@ -133,14 +136,12 @@ export class VoiceClient {
         return;
       }
 
-      insertAtCaret(this.#host, target === "draft" ? DRAFT_MESSAGE : draftKey(target), spoken);
+      insertAtCaret(this.#host, slotOf(target), spoken);
       this.#set(IDLE_VOICE);
     } catch (error) {
       if (this.#generation !== gen) return;
       const reason = daemonMessage(error) ?? errorMessage(error);
-      const message = text.transcribeFailed(reason);
-      if (target === "draft") reportError(this.#host, message);
-      this.#set({ kind: "error", target, message });
+      this.#set({ kind: "error", target, message: text.transcribeFailed(reason) });
     } finally {
       if (this.#generation === gen) {
         this.#activeJobId = undefined;
@@ -211,7 +212,7 @@ export class VoiceClient {
     return snapshot.result;
   }
 
-  /** Cancels any active recording or pending transcription and returns to idle. */
+  /** Ends the dictation without a transcript, whether it records, transcribes or failed: the composer has the focus. */
   cancel(): void {
     this.#generation++;
     if (this.#recording !== undefined) {
@@ -223,14 +224,10 @@ export class VoiceClient {
     if (jobId !== undefined) {
       void callUser(this.#host, "voice.job_cancel", { jobId }).catch(() => {});
     }
-    this.#set(IDLE_VOICE);
-  }
-
-  /** Dismisses an error panel. */
-  dismiss(): void {
-    if (this.#state.kind === "error") {
-      this.#set(IDLE_VOICE);
+    if (this.#state.kind !== "idle") {
+      focusComposer(this.#host, slotOf(this.#state.target));
     }
+    this.#set(IDLE_VOICE);
   }
 
   /** Releases active microphone resources on module unload. */

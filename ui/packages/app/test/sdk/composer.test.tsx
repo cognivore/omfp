@@ -11,6 +11,7 @@ import {
   type Draft,
   draftKey,
   EMPTY_DRAFT,
+  focusComposer,
   insertAtCaret,
   KEYMAP_BINDINGS,
   type OmfpHost,
@@ -380,5 +381,28 @@ describe("insertAtCaret (omfp/sdk)", () => {
     });
     expect([text(), host.window.get(there).text]).toEqual([TEXT, "Please check the tests over there"]);
     expect([focused(), ...caret()]).toEqual(["composer-input", MIDDLE, MIDDLE]);
+  });
+
+  // spec: UI-2177
+  test("focusComposer gives a shown composer the focus where its caret was, and no other one", () => {
+    const { host, text } = typedChat(MIDDLE);
+    toMic();
+    act(() => focusComposer(host, draftKey("there")));
+    expect(focused()).toBe("mic");
+    act(() => focusComposer(host, HERE));
+    expect([focused(), ...caret(), text()]).toEqual(["composer-input", MIDDLE, MIDDLE, TEXT]);
+  });
+
+  // spec: UI-2177
+  test("focusComposer keeps a touch screen's keyboard down", () => {
+    const pointer = new PointerMedia(true);
+    try {
+      const { host } = typedChat(MIDDLE);
+      toMic();
+      act(() => focusComposer(host, HERE));
+      expect(focused()).toBe("mic");
+    } finally {
+      pointer.restore();
+    }
   });
 });

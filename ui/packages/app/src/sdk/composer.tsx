@@ -2,7 +2,8 @@
  * The shared interactive composer element (`ChatComposer`) used by OMFP's built-in chats and by custom/peer chat
  * widgets: one keymap-driven `<form className="omfp-composer">` with live `KEYMAP_BINDINGS` (Enter, Queue, Newline,
  * Esc, `i`, `Ctrl-c`, `u`, readline editing), modifier-held `Steer`/`Queue` preview, touch/phone/tight-width layout,
- * attachments, paste chips, and delivery status; and {@link insertAtCaret}, which dictation writes through (UI-2175).
+ * attachments, paste chips, and delivery status; and {@link insertAtCaret} and {@link focusComposer}, which dictation
+ * ends with (UI-2175, UI-2177).
  */
 
 import { threadLinkUrl } from "@omfp/core";
@@ -630,6 +631,12 @@ export function insertAtCaret({ window }: OmfpHost, slot: WindowKey<Draft>, spok
   const text = draft.text.slice(0, edit.from) + edit.insert + draft.text.slice(edit.to);
   window.set(slot, applyEdit(draft, text, edit.from + edit.insert.length).draft);
   window.set(keptCaretKey(slot), { text, start: edit.caret, end: edit.caret });
+}
+
+/** Gives the focus to the shown composer of `slot`, its caret where it was left. A touch screen keeps its keyboard down. */
+export function focusComposer({ window }: OmfpHost, slot: WindowKey<Draft>): void {
+  const target = visibleComposerTarget((composer) => composer.edits(window, slot));
+  if (target?.touch() === false) target.input()?.focus();
 }
 
 function recordComposerKey(input: HTMLTextAreaElement, activeKey: ActiveKey): void {

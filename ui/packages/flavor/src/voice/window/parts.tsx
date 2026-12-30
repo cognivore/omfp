@@ -1,15 +1,14 @@
 /**
- * Opt-in Whisper MLX voice dictation composer part (UI-2170..UI-2172): adds the composer mic button,
- * the compact recording/transcribing/error status panel, and the `:dictate` command, to the composers of threads, of
- * the draft thread and of chats on other machines (UI-2176).
+ * Opt-in Whisper MLX voice dictation composer part (UI-2170..UI-2172): adds the composer mic button, the one line that
+ * shows a recording, its transcription or an error (UI-2177), and the `:dictate` command, to the composers of threads,
+ * of the draft thread (UI-2178) and of chats on other machines (UI-2176).
  */
 
-import { BorderBox, Button, Icon, IconButton, Kbd } from "omfp/kit";
+import { Icon, IconButton, Progress } from "omfp/kit";
 import {
   type ComposerPart,
   type ComposerPartProps,
   type DraftPartProps,
-  keyLabel,
   type RemotePartProps,
   useCommand,
 } from "omfp/sdk";
@@ -33,164 +32,92 @@ function useElapsed(client: VoiceClient, startedAt: number | undefined): string 
   return startedAt === undefined ? "0:00" : formatElapsed(now - startedAt);
 }
 
-/** Compact border-box panel shown above the composer while recording, transcribing, or displaying an error. */
+/**
+ * The dictation on one line above its composer (UI-2177): the level, the time, transcribe and cancel; then Whisper at
+ * work, or what went wrong.
+ */
 function VoicePanel({ client, target }: { client: VoiceClient; target: VoiceTarget }) {
   const state = useVoiceState(client);
-  const panelRef = useRef<HTMLElement>(null);
-  const activeHere = state.kind !== "idle" && state.target === target;
-  const elapsed = useElapsed(client, activeHere && state.kind === "recording" ? state.startedAt : undefined);
+  const line = useRef<HTMLElement>(null);
+  const shown = state.kind !== "idle" && state.target === target ? state : undefined;
+  const kind = shown?.kind;
+  const elapsed = useElapsed(client, shown?.kind === "recording" ? shown.startedAt : undefined);
 
   useEffect(() => {
-    if (activeHere && state.kind === "recording") {
-      panelRef.current?.focus();
+    // The first button, the default action, takes the focus when a recording starts, and later when nothing has it: the
+    // mic that stopped the recording is disabled, and an error has no button to transcribe.
+    if (kind === "recording" || document.activeElement?.matches("body, :disabled")) {
+      line.current?.querySelector("button")?.focus();
     }
-  }, [activeHere, state.kind]);
+  }, [kind]);
 
-  if (!activeHere) return null;
+  if (shown === undefined) return null;
 
+  // Escape ends the dictation from any button. A second Space or Enter while Whisper works does nothing: the busy
+  // button leaves it to the keymap, whose leader Space is.
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
-    if (event.target !== event.currentTarget || event.ctrlKey || event.altKey || event.metaKey) return;
-    if (state.kind === "recording" && (event.key === " " || event.key === "Enter")) {
-      event.preventDefault();
-      event.stopPropagation();
-      void client.stopAndTranscribe();
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (state.kind === "error") client.dismiss();
-      else client.cancel();
-    }
+    if (event.ctrlKey || event.altKey || event.metaKey || !["Escape", " ", "Enter"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") client.cancel();
   };
 
-  if (state.kind === "error") {
-    return (
-      <BorderBox
-        ref={panelRef}
-        tabIndex={0}
-        className="omfp-voice"
-        bodyClassName="omfp-voice__body"
-        title={text.panel}
-        aria-label={text.panel}
-        data-testid="voice-panel"
-        data-status="error"
-        onKeyDown={onKeyDown}
-      >
-        <p className="omfp-voice__message" role="alert">
-          {state.message}
-        </p>
-        <div className="omfp-voice__status">
-          <span className="omfp-voice__dot" aria-hidden="true">
-            ●
-          </span>
-          <span className="omfp-voice__state">{text.status.error}</span>
-          <span className="omfp-voice__sep" aria-hidden="true">
-            ·
-          </span>
-          <span className="omfp-voice__hint">
-            <Kbd>{keyLabel("Escape")}</Kbd> {text.hint.dismiss}
-          </span>
-          <span className="omfp-voice__actions">
-            <IconButton
-              label={text.dismiss}
-              icon={<Icon name="x" />}
-              data-testid="voice-dismiss"
-              onPress={() => client.dismiss()}
-            />
-          </span>
-        </div>
-      </BorderBox>
-    );
-  }
-
-  if (state.kind === "transcribing") {
-    return (
-      <BorderBox
-        ref={panelRef}
-        tabIndex={0}
-        className="omfp-voice"
-        bodyClassName="omfp-voice__body"
-        title={text.panel}
-        aria-label={text.panel}
-        data-testid="voice-panel"
-        data-status="transcribing"
-        onKeyDown={onKeyDown}
-      >
-        <div className="omfp-voice__status">
-          <span className="omfp-voice__dot" aria-hidden="true">
-            ●
-          </span>
-          <span className="omfp-voice__state">{text.status.transcribing}</span>
-          <span className="omfp-voice__sep" aria-hidden="true">
-            ·
-          </span>
-          <span className="omfp-voice__hint">
-            <Kbd>{keyLabel("Escape")}</Kbd> {text.hint.cancel}
-          </span>
-          <span className="omfp-voice__actions">
-            <Button size="sm" variant="secondary" data-testid="voice-cancel" onPress={() => client.cancel()}>
-              {text.cancelButton}
-            </Button>
-          </span>
-        </div>
-      </BorderBox>
-    );
-  }
-
-  const levelPct = Math.round(Math.max(4, Math.min(100, state.level * 100)));
+  const transcribing = shown.kind === "transcribing";
   return (
-    <BorderBox
-      ref={panelRef}
-      tabIndex={0}
+    <section
+      ref={line}
       className="omfp-voice"
-      bodyClassName="omfp-voice__body"
-      title={text.panel}
       aria-label={text.panel}
       data-testid="voice-panel"
-      data-status="recording"
+      data-status={shown.kind}
       onKeyDown={onKeyDown}
     >
-      <div className="omfp-voice__meter">
-        <meter className="omfp-visually-hidden" aria-label={text.level} min={0} max={100} value={levelPct} />
-        <span className="omfp-voice__meter-track" aria-hidden="true">
-          <span className="omfp-voice__meter-fill" style={{ inlineSize: `${levelPct}%` }} />
-        </span>
-      </div>
-      <div className="omfp-voice__status">
-        <span className="omfp-voice__dot" aria-hidden="true">
-          ●
-        </span>
-        <span className="omfp-voice__state">{text.status.recording}</span>
-        <span className="omfp-voice__elapsed" data-testid="voice-elapsed">
-          {elapsed}
-        </span>
-        <span className="omfp-voice__sep" aria-hidden="true">
-          ·
-        </span>
-        <span className="omfp-voice__hint">
-          <Kbd>{keyLabel("Space")}</Kbd> {text.hint.transcribe}
-        </span>
-        <span className="omfp-voice__sep" aria-hidden="true">
-          ·
-        </span>
-        <span className="omfp-voice__hint">
-          <Kbd>{keyLabel("Escape")}</Kbd> {text.hint.cancel}
-        </span>
-        <span className="omfp-voice__actions">
-          <Button
-            size="sm"
+      {shown.kind === "error" ? (
+        <p className="omfp-voice__message" role="alert">
+          {shown.message}
+        </p>
+      ) : (
+        <>
+          {shown.kind === "recording" ? (
+            <Level level={shown.level} elapsed={elapsed} />
+          ) : (
+            <Progress label={text.transcribing} />
+          )}
+          <IconButton
             variant="primary"
+            label={transcribing ? text.transcribing : text.stop}
             icon={<Icon name="check" />}
+            isPending={transcribing}
             data-testid="voice-stop"
             onPress={() => void client.stopAndTranscribe()}
-          >
-            {text.stopButton}
-          </Button>
-          <Button size="sm" variant="secondary" data-testid="voice-cancel" onPress={() => client.cancel()}>
-            {text.cancelButton}
-          </Button>
-        </span>
-      </div>
-    </BorderBox>
+          />
+        </>
+      )}
+      <IconButton
+        variant="secondary"
+        label={shown.kind === "error" ? text.dismiss : text.cancel}
+        icon={<Icon name="x" />}
+        data-testid={shown.kind === "error" ? "voice-dismiss" : "voice-cancel"}
+        onPress={() => client.cancel()}
+      />
+    </section>
+  );
+}
+
+/** How loud the voice is, over the free width, and how long the recording runs. */
+function Level({ level, elapsed }: { level: number; elapsed: string }) {
+  // Silence keeps a dot, so the bar shows that it listens.
+  const percent = Math.round(Math.max(4, Math.min(100, level * 100)));
+  return (
+    <>
+      <meter className="omfp-visually-hidden" aria-label={text.level} min={0} max={100} value={percent} />
+      <span className="omfp-voice__level" data-testid="voice-level" aria-hidden="true">
+        <span className="omfp-voice__level-fill" style={{ inlineSize: `${percent}%` }} />
+      </span>
+      <span className="omfp-voice__elapsed" data-testid="voice-elapsed">
+        {elapsed}
+      </span>
+    </>
   );
 }
 
@@ -268,6 +195,8 @@ export function voicePart(client: VoiceClient): ComposerPart {
     Panel: ({ threadId }: ComposerPartProps) => <VoicePanel client={client} target={threadId} />,
     // biome-ignore lint/correctness/noComponentHookFactories: as above
     Button: ({ threadId }: ComposerPartProps) => <VoiceMic client={client} target={threadId} />,
+    // biome-ignore lint/correctness/noComponentHookFactories: as above
+    DraftPanel: () => <VoicePanel client={client} target="draft" />,
     // biome-ignore lint/correctness/noComponentHookFactories: as above
     DraftButton: ({ disabled }: DraftPartProps) => <VoiceMic client={client} target="draft" disabled={disabled} />,
     // biome-ignore lint/correctness/noComponentHookFactories: as above
