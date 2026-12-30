@@ -13,6 +13,7 @@ To roll back, reconcile outstanding runs and Git updates, stop the new daemon an
 the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a backup cannot undo a push.
 
 *AI-assisted migration and harness notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
+*AI-assisted thread startup note by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
 *AI-assisted context menu notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
 *AI-assisted speaker diarization notes by Claude (claude-fable-5-2). Reasoning effort max.*
 *AI-assisted hidden chat fix note by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort 80.*
@@ -219,6 +220,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- Starting a chat now shows one row throughout startup. Your first message and attachments stay visible while the
+  agent starts. If startup fails, you get the draft back.
 - After a cancelled dictation you can type on: the message box takes the focus back with its caret where it was
   (`focusComposer`, `omfp/sdk`). The keys you typed next used to go to the thread list. `Escape` also cancels a
   transcription that you started with the mouse.

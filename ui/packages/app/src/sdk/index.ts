@@ -415,6 +415,7 @@ export {
   type UrlActions,
   useCanSendPrompt,
   useCurrentWorkspaceId,
+  useDraftComposer,
   usePromptReminder,
   useReportError,
   useReportSuccess,
