@@ -14,7 +14,6 @@
       devShells.aarch64-darwin.default = pkgs.mkShell {
         packages = with pkgs; [
           python312
-          python312Packages.virtualenv
           ffmpeg
           git
           pkg-config

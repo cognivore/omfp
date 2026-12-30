@@ -13,6 +13,9 @@ if [[ -z "${IN_NIX_SHELL:-}" ]] && command -v nix >/dev/null 2>&1; then
   exec nix develop --command "$0" "$@"
 fi
 
+# Packages a surrounding shell puts on PYTHONPATH would look installed to pip and then be missing from the venv.
+unset PYTHONPATH
+
 if [[ "${1:-}" == "--reuse-existing" && -x "$HOME/whisper-mlx/.venv/bin/python" ]]; then
   echo "Reusing existing ~/whisper-mlx/.venv — ensuring mlx-whisper and pyannote-audio are installed..."
   "$HOME/whisper-mlx/.venv/bin/python" -m pip install -r requirements.txt
