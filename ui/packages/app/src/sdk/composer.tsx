@@ -639,6 +639,12 @@ export function focusComposer({ window }: OmfpHost, slot: WindowKey<Draft>): voi
   if (target?.touch() === false) target.input()?.focus();
 }
 
+/** The focused field may have remounted since a send began. Check its current window, draft and keyboard. */
+export function hasDesktopComposerFocus({ window }: OmfpHost, slot: WindowKey<Draft>): boolean {
+  const target = focusedComposerTarget();
+  return target?.edits(window, slot) === true && !target.touch() && window.get(FRAME_LAYOUT) !== "mobile";
+}
+
 function recordComposerKey(input: HTMLTextAreaElement, activeKey: ActiveKey): void {
   for (const target of composerTargets) {
     if (target.input() === input) {
