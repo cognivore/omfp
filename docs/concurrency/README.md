@@ -1,6 +1,7 @@
 # What survives a retry in OMFP?
 
 Written with OpenAI Codex (GPT-6). Reasoning effort unavailable.
+Thread startup checks by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 
 If one machine answers that it was too busy to start a task, the sender
 can ask another machine to do it. A late copy of the first message must
@@ -19,6 +20,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
+| A first send has one selected row while its reply is pending. It keeps its message through a failed start. Another window can start an identical chat independently. | UI-2179, UI-1749, PRT-753. `startup.qnt`, `kernel/connection.ts`, `kernel/kernel.ts`, `ui/packages/client/src/session.ts` and `ui/packages/app/src/sdk/actions.ts` |
 | Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1967 through UI-1976. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
 | Updating a list of commands cannot make Enter run another option in the highlighted row. | UI-095, UI-431, UI-1110, UI-1977. `ui/packages/app/src/frame/command-line.tsx` and `sdk/commands.ts` |
 | A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1918. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
@@ -1259,13 +1261,89 @@ the retry launch instead spends the restart exactly once.
 bun test --cwd ui packages/daemon/test/supervisor.test.ts -t 'launching a retry|a host left failed'
 ```
 
+## How many rows does one first send create?
+
+On a slow start a window showed both its selected draft and the
+new chat. The kernel had created one thread. It published the row
+before the host had accepted the first message. The window kept
+the draft until that acceptance. This could last for the whole
+host startup.
+
+`first.qnt` checks the daemon's reservation. `attachments.qnt`
+checks which chat keeps the text. `arrival.qnt` can jump from a
+draft straight to a follow-up in the listed chat. None counts rows
+between publication and acceptance. Even a perfect search of those
+models could miss the duplicate. Tests of a composer without its
+sidebar also miss it.
+
+`startup.qnt` starts just after Enter. A private notice associates
+the request with one ID. Receiving an index update, showing it in
+the next frame, receiving the answer and handling it are distinct
+steps. A second window can create an identical chat at any time.
+The user can leave and return once, or discard the first draft and
+start a replacement. The check counts rows after every step and
+compares selection, message location, the lock and the confirmation
+with the user's actions and the reply.
+
+```text
+quint verify startup.qnt --backend tlc --step separate --invariants safe # trace
+quint verify startup.qnt --backend tlc --step guess --invariants safe # trace
+quint verify startup.qnt --backend tlc --step hideTwin --invariants safe # trace
+quint verify startup.qnt --backend tlc --step early --invariants safe # trace
+quint verify startup.qnt --backend tlc --step blank --invariants safe # trace
+quint verify startup.qnt --backend tlc --step ghost --invariants safe # trace
+quint verify startup.qnt --backend tlc --step steal --invariants safe # trace
+quint verify startup.qnt --backend tlc --step inherit --invariants safe # trace
+quint verify startup.qnt --backend tlc --step unlock --invariants safe # trace
+quint verify startup.qnt --backend tlc --step hang --temporal stuck # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants safe # complete
+quint verify startup.qnt --backend tlc --step guarded --temporal progress # complete
+quint verify startup.qnt --backend tlc --step guarded --invariants noOverlap # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noFastReply # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noQueuedRemoval # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noAway # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noReturn # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noRollback # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noReplacement # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noReview # trace
+```
+
+The `separate` rule reproduces the old display after notice, index
+and paint. Other controls match on appearance, hide a different
+chat, confirm too soon, skip the frame needed on acceptance or
+rollback, steal the selection, or let the old request keep or release
+the new lock. Waiting for a visible row can strand a reply forever
+after rollback. Progress assumes an available reply gets a turn to
+run. It promises no deadline for a host or recovery from an outage.
+
+The search assumes ordered delivery from an opted-in v1 peer and
+a live index. On loss the editable draft must carry a warning even
+if the last visible index still includes the thread. Only a verified
+survivor receives the unsent message. Older daemons omit the notice,
+so a window waits for the reply before it associates either row.
+
+The component replays mount the list, header and chat together.
+After an unrelated publication they cross two paint timings with
+three navigation paths and four outcomes, giving 24 schedules.
+The browser journeys hold only the create reply while the real
+index stays live. They check the selected row on every animation
+frame, inspect the locked composer and then release the receipt.
+Another journey blocks the host itself, then fails it and checks
+that both text and an attachment come back without a provider call.
+
+```text
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/thread-start.test.tsx
+bun test --cwd ui packages/client/test/session.test.ts packages/daemon/test/kernel/threads.test.ts packages/daemon/test/kernel/harnesses.test.ts -t 'private thread start|lost connection cannot follow|provisional ID|malformed start requests|refused first native'
+just with-web-bundle 'bun test --cwd ui packages/e2e/test/composer.test.ts -t "one click opens the native|the send button lights up|a slow host failure"'
+```
+
 ## Does typing survive the first receipt?
 
 [arrival.qnt](arrival.qnt) covers the time between a desktop submit
 and the first transcript. The first message is accepted. A person can
 move focus before the receipt, move it while the transcript loads, or
-leave and return during loading. If the index leads the receipt, the
-person can already be sending a follow-up. A synchronous widget
+leave and return during loading. With a legacy daemon the person
+can open an early index row and be sending a follow-up. A synchronous widget
 callback can throw after acceptance. The confirmation can expire before
 the transcript arrives.
 
