@@ -20,7 +20,7 @@ clocks. Tests advance them explicitly where a deadline matters.
 
 | What the user can count on | Where to check |
 | --- | --- |
-| A first send has one selected row while its reply is pending. It keeps its message through a failed start. Another window can start an identical chat independently. | UI-2179, UI-1749, PRT-753. `startup.qnt`, `kernel/connection.ts`, `kernel/kernel.ts`, `ui/packages/client/src/session.ts` and `ui/packages/app/src/sdk/actions.ts` |
+| A first send has one row while its reply is pending. It keeps its message through a failed start. Another window can start an identical chat independently. | UI-012, UI-2179, UI-2181, UI-1749, PRT-753. `startup.qnt`, `kernel/connection.ts`, `kernel/kernel.ts`, `ui/packages/client/src/session.ts` and `ui/packages/app/src/sdk/actions.ts` |
 | Enter and the buttons use the same readiness checks. Sending a draft gives immediate feedback. An outstanding message in another chat must not change this one. | UI-023, UI-030, UI-064, UI-1727, UI-1967 through UI-1976. In `ui/packages/app/src`, see `widgets/chat/composer.tsx`, `widgets/chat/sending.tsx`, `widgets/header/header.tsx` and `sdk/actions.ts` |
 | Updating a list of commands cannot make Enter run another option in the highlighted row. | UI-095, UI-431, UI-1110, UI-1977. `ui/packages/app/src/frame/command-line.tsx` and `sdk/commands.ts` |
 | A window opening during a reload can still fetch unchanged widgets. Each host publishes the replacement set once the load finishes. | DMN-972, DMN-974, DMN-1290, DMN-1918. `workspace/init-files.ts` load, `workspace/registry.ts` batchReload and `features/views/hub.ts` windowScope |
@@ -1280,6 +1280,8 @@ sidebar also miss it.
 the request with one ID. Receiving an index update, showing it in
 the next frame, receiving the answer and handling it are distinct
 steps. A second window can create an identical chat at any time.
+An update to a different conversation can also be waiting for
+that frame. A receipt must leave its rendering on schedule (UI-012).
 The user can leave and return once, or discard the first draft and
 start a replacement. The check counts rows after every step and
 compares selection, message location, the lock and the confirmation
@@ -1292,6 +1294,8 @@ quint verify startup.qnt --backend tlc --step hideTwin --invariants safe # trace
 quint verify startup.qnt --backend tlc --step early --invariants safe # trace
 quint verify startup.qnt --backend tlc --step blank --invariants safe # trace
 quint verify startup.qnt --backend tlc --step ghost --invariants safe # trace
+quint verify startup.qnt --backend tlc --step flush --invariants safe # trace
+quint verify startup.qnt --backend tlc --step stale --invariants safe # trace
 quint verify startup.qnt --backend tlc --step steal --invariants safe # trace
 quint verify startup.qnt --backend tlc --step inherit --invariants safe # trace
 quint verify startup.qnt --backend tlc --step unlock --invariants safe # trace
@@ -1300,6 +1304,8 @@ quint verify startup.qnt --backend tlc --step guarded --invariants safe # comple
 quint verify startup.qnt --backend tlc --step guarded --temporal progress # complete
 quint verify startup.qnt --backend tlc --step guarded --invariants noOverlap # trace
 quint verify startup.qnt --backend tlc --step guarded --invariants noFastReply # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noWithdrawal # trace
+quint verify startup.qnt --backend tlc --step guarded --invariants noBatch # trace
 quint verify startup.qnt --backend tlc --step guarded --invariants noQueuedRemoval # trace
 quint verify startup.qnt --backend tlc --step guarded --invariants noAway # trace
 quint verify startup.qnt --backend tlc --step guarded --invariants noReturn # trace
@@ -1311,30 +1317,40 @@ quint verify startup.qnt --backend tlc --step guarded --invariants noReview # tr
 The `separate` rule reproduces the old display after notice, index
 and paint. Other controls match on appearance, hide a different
 chat, confirm too soon, skip the frame needed on acceptance or
-rollback, steal the selection, or let the old request keep or release
-the new lock. Waiting for a visible row can strand a reply forever
-after rollback. Progress assumes an available reply gets a turn to
+rollback, force an early render of a different conversation, select
+a vanished thread, steal the selection, or let the old request keep
+or release the new lock.
+Waiting for a visible row can strand a reply forever after rollback.
+The window can wait for a frame already queued by a received change.
+Progress assumes scheduled frames and available replies get a turn to
 run. It promises no deadline for a host or recovery from an outage.
 
 The search assumes ordered delivery from an opted-in v1 peer and
 a live index. On loss the editable draft must carry a warning even
 if the last visible index still includes the thread. Only a verified
-survivor receives the unsent message. Older daemons omit the notice,
+survivor receives the unsent message. If a row seen on screen or at
+receipt disappears before the reply is handled, the window keeps the
+message for review. Its reminder distinguishes an accepted message
+from a lost reply. Older daemons omit the notice,
 so a window waits for the reply before it associates either row.
 
 The component replays mount the list, header and chat together.
 After an unrelated publication they cross two paint timings with
-three navigation paths and four outcomes, giving 24 schedules.
+three navigation paths and six outcomes, giving 36 schedules.
+They include removal after a row is shown and between receipt
+and its first paint.
 The browser journeys hold only the create reply while the real
 index stays live. They check the selected row on every animation
 frame, inspect the locked composer and then release the receipt.
+An Antigravity journey starts a second chat over another socket,
+selects that chat and checks a late reply leaves it selected.
 Another journey blocks the host itself, then fails it and checks
 that both text and an attachment come back without a provider call.
 
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/thread-start.test.tsx
 bun test --cwd ui packages/client/test/session.test.ts packages/daemon/test/kernel/threads.test.ts packages/daemon/test/kernel/harnesses.test.ts -t 'private thread start|lost connection cannot follow|provisional ID|malformed start requests|refused first native'
-just with-web-bundle 'bun test --cwd ui packages/e2e/test/composer.test.ts -t "one click opens the native|the send button lights up|a slow host failure"'
+just with-web-bundle 'bun test --cwd ui packages/e2e/test/composer.test.ts -t "one click opens the native|the send button lights up|a slow host failure|another window can start the same Antigravity"'
 ```
 
 ## Does typing survive the first receipt?
