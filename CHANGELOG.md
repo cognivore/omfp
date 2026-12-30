@@ -18,7 +18,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 *AI-assisted hidden chat fix note by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort 80.*
 *AI-assisted dictation fix note by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 *AI-assisted note on dictation in chats on other machines by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
-*AI-assisted note on busy icon buttons by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
+*AI-assisted notes on busy icon buttons and composer parts' draft panels by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 
 ### Added
 
@@ -54,6 +54,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   delegate voice workloads to peered GPU nodes.
 - Dictation in chats on other machines: a widget that shows a peer's chat can give its composer the same mic, recording
   panel and `:dictate` as a local thread, through the new `RemotePanel` and `RemoteButton` of a composer part.
+- A composer part can show a panel above the message of a new chat too: `DraftPanel` (`omfp.composer`).
 - Right-click a web address in chat to open it in your system browser or copy the link. This also works for
   plain URLs in prompts and inline code.
 - Mid-turn steering for Claude Code threads (`thread.steer` over the Agent SDK input stream with late-steer draining),

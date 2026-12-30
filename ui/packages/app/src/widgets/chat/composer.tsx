@@ -24,6 +24,7 @@ import {
   DRAFT_READS,
   DRAFT_THREAD,
   type Draft,
+  type DraftPartProps,
   type DraftThread,
   draftKey,
   EMPTY_DRAFT,
@@ -425,6 +426,7 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
   /** The message is on its way: sent, taken by a part making the thread, or in a `threads.create` still pending
    * after the part gave up. It is read-only and takes no files meanwhile. */
   const locked = creating || held;
+  const partProps: DraftPartProps = { disabled: !canSend || creating, ready: () => Promise.all(reads) };
   useSwarmCommand(swarms && !locked, launch);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const reading = reads.length > 0;
@@ -507,69 +509,70 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
     void read.then(watch.stop);
   };
   return (
-    <ChatComposer
-      slot={DRAFT_MESSAGE}
-      draft={message}
-      onDraftChange={setMessage}
-      onSend={send}
-      busy={false}
-      allowQueue={false}
-      enableInterrupt={false}
-      sendDisabled={disabled}
-      locked={locked}
-      onAttach={attach}
-      attachDisabled={locked}
-      placeholder={labels.placeholder}
-      sendLabel={labels.send}
-      sendLabelShort={labels.sendShort}
-      sendDataMode="draft"
-      inputRef={inputRef}
-      formData={{ "data-draft": "true", "data-workspace-id": draft.workspaceId }}
-      before={
-        <>
-          {draft.harness && (
-            <p
-              className="omfp-account"
-              data-testid="draft-account"
-              data-access={draft.harness.identity.access}
-              title={`${strings.shell.header.profileName(draft.harness.identity)} · ${strings.shell.header.profileInfo(draft.harness.identity)}`}
-            >
-              <strong>{strings.shell.header.profileName(draft.harness.identity)}</strong>{" "}
-              <span className="omfp-account__meta">{strings.shell.header.profileInfo(draft.harness.identity)}</span>
-            </p>
-          )}
-          <SendStatus
-            waiting={creating ? (reading ? labels.preparing : labels.starting) : reading ? text.reading : undefined}
-            reminder={checkFirst && !creating ? text.checkThreads : undefined}
-            notice={blank || canSend ? undefined : connected && !draft.harness ? labels.needAccount : text.unavailable}
-          />
-        </>
-      }
-      belowAttachments={<ReferencePreview text={message.text} />}
-      lead={<DraftSwitcher key={draft.workspaceId} draft={draft} />}
-      extraActions={
-        <>
-          {extras.reference}
-          {parts.map((part) =>
-            part.DraftButton === undefined ? null : (
-              <part.DraftButton key={part.id} disabled={!canSend || creating} ready={() => Promise.all(reads)} />
-            ),
-          )}
-        </>
-      }
-      wrapInput={extras.wrapInput}
-      {...(extras.ghostOverlay === undefined ? {} : { ghostOverlay: extras.ghostOverlay })}
-      hasGhost={extras.word.ghost !== undefined}
-      onAcceptGhost={(space, onChange) => extras.word.accept(space, onChange)}
-      completionsOpen={extras.completions.open}
-      onKeyDownIntercept={extras.onKeyDownIntercept}
-      onTyped={extras.typed}
-      onSelect={extras.onSelect}
-      onFocusChange={(focused) => {
-        if (!focused) extras.word.dismiss();
-      }}
-      onLeave={leave}
-    />
+    <>
+      {parts.map((part) => part.DraftPanel && <part.DraftPanel key={part.id} {...partProps} />)}
+      <ChatComposer
+        slot={DRAFT_MESSAGE}
+        draft={message}
+        onDraftChange={setMessage}
+        onSend={send}
+        busy={false}
+        allowQueue={false}
+        enableInterrupt={false}
+        sendDisabled={disabled}
+        locked={locked}
+        onAttach={attach}
+        attachDisabled={locked}
+        placeholder={labels.placeholder}
+        sendLabel={labels.send}
+        sendLabelShort={labels.sendShort}
+        sendDataMode="draft"
+        inputRef={inputRef}
+        formData={{ "data-draft": "true", "data-workspace-id": draft.workspaceId }}
+        before={
+          <>
+            {draft.harness && (
+              <p
+                className="omfp-account"
+                data-testid="draft-account"
+                data-access={draft.harness.identity.access}
+                title={`${strings.shell.header.profileName(draft.harness.identity)} · ${strings.shell.header.profileInfo(draft.harness.identity)}`}
+              >
+                <strong>{strings.shell.header.profileName(draft.harness.identity)}</strong>{" "}
+                <span className="omfp-account__meta">{strings.shell.header.profileInfo(draft.harness.identity)}</span>
+              </p>
+            )}
+            <SendStatus
+              waiting={creating ? (reading ? labels.preparing : labels.starting) : reading ? text.reading : undefined}
+              reminder={checkFirst && !creating ? text.checkThreads : undefined}
+              notice={
+                blank || canSend ? undefined : connected && !draft.harness ? labels.needAccount : text.unavailable
+              }
+            />
+          </>
+        }
+        belowAttachments={<ReferencePreview text={message.text} />}
+        lead={<DraftSwitcher key={draft.workspaceId} draft={draft} />}
+        extraActions={
+          <>
+            {extras.reference}
+            {parts.map((part) => part.DraftButton && <part.DraftButton key={part.id} {...partProps} />)}
+          </>
+        }
+        wrapInput={extras.wrapInput}
+        {...(extras.ghostOverlay === undefined ? {} : { ghostOverlay: extras.ghostOverlay })}
+        hasGhost={extras.word.ghost !== undefined}
+        onAcceptGhost={(space, onChange) => extras.word.accept(space, onChange)}
+        completionsOpen={extras.completions.open}
+        onKeyDownIntercept={extras.onKeyDownIntercept}
+        onTyped={extras.typed}
+        onSelect={extras.onSelect}
+        onFocusChange={(focused) => {
+          if (!focused) extras.word.dismiss();
+        }}
+        onLeave={leave}
+      />
+    </>
   );
 }
 
