@@ -12,8 +12,10 @@ no HuggingFace token, at most eight speakers): its MLX conversion through `mlx-a
 the original weights through `transformers` + torch on CUDA/ROCm. It takes seconds per hour of audio, so
 it runs before Whisper. `pyannote/speaker-diarization-community-1` remains for what Nemotron cannot
 serve (more than eight requested speakers, or no Nemotron runtime installed) and when it is the configured
-model; it runs in parallel with Whisper (on CUDA with >= 7.5 GB VRAM, otherwise on CPU, with an automatic
-out-of-memory fallback).
+model. It runs on CUDA with >= 7.5 GB VRAM, otherwise on the CPU, with an automatic out-of-memory fallback.
+
+Whisper on CUDA runs through CTranslate2, which cannot use GPU memory that PyTorch holds. A diarization model
+therefore borrows the GPU for its run only, and on a card under 12 GB pyannote finishes before Whisper starts.
 
 HuggingFace tokens for the gated pyannote models are resolved only when pyannote runs, from:
   1. `HF_TOKEN` environment variable
@@ -29,6 +31,7 @@ import argparse
 from concurrent.futures import Future, ThreadPoolExecutor
 import contextlib
 from dataclasses import asdict, dataclass
+import gc
 import hashlib
 import importlib.util
 import json
@@ -59,6 +62,10 @@ DEFAULT_HF_RAGEVEIL_PATH = "huggingface.co/doma@doma.dev/Big_Token_Doma"
 DIARIZATION_SAMPLE_RATE = 16000
 # How far from a speaker turn recognised speech may lie and still belong to it (see `align_segments`).
 NEAREST_TURN_SECONDS = 1.0
+# Below this much VRAM pyannote stays on the CPU, next to Whisper on the GPU.
+PYANNOTE_GPU_MIN_VRAM_MB = 7_500
+# From this much VRAM on, pyannote and Whisper large-v3 fit on the GPU together (see `pyannote_schedule`).
+SHARED_GPU_MIN_VRAM_MB = 12_000
 
 # Map MLX repo IDs to the equivalent full OpenAI Whisper checkpoint for CUDA/ROCm peers.
 MLX_TO_CUDA_MODEL_ALIASES: dict[str, str] = {
@@ -505,6 +512,40 @@ def needs_speaker_recount(turns: Sequence[SpeakerTurn], num_speakers: int | None
     A caller who states the speaker count has settled the question.
     """
     return num_speakers is None and len({turn.speaker for turn in turns}) >= NEMOTRON_CROWDED_SPEAKERS
+
+
+PyannoteSchedule = Literal["with-whisper", "before-whisper"]
+
+
+def pyannote_schedule(gpu: GpuInfo) -> PyannoteSchedule:
+    """Whether pyannote may run while Whisper transcribes, or must finish and free the GPU first.
+
+    Whisper runs through CTranslate2, which cannot use memory PyTorch has taken, and the two together need
+    more than a small card has. On a CUDA/ROCm card large enough for pyannote but under
+    `SHARED_GPU_MIN_VRAM_MB`, pyannote goes first. Elsewhere they run together: on a large card, on unified
+    memory, and when pyannote is on the CPU anyway (a card under `PYANNOTE_GPU_MIN_VRAM_MB`).
+    """
+    if gpu.backend not in ("cuda", "rocm") or gpu.vram_mb is None:
+        return "with-whisper"
+    if PYANNOTE_GPU_MIN_VRAM_MB <= gpu.vram_mb < SHARED_GPU_MIN_VRAM_MB:
+        return "before-whisper"
+    return "with-whisper"
+
+
+def release_torch_memory() -> None:
+    """Give back the GPU memory PyTorch keeps cached after its tensors are freed.
+
+    Another allocator on the same GPU (CTranslate2 for Whisper, any other program) cannot use those blocks
+    until PyTorch lets go of them. Does nothing in a process that has not imported torch.
+    """
+    gc.collect()
+    torch = sys.modules.get("torch")
+    if torch is None:
+        return
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
 
 
 def _module_available(name: str) -> bool:
@@ -1015,62 +1056,112 @@ class WhisperMlxEngine:
         # Prefer faster-whisper (CTranslate2 CUDA) — fits full large-v3 in ~2.5-3.2 GB VRAM on old GPUs.
         try:
             from faster_whisper import WhisperModel  # type: ignore[import-not-found]
-
-            compute_type = select_cuda_compute_type(gpu.vram_mb, gpu.compute_capability)
-            cache_key = (model, compute_type)
-            with self._whisper_lock:
-                fw_model = self._faster_whisper_models.get(cache_key)
-                if fw_model is None:
-                    print(
-                        f"  [whisper:cuda] Loading faster-whisper {model} ({compute_type}) on {gpu.name}...",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    fw_model = WhisperModel(model, device="cuda", compute_type=compute_type)
-                    self._faster_whisper_models[cache_key] = fw_model
-
-            print(f"  [whisper:cuda] Transcribing with {model}...", file=sys.stderr, flush=True)
-            seg_iter, info = fw_model.transcribe(
+        except ImportError:
+            return self._run_whisper_torch_gpu(
                 audio_path,
+                model=model,
+                word_level=word_level,
                 language=language,
                 task=task,
-                condition_on_previous_text=False,
-                hallucination_silence_threshold=1.0,
-                word_timestamps=word_level,
-                vad_filter=True,
+                gpu=gpu,
             )
-            segments: list[dict[str, Any]] = []
-            text_parts: list[str] = []
-            for seg in seg_iter:
-                item: dict[str, Any] = {
-                    "start": float(seg.start),
-                    "end": float(seg.end),
-                    "text": str(seg.text),
-                }
-                if word_level and getattr(seg, "words", None):
-                    item["words"] = [
-                        {"start": float(w.start), "end": float(w.end), "word": str(w.word)} for w in seg.words
-                    ]
-                segments.append(item)
-                if seg.text.strip():
-                    text_parts.append(seg.text.strip())
-            self.whisper_loaded_models.add(model)
-            return {
-                "language": getattr(info, "language", None) or language,
-                "text": " ".join(text_parts),
-                "segments": segments,
-            }
-        except ImportError:
-            pass
 
-        return self._run_whisper_torch_gpu(
+        # A GPU shared with a desktop or another job can lack the memory its size promises: when the
+        # preferred precision does not fit, everything this worker holds is released and the smaller one tried.
+        preferred = select_cuda_compute_type(gpu.vram_mb, gpu.compute_capability)
+        compute_types = [preferred] if preferred == "int8_float16" else [preferred, "int8_float16"]
+        # A precision an earlier request settled on for lack of memory is used again without a new attempt.
+        resident = [kind for kind in compute_types if (model, kind) in self._faster_whisper_models]
+        attempts = compute_types[compute_types.index(resident[0]) :] if resident else compute_types
+        for compute_type in attempts:
+            try:
+                return self._transcribe_faster_whisper(
+                    WhisperModel,
+                    audio_path,
+                    model=model,
+                    compute_type=compute_type,
+                    word_level=word_level,
+                    language=language,
+                    task=task,
+                    gpu=gpu,
+                )
+            except RuntimeError as exc:
+                if "out of memory" not in str(exc).lower():
+                    raise
+                with self._whisper_lock:
+                    self._faster_whisper_models.clear()
+                self.whisper_loaded_models.discard(model)
+                release_torch_memory()
+                if compute_type == compute_types[-1]:
+                    raise WhisperWorkerError(
+                        "gpu_out_of_memory",
+                        f"Whisper {model} ran out of GPU memory on {gpu.name} as {compute_type}, the smallest "
+                        "precision this worker uses, after it released every other model it held. Another "
+                        "program is using the GPU: free it or send the recording to another GPU worker. "
+                        "No transcript was produced.",
+                    ) from exc
+                print(
+                    f"  [whisper:cuda] GPU out of memory as {compute_type}; retrying as {compute_types[-1]}...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+        raise AssertionError("unreachable: the last precision either returns or raises")
+
+    def _transcribe_faster_whisper(
+        self,
+        whisper_model_class: Any,
+        audio_path: str,
+        *,
+        model: str,
+        compute_type: str,
+        word_level: bool,
+        language: str | None,
+        task: str,
+        gpu: GpuInfo,
+    ) -> dict[str, Any]:
+        cache_key = (model, compute_type)
+        with self._whisper_lock:
+            fw_model = self._faster_whisper_models.get(cache_key)
+            if fw_model is None:
+                print(
+                    f"  [whisper:cuda] Loading faster-whisper {model} ({compute_type}) on {gpu.name}...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                fw_model = whisper_model_class(model, device="cuda", compute_type=compute_type)
+                self._faster_whisper_models[cache_key] = fw_model
+
+        print(f"  [whisper:cuda] Transcribing with {model}...", file=sys.stderr, flush=True)
+        seg_iter, info = fw_model.transcribe(
             audio_path,
-            model=model,
-            word_level=word_level,
             language=language,
             task=task,
-            gpu=gpu,
+            condition_on_previous_text=False,
+            hallucination_silence_threshold=1.0,
+            word_timestamps=word_level,
+            vad_filter=True,
         )
+        segments: list[dict[str, Any]] = []
+        text_parts: list[str] = []
+        for seg in seg_iter:
+            item: dict[str, Any] = {
+                "start": float(seg.start),
+                "end": float(seg.end),
+                "text": str(seg.text),
+            }
+            if word_level and getattr(seg, "words", None):
+                item["words"] = [
+                    {"start": float(w.start), "end": float(w.end), "word": str(w.word)} for w in seg.words
+                ]
+            segments.append(item)
+            if seg.text.strip():
+                text_parts.append(seg.text.strip())
+        self.whisper_loaded_models.add(model)
+        return {
+            "language": getattr(info, "language", None) or language,
+            "text": " ".join(text_parts),
+            "segments": segments,
+        }
 
     def _run_whisper_torch_gpu(
         self,
@@ -1172,17 +1263,17 @@ class WhisperMlxEngine:
         # On older < 7.5 GB VRAM CUDA/ROCm laptop GPUs, keep pyannote on CPU so it runs in parallel
         # with Whisper large-v3 on the GPU without triggering CUDA OOM.
         if gpu.backend in ("cuda", "rocm") and torch.cuda.is_available():
-            if gpu.vram_mb is None or gpu.vram_mb >= 7_500:
+            if gpu.vram_mb is None or gpu.vram_mb >= PYANNOTE_GPU_MIN_VRAM_MB:
                 return "cuda"
         return "cpu"
 
-    def _get_pyannote_pipeline(self, model_id: str, hf_token: str, gpu: GpuInfo) -> Any:
+    def _get_pyannote_pipeline(self, model_id: str, hf_token: str) -> Any:
+        """The pipeline, loaded once and kept off the GPU; a run borrows its device (`_run_diarization`)."""
         with self._pyannote_lock:
             cached = self._pyannote_pipelines.get(model_id)
             if cached is not None:
                 return cached
             try:
-                import torch  # type: ignore[import-not-found]
                 from pyannote.audio import Pipeline  # type: ignore[import-not-found]
             except ImportError as exc:
                 raise DependencyError(
@@ -1190,10 +1281,8 @@ class WhisperMlxEngine:
                     "Install it on your GPU worker (`pip install pyannote-audio`)."
                 ) from exc
 
-            device_name = self._choose_pyannote_device(gpu)
-            print(f"  [diarize] Loading pyannote pipeline {model_id} on {device_name}...", file=sys.stderr, flush=True)
+            print(f"  [diarize] Loading pyannote pipeline {model_id}...", file=sys.stderr, flush=True)
             pipeline = Pipeline.from_pretrained(model_id, token=hf_token)
-            pipeline.to(torch.device(device_name))
             self._pyannote_pipelines[model_id] = pipeline
             return pipeline
 
@@ -1216,22 +1305,29 @@ class WhisperMlxEngine:
 
         print("  [diarize] Loading audio via ffmpeg...", file=sys.stderr, flush=True)
         audio_data = load_audio_as_waveform(audio_path)
-        pipeline = self._get_pyannote_pipeline(diarization_model, hf_token, gpu)
-        print("  [diarize] Running speaker diarization...", file=sys.stderr, flush=True)
-        try:
-            output = pipeline(audio_data, num_speakers=num_speakers)
-        except RuntimeError as exc:
-            # Graceful fallback for older GPUs that OOM when Whisper and pyannote share VRAM.
-            if "out of memory" in str(exc).lower():
-                import torch  # type: ignore[import-not-found]
+        pipeline = self._get_pyannote_pipeline(diarization_model, hf_token)
+        import torch  # type: ignore[import-not-found]
 
+        device_name = self._choose_pyannote_device(gpu)
+        print(f"  [diarize] Running speaker diarization on {device_name}...", file=sys.stderr, flush=True)
+        pipeline.to(torch.device(device_name))
+        try:
+            try:
+                output = pipeline(audio_data, num_speakers=num_speakers)
+            except RuntimeError as exc:
+                # Graceful fallback for a GPU that another model or program has filled.
+                if device_name == "cpu" or "out of memory" not in str(exc).lower():
+                    raise
                 print("  [diarize] GPU OOM detected; retrying pyannote on CPU...", file=sys.stderr, flush=True)
                 pipeline.to(torch.device("cpu"))
-                if torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+                device_name = "cpu"
+                release_torch_memory()
                 output = pipeline(audio_data, num_speakers=num_speakers)
-            else:
-                raise
+        finally:
+            # The pipeline is not left on the GPU: Whisper and other programs get the memory back.
+            if device_name != "cpu":
+                pipeline.to(torch.device("cpu"))
+            release_torch_memory()
 
         diarization = getattr(output, "speaker_diarization", output)
 
@@ -1336,10 +1432,10 @@ class WhisperMlxEngine:
         with self._nemotron_lock:
             loaded = self._nemotron_models.get(("transformers", model_id))
             if loaded is None:
-                device = self._choose_torch_device()
-                print(f"  [diarize] Loading {model_id} with transformers on {device}...", file=sys.stderr, flush=True)
+                print(f"  [diarize] Loading {model_id} with transformers...", file=sys.stderr, flush=True)
                 processor = AutoProcessor.from_pretrained(model_id)
-                model = AutoModelForAudioFrameClassification.from_pretrained(model_id).to(device)
+                # Kept on the CPU between requests; a run borrows the GPU below.
+                model = AutoModelForAudioFrameClassification.from_pretrained(model_id)
                 model.eval()
                 loaded = (processor, model)
                 self._nemotron_models[("transformers", model_id)] = loaded
@@ -1354,18 +1450,30 @@ class WhisperMlxEngine:
                 logits = model(**inputs).logits
             return processor.extract_speaker_dict(logits, inputs.attention_mask)[0]
 
-        print("  [diarize] Running Nemotron 3 Diarization...", file=sys.stderr, flush=True)
+        device = self._choose_torch_device()
+        print(f"  [diarize] Running Nemotron 3 Diarization on {device}...", file=sys.stderr, flush=True)
+        model.to(device)
         try:
-            segments = infer()
-        except RuntimeError as exc:
-            # A GPU still holding Whisper can run out of memory; the model is small enough for the CPU.
-            if "out of memory" not in str(exc).lower():
-                raise
-            print("  [diarize] GPU OOM detected; retrying Nemotron 3 Diarization on CPU...", file=sys.stderr, flush=True)
-            model.to("cpu")
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-            segments = infer()
+            try:
+                segments = infer()
+            except RuntimeError as exc:
+                # A GPU still holding Whisper can run out of memory; the model is small enough for the CPU.
+                if device == "cpu" or "out of memory" not in str(exc).lower():
+                    raise
+                print(
+                    "  [diarize] GPU OOM detected; retrying Nemotron 3 Diarization on CPU...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                model.to("cpu")
+                device = "cpu"
+                release_torch_memory()
+                segments = infer()
+        finally:
+            # Whisper runs next through CTranslate2, which cannot use memory PyTorch still holds.
+            if device != "cpu":
+                model.to("cpu")
+            release_torch_memory()
         return [
             (float(segment["Start"]), float(segment["End"]), f"SPEAKER_{int(segment['Speaker']):02d}")
             for segment in segments
@@ -1438,11 +1546,12 @@ class WhisperMlxEngine:
         required: bool,
         run_whisper: Callable[[], dict[str, Any]],
     ) -> tuple[list[tuple[float, float, str]] | None, dict[str, Any]]:
-        """Diarize with pyannote while Whisper transcribes.
+        """Diarize with pyannote while Whisper transcribes, or before it on a small GPU (`pyannote_schedule`).
 
         A required diarization that fails ends the request with its cause. An optional one (a recount) is
         given up, and the transcript is kept: the turns come back as None.
         """
+        together = pyannote_schedule(gpu) == "with-whisper"
         with ThreadPoolExecutor(max_workers=2) as pool:
             diarize_future: Future[list[tuple[float, float, str]]] = pool.submit(
                 self._run_diarization,
@@ -1452,7 +1561,8 @@ class WhisperMlxEngine:
                 num_speakers=num_speakers,
                 gpu=gpu,
             )
-            whisper_future: Future[dict[str, Any]] = pool.submit(run_whisper)
+            if together:
+                whisper_future: Future[dict[str, Any]] = pool.submit(run_whisper)
 
             turns: list[tuple[float, float, str]] | None
             try:
@@ -1481,6 +1591,9 @@ class WhisperMlxEngine:
                 )
                 turns = None
 
+            if not together:
+                # pyannote has finished and freed the GPU; a failed optional recount still gets its transcript.
+                whisper_future = pool.submit(run_whisper)
             return turns, whisper_future.result()
 
     def transcribe(

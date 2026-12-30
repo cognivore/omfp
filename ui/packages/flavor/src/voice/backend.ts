@@ -1,6 +1,6 @@
 /**
  * Local GPU Whisper backend client and single-node HTTP/subprocess runner (DMN-2120..DMN-2122,
- * DMN-2124, DMN-2128, DMN-2129).
+ * DMN-2124, DMN-2128, DMN-2130, DMN-2131).
  *
  * Supported local GPU backends:
  * 1. **Apple Silicon MacBook (`darwin/arm64`)**: `mlx-whisper` (`mlx-community/whisper-large-v3-mlx`) + optional

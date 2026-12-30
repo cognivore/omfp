@@ -1,6 +1,6 @@
 /**
  * Shared types and defaults for OMFP's opt-in GPU-pooled Whisper speech-to-text and speaker diarization
- * (`@omfp/flavor`'s `voice` part, DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-559, AGT-560, UI-2170..UI-2172).
+ * (`@omfp/flavor`'s `voice` part, DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2130, DMN-2131, AGT-559, AGT-560, UI-2170..UI-2172).
  *
  * Inference runs strictly on GPU nodes — Apple Silicon MLX MacBooks (`mlx-community/whisper-large-v3-mlx`) and
  * CUDA/ROCm GPU peers (`large-v3`, `~/whisper-mlx` style) — pooled across reachable OMFP buddy peers and configured

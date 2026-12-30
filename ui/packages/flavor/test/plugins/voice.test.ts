@@ -1,7 +1,7 @@
 /**
  * Tests for `@omfp/flavor`'s opt-in GPU-pooled Whisper voice recognition, multi-GPU peer scheduling,
  * chunked async job RPCs, Nemotron/pyannote speaker diarization, and `transcribe_audio` agent tool
- * (DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-559, AGT-560).
+ * (DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2130, DMN-2131, AGT-559, AGT-560).
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -373,7 +373,7 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     expect(cpuStatus.reason).toContain("CPU-only");
   });
 
-  // spec: DMN-2128, DMN-2129, AGT-560
+  // spec: DMN-2128, DMN-2130, AGT-560
   test("configures Nemotron 3 Diarization by default and keeps what a worker reports about its diarizer", async () => {
     expect(DEFAULT_DIARIZATION_MODEL).toBe("nvidia/Nemotron-3-Diarization");
     expect(FALLBACK_DIARIZATION_MODEL).toBe("pyannote/speaker-diarization-community-1");
@@ -462,7 +462,7 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     ).toBeUndefined();
   });
 
-  // spec: DMN-2124, DMN-2129
+  // spec: DMN-2124, DMN-2130
   test("remote GPU HTTP endpoint authenticates with bearer token and uploads workspace audio bytes", async () => {
     const dir = makeTempDir("omfp-whisper-remote-");
     const audioPath = join(dir, "standup.m4a");
@@ -709,7 +709,7 @@ describe("VoicePeerPool multi-GPU load balancing, diarization preference, and fa
     expect(diarized.worker?.backend).toBe("mlx");
   });
 
-  // spec: DMN-2124, DMN-2129
+  // spec: DMN-2124, DMN-2130
   test("fails over automatically when a GPU peer returns 503 or lacks HF token during diarization", async () => {
     const failingCuda = fakeWhisperServer({
       backend: "cuda",
@@ -1124,7 +1124,7 @@ export default (ctx) => {
     expect(runText).toContain("Worker: septnesis");
   });
 
-  // spec: DMN-2121, DMN-2128, DMN-2129
+  // spec: DMN-2121, DMN-2128, DMN-2130, DMN-2131
   test("real Python whisper_mlx_worker.py enforces GPU-only execution and passes its unit suite", async () => {
     const pyTestDir = new URL(".", import.meta.url).pathname;
     const proc = Bun.spawn(["python3", "-B", "-m", "unittest", "discover", "-s", pyTestDir, "-p", "test_*.py"], {

@@ -1,6 +1,6 @@
 /**
  * Opt-in GPU-pooled Whisper voice recognition and Nemotron/pyannote speaker diarization (`@omfp/flavor`'s `voice`
- * part, DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-559, AGT-560, UI-2170..UI-2172).
+ * part, DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2130, DMN-2131, AGT-559, AGT-560, UI-2170..UI-2172).
  *
  * Off by default. Opt in from `~/.config/omfp/init.ts` with `ctx.plugin(flavor, { voice: true })` (or a
  * {@link VoiceOptions} object such as `{ local: false }` on CPU-only Dune) or standalone `ctx.plugin(voicePlugin, ...)`.

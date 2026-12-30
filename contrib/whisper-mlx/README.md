@@ -21,12 +21,18 @@ delegate strictly to GPU peers.
   (`mlx-community/Nemotron-3-Diarization`) through `mlx-audio`; CUDA/ROCm peers load the original weights through
   `transformers` with torch. It needs seconds per hour of audio, so it runs before Whisper. Speaker turns get
   deterministic speaker names alongside speaker IDs.
-- **pyannote for what Nemotron cannot serve**: `pyannote/speaker-diarization-community-1` runs in parallel with
-  Whisper (decoding audio via `ffmpeg` to bypass `torchcodec`, on CPU when GPU VRAM is `< 7.5 GB`, with an automatic
-  CUDA OOM fallback) when `numSpeakers` exceeds 8, when the worker has no Nemotron runtime, when it is the
+- **pyannote for what Nemotron cannot serve**: `pyannote/speaker-diarization-community-1` runs (decoding audio via
+  `ffmpeg` to bypass `torchcodec`, on CPU when GPU VRAM is `< 7.5 GB`, with an automatic CUDA OOM fallback) when
+  `numSpeakers` exceeds 8, when the worker has no Nemotron runtime, when it is the
   configured `diarizationModel`, and to recount a recording in which Nemotron detects six or more speakers (its
   speakers are used if it finds more than 8). Every result names the model that labelled the speakers
   (`diarizationModel`, `diarizationRuntime`) and why pyannote stepped in (`diarizationFallback`).
+- **One model on a small GPU at a time**: Whisper runs through CTranslate2 on CUDA, which cannot use memory that
+  PyTorch has cached. A diarization model therefore borrows the GPU for its run only: it is kept on the CPU
+  between requests, and its cached GPU memory is released when the run ends. On a CUDA/ROCm card of 7.5 GB to
+  under 12 GB (an 8 GB laptop GPU), pyannote finishes before Whisper starts instead of running beside it. If
+  Whisper still runs out of GPU memory because another program holds it, the worker releases what it holds and
+  retries once as `int8_float16`, then fails with `gpu_out_of_memory` so the pool can try another worker.
 
 ### Why both models
 

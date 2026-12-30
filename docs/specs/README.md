@@ -101,7 +101,7 @@ which remain in git history; a row kept its old ID when the behavior stayed the 
   UI-186, UI-188, UI-531, UI-533, UI-999 and UI-1315..UI-1318 belonged to the retired undocumented Codex Live voice
   backend, replaced by opt-in MacBook Whisper MLX voice recognition and diarization. DMN-2123 made pyannote the only
   diarizer and AGT-556 left `transcribe_audio` undiarized unless asked; their replacements diarize with Nemotron 3 by
-  default.
+  default. DMN-2129 ran pyannote alongside Whisper on every GPU.
 - One observable behavior per row: ideally ≤300 characters, never over 600. A row states what a user, window, agent,
   widget or script can observe (UI, protocol shapes and errors, files, CLI flags, config keys, user-facing strings,
   limits) and may name public API. It leaves out source paths and internal identifiers (code doc comments hold them),

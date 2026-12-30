@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -13,7 +14,9 @@ import tempfile
 import textwrap
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -757,6 +760,279 @@ class TestNemotronDiarization(unittest.TestCase):
             nothing = FakeEnvironment(nemotron=None, pyannote=False)
             self.assertFalse(worker.check_diarization_ready(backend="cuda", environment=nothing, env={}, home=home))
             self.assertIsNone(worker.diarization_runtime(backend="cuda", environment=nothing))
+
+
+def fake_torch(events: list[str], *, cuda: bool = True) -> types.ModuleType:
+    """A torch whose device moves and cache releases are recorded instead of performed."""
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(
+        is_available=lambda: cuda,
+        empty_cache=lambda: events.append("cuda.empty_cache"),
+    )
+    torch.backends = types.SimpleNamespace(mps=types.SimpleNamespace(is_available=lambda: False))
+    torch.inference_mode = contextlib.nullcontext
+    torch.device = lambda name: name
+    return torch
+
+
+class FakeNemotronModel:
+    def __init__(self, events: list[str], *, fail_on: str | None = None) -> None:
+        self.events = events
+        self.device = "cpu"
+        self.dtype = "float32"
+        self.fail_on = fail_on
+
+    def to(self, device: str) -> "FakeNemotronModel":
+        self.events.append(f"nemotron.to({device})")
+        self.device = device
+        return self
+
+    def eval(self) -> "FakeNemotronModel":
+        return self
+
+    def __call__(self, **_inputs: object) -> object:
+        self.events.append(f"nemotron runs on {self.device}")
+        if self.device == self.fail_on:
+            raise RuntimeError("CUDA out of memory. Tried to allocate 1.20 GiB")
+        return types.SimpleNamespace(logits="logits")
+
+
+class FakeNemotronInputs(dict):
+    attention_mask = "mask"
+
+    def to(self, _device: str, dtype: object = None) -> "FakeNemotronInputs":
+        del dtype
+        return self
+
+
+class FakeNemotronProcessor:
+    def __call__(self, _pcm: object, sampling_rate: int) -> FakeNemotronInputs:
+        del sampling_rate
+        return FakeNemotronInputs()
+
+    def extract_speaker_dict(self, _logits: object, _mask: object) -> list[list[dict[str, object]]]:
+        return [[{"Start": 0.0, "End": 2.1, "Speaker": 0}, {"Start": 2.1, "End": 5.0, "Speaker": 1}]]
+
+
+def fake_transformers(model: FakeNemotronModel) -> types.ModuleType:
+    transformers = types.ModuleType("transformers")
+    transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=lambda _id: FakeNemotronProcessor())
+    transformers.AutoModelForAudioFrameClassification = types.SimpleNamespace(from_pretrained=lambda _id: model)
+    return transformers
+
+
+class FakePyannotePipeline:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.device = "cpu"
+
+    def to(self, device: str) -> "FakePyannotePipeline":
+        self.events.append(f"pyannote.to({device})")
+        self.device = device
+        return self
+
+    def __call__(self, _audio: object, num_speakers: int | None = None) -> object:
+        del num_speakers
+        self.events.append(f"pyannote runs on {self.device}")
+        turn = types.SimpleNamespace
+        tracks = [(turn(start=0.0, end=2.1), None, "SPEAKER_00"), (turn(start=2.1, end=5.0), None, "SPEAKER_01")]
+        return types.SimpleNamespace(itertracks=lambda yield_label: tracks)
+
+
+def fake_pyannote(pipeline: FakePyannotePipeline) -> dict[str, types.ModuleType]:
+    package = types.ModuleType("pyannote")
+    audio = types.ModuleType("pyannote.audio")
+    audio.Pipeline = types.SimpleNamespace(from_pretrained=lambda _id, token: pipeline)
+    package.audio = audio
+    return {"pyannote": package, "pyannote.audio": audio}
+
+
+RTX_2070_SUPER = worker.GpuInfo(
+    available=True, backend="cuda", name="NVIDIA GeForce RTX 2070 SUPER", vram_mb=8192, compute_capability="7.5"
+)
+
+
+class TestSharedGpuMemory(unittest.TestCase):
+    """Whisper (CTranslate2) cannot use GPU memory that PyTorch holds, so diarizers must hand the GPU back."""
+
+    def _whisper(self, events: list[str]) -> object:
+        def whisper(_path: str, **_kw: object) -> dict[str, object]:
+            events.append("whisper")
+            return {
+                "language": "en",
+                "text": "Hello everyone. Let us begin.",
+                "segments": [
+                    {"start": 0.0, "end": 2.0, "text": " Hello everyone."},
+                    {"start": 2.2, "end": 4.5, "text": " Let us begin."},
+                ],
+            }
+
+        return whisper
+
+    def test_nemotron_leaves_the_gpu_before_whisper_starts(self) -> None:
+        events: list[str] = []
+        model = FakeNemotronModel(events)
+        modules = {"torch": fake_torch(events), "transformers": fake_transformers(model)}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(worker, "decode_audio_pcm", lambda _path, _rate=16000: [0.0]),
+        ):
+            audio = Path(tmp) / "meeting.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._whisper(events),
+                environment=FakeEnvironment(nemotron="transformers"),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+                gpu_info=RTX_2070_SUPER,
+            )
+            first = engine.transcribe(str(audio), diarize=True)
+            one_request = [
+                "nemotron.to(cuda)",
+                "nemotron runs on cuda",
+                "nemotron.to(cpu)",
+                "cuda.empty_cache",
+                "whisper",
+            ]
+            self.assertEqual(events, one_request)
+            self.assertEqual(len(first["speakers"]), 2)
+            # The model is kept, off the GPU, and the next request borrows the GPU again.
+            engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(events, one_request * 2)
+
+    def test_nemotron_out_of_gpu_memory_finishes_on_the_cpu_and_still_frees_the_gpu(self) -> None:
+        events: list[str] = []
+        model = FakeNemotronModel(events, fail_on="cuda")
+        modules = {"torch": fake_torch(events), "transformers": fake_transformers(model)}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(worker, "decode_audio_pcm", lambda _path, _rate=16000: [0.0]),
+        ):
+            audio = Path(tmp) / "meeting.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._whisper(events),
+                environment=FakeEnvironment(nemotron="transformers"),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+                gpu_info=RTX_2070_SUPER,
+            )
+            res = engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(
+                events,
+                [
+                    "nemotron.to(cuda)",
+                    "nemotron runs on cuda",
+                    "nemotron.to(cpu)",
+                    "cuda.empty_cache",
+                    "nemotron runs on cpu",
+                    "cuda.empty_cache",
+                    "whisper",
+                ],
+            )
+            self.assertEqual(len(res["speakers"]), 2)
+
+    def test_pyannote_shares_a_gpu_with_whisper_only_when_it_is_large(self) -> None:
+        def gpu(backend: str, vram_mb: int | None) -> worker.GpuInfo:
+            return worker.GpuInfo(available=True, backend=backend, name="gpu", vram_mb=vram_mb)
+
+        self.assertEqual(worker.pyannote_schedule(gpu("cuda", 8192)), "before-whisper")
+        self.assertEqual(worker.pyannote_schedule(gpu("rocm", 11_000)), "before-whisper")
+        self.assertEqual(worker.pyannote_schedule(gpu("cuda", 24_576)), "with-whisper")
+        # Below 7.5 GB pyannote runs on the CPU, where it competes with nothing; so does unified memory.
+        self.assertEqual(worker.pyannote_schedule(gpu("cuda", 6144)), "with-whisper")
+        self.assertEqual(worker.pyannote_schedule(gpu("cuda", None)), "with-whisper")
+        self.assertEqual(worker.pyannote_schedule(gpu("mlx", 131_072)), "with-whisper")
+
+    def test_pyannote_on_an_8gb_gpu_runs_before_whisper_and_is_not_left_on_it(self) -> None:
+        events: list[str] = []
+        pipeline = FakePyannotePipeline(events)
+        modules = {"torch": fake_torch(events), **fake_pyannote(pipeline)}
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(worker, "load_audio_as_waveform", lambda _path, _rate=16000: {"waveform": None}),
+        ):
+            audio = Path(tmp) / "all-hands.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(
+                default_diarization_model=worker.DEFAULT_PYANNOTE_MODEL,
+                transcribe_fn=self._whisper(events),
+                environment=FakeEnvironment(pyannote=True),
+                token_resolver=lambda _p: "hf_token",
+                enforce_gpu=False,
+                gpu_info=RTX_2070_SUPER,
+            )
+            res = engine.transcribe(str(audio), diarize=True)
+            one_request = [
+                "pyannote.to(cuda)",
+                "pyannote runs on cuda",
+                "pyannote.to(cpu)",
+                "cuda.empty_cache",
+                "whisper",
+            ]
+            self.assertEqual(events, one_request)
+            self.assertEqual(res["diarizationRuntime"], "pyannote.audio")
+            engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(events, one_request * 2)
+
+    def test_whisper_out_of_gpu_memory_retries_once_in_the_smaller_precision(self) -> None:
+        loads: list[str] = []
+        events: list[str] = []
+
+        class FakeWhisperModel:
+            def __init__(self, _model: str, device: str, compute_type: str) -> None:
+                self.compute_type = compute_type
+                loads.append(f"{device}:{compute_type}")
+
+            def transcribe(self, _path: str, **_kw: object) -> tuple[list[object], object]:
+                if self.compute_type == "float16":
+                    raise RuntimeError("CUDA failed with error out of memory")
+                segment = types.SimpleNamespace(start=0.0, end=1.5, text=" Hello.", words=None)
+                return [segment], types.SimpleNamespace(language="en")
+
+        faster_whisper = types.ModuleType("faster_whisper")
+        faster_whisper.WhisperModel = FakeWhisperModel
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(sys.modules, {"faster_whisper": faster_whisper, "torch": fake_torch(events)}),
+        ):
+            audio = Path(tmp) / "note.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(enforce_gpu=False, gpu_info=RTX_2070_SUPER)
+            res = engine.transcribe(str(audio))
+            self.assertEqual(res["text"], "Hello.")
+            self.assertEqual(loads, ["cuda:float16", "cuda:int8_float16"])
+            self.assertEqual(events, ["cuda.empty_cache"])
+            # The smaller model stays for the next request; the one that did not fit is gone.
+            engine.transcribe(str(audio))
+            self.assertEqual(loads, ["cuda:float16", "cuda:int8_float16"])
+
+    def test_whisper_that_fits_in_no_precision_fails_with_the_cause(self) -> None:
+        class NeverFits:
+            def __init__(self, *_args: object, **_kw: object) -> None:
+                pass
+
+            def transcribe(self, _path: str, **_kw: object) -> tuple[list[object], object]:
+                raise RuntimeError("CUDA failed with error out of memory")
+
+        faster_whisper = types.ModuleType("faster_whisper")
+        faster_whisper.WhisperModel = NeverFits
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(sys.modules, {"faster_whisper": faster_whisper, "torch": fake_torch([])}),
+        ):
+            audio = Path(tmp) / "note.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(enforce_gpu=False, gpu_info=RTX_2070_SUPER)
+            with self.assertRaises(worker.WhisperWorkerError) as err:
+                engine.transcribe(str(audio))
+            self.assertEqual(err.exception.code, "gpu_out_of_memory")
+            self.assertIn("NVIDIA GeForce RTX 2070 SUPER", err.exception.message)
+            self.assertIn("int8_float16", err.exception.message)
+            self.assertIsInstance(err.exception.__cause__, RuntimeError)
 
 
 class TestCommandLine(unittest.TestCase):
