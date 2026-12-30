@@ -75,6 +75,7 @@ export const BUILTIN_TOOLS: Readonly<Record<string, true>> = {
   overlay_edit: true,
   omfp_thread_wait: true,
   thread_list: true,
+  thread_create: true,
   thread_rename: true,
   thread_move: true,
   omfp_card: true,

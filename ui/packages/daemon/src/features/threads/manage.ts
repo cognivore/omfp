@@ -20,6 +20,7 @@ import { movedBinding } from "../../native/profiles.ts";
 import { RpcFailure } from "../../rpc.ts";
 import { open, readRun } from "../../swarm/book.ts";
 import { approvalMode, isApprovalMode, rememberApprovalMode } from "../approvals.ts";
+import { copyStoredChoice } from "../auth/models.ts";
 import { agentJobsOf } from "../jobs.ts";
 import { hasPendingWork } from "../lifecycle.ts";
 import { messageEntry, newestSessionFile } from "../search.ts";
@@ -407,6 +408,7 @@ async function fork(k: KernelContext, raw: unknown, call: CallContext): Promise<
   // the source's.
   const creator = call.principal.kind === "agent" ? call.principal.threadId : source.id;
   rememberApprovalMode(k, thread.id, approvalMode(k, creator));
+  copyStoredChoice(k, source.id, thread.id);
   // A placeholder: a title generated from the fork's conversation may replace it.
   k.threads.update(thread.id, { title: forkTitle(source.row.title), titleSource: "placeholder" });
   await rm(staging, { recursive: true, force: true });

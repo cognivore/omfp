@@ -1,8 +1,8 @@
 /**
- * How an agent organises chats from inside one (AGT-557): `thread_list`, `thread_rename` and `thread_move`, the same
- * three tools for Pi and for native agents with OMFP tools. Each defaults to the calling thread and goes through the
- * protocol as its agent, so the daemon's own checks decide. Renaming or moving the calling thread is safe in the middle
- * of its turn: the daemon moves it once the turn settled (DMN-2126).
+ * How an agent organises chats from inside one (AGT-557): `thread_list`, `thread_create`, `thread_rename` and
+ * `thread_move`, the same tools for Pi and for native agents with OMFP tools. Each defaults to the calling thread's
+ * context and goes through the protocol as its agent, so the daemon's own checks decide. Renaming or moving the
+ * calling thread is safe in the middle of its turn: the daemon moves it once the turn settled (DMN-2126).
  */
 import { decode } from "@omfp/core";
 import { type Static, type TSchema, Type } from "typebox";
@@ -14,9 +14,14 @@ const MAX_TITLE = 200;
 /** The most threads `thread_list` shows of one workspace. */
 const MAX_LISTED = 50;
 
-const { arrayOf, num, str, struct } = decode;
+const { arrayOf, num, optional, str, struct } = decode;
 const Workspaces = struct({ workspaces: arrayOf(struct({ id: str, name: str, path: str })) });
 const Threads = struct({ threads: arrayOf(struct({ id: str, title: str, workspaceId: str, position: num })) });
+const Created = struct({
+  id: str,
+  title: str,
+  harness: optional(struct({ id: str })),
+});
 
 const exact = { additionalProperties: false } as const;
 const workspace = Type.String({ minLength: 1, maxLength: 512, description: "The workspace's name or id." });
@@ -24,6 +29,14 @@ const threadId = Type.Optional(
   Type.String({ minLength: 1, maxLength: 64, description: "The thread's id from thread_list. Default: this thread." }),
 );
 const list = Type.Object({ workspace: Type.Optional(workspace) }, exact);
+const create = Type.Object(
+  {
+    prompt: Type.String({ minLength: 1, description: "The opening message for the new thread." }),
+    title: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_TITLE, description: "Optional short title." })),
+    workspace: Type.Optional(workspace),
+  },
+  exact,
+);
 const rename = Type.Object(
   { title: Type.String({ minLength: 1, maxLength: MAX_TITLE, description: "The new title." }), threadId },
   exact,
@@ -35,8 +48,15 @@ export const threadTools = [
     name: "thread_list",
     label: "List threads",
     description:
-      "List the user's workspaces and the unarchived threads (chats) in each, in sidebar order, with the ids thread_rename and thread_move take. `thread` is this thread's id. Name a workspace to see only that one.",
+      "List the user's workspaces and the unarchived threads (chats) in each, in sidebar order, with the ids thread_create, thread_rename and thread_move take. `thread` is this thread's id. Name a workspace to see only that one.",
     parameters: list,
+  },
+  {
+    name: "thread_create",
+    label: "Create thread",
+    description:
+      "Start a new OMFP thread in this workspace (or a named workspace) with an opening prompt. Keeps the same intelligence tier (frontier stays frontier). Use this instead of shell commands when the user asks to start a new thread.",
+    parameters: create,
   },
   {
     name: "thread_rename",
@@ -79,7 +99,8 @@ export async function runThreadTool(
     await call("threads.update", { threadId, title });
     return { threadId, title };
   }
-  const wanted = name === "thread_list" ? checked(list, args) : checked(move, args);
+  const wanted =
+    name === "thread_list" ? checked(list, args) : name === "thread_create" ? checked(create, args) : checked(move, args);
   const { workspaces } = Workspaces(await call("workspaces.list", {}));
   const { threads } = Threads(await call("threads.list", {}));
   /** By id, else by name: exact first, then in any letter case when only one matches. */
@@ -113,7 +134,34 @@ export async function runThreadTool(
       }),
     };
   }
-  const { workspace: named, threadId = own } = checked(move, args);
+  if (name === "thread_create") {
+    const { prompt: rawPrompt, title: rawTitle, workspace: named } = wanted as Static<typeof create>;
+    const prompt = rawPrompt.trim();
+    if (prompt === "") throw new RpcFailure("bad_request", "The prompt is blank. Nothing changed. Give it a message.");
+    const title = rawTitle?.trim();
+    const ownWorkspaceId = threads.find((thread) => thread.id === own)?.workspaceId;
+    const target =
+      named !== undefined
+        ? find(named)
+        : workspaces.find(({ id }) => id === ownWorkspaceId) ??
+          (() => {
+            throw new RpcFailure("not_found", "Could not determine this thread's workspace. Nothing changed.");
+          })();
+    const created = Created(
+      await call("threads.create", {
+        workspace: { id: target.id },
+        prompt,
+        ...(title ? { title } : {}),
+      }),
+    );
+    return {
+      threadId: created.id,
+      title: created.title,
+      workspace: { id: target.id, name: target.name, path: target.path },
+      ...(created.harness ? { harness: created.harness.id } : {}),
+    };
+  }
+  const { workspace: named, threadId = own } = wanted as Static<typeof move>;
   const target = find(named);
   const beforeId = inside(target.id).find(({ id }) => id !== threadId)?.id;
   const there = threads.some((thread) => thread.id === threadId && thread.workspaceId === target.id);

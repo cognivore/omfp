@@ -100,6 +100,8 @@ test("listing threads and renaming one's own never ask; moving or renaming anoth
     expect(modeAsks(mode, "thread_rename", { title: "x" })).toBe(false);
     expect(modeAsks(mode, "thread_rename", { title: "x", threadId: "t2" })).toBe(true);
     expect(modeAsks(mode, "thread_move", { workspace: "beta" })).toBe(true);
+    expect(modeAsks(mode, "thread_create", { prompt: "start fresh" })).toBe(true);
   }
   expect(asked("thread_move", { workspace: "beta" })).toContain("beta");
+  expect(asked("thread_create", { prompt: "start fresh" })).toContain("start fresh");
 });

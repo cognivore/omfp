@@ -64,7 +64,8 @@ export function asked(tool: string, input: Record<string, unknown>): string {
     return `Save a revision of this workspace’s commands and panels? ${JSON.stringify(input.change ?? {})}`;
   if (tool === "palette_edit")
     return `Change this workspace’s command palette and shortcuts? ${JSON.stringify(input.change ?? {})}`;
-  if (tool === "thread_move" || tool === "thread_rename") return `${tool}: ${JSON.stringify(input)}`;
+  if (tool === "thread_create" || tool === "thread_move" || tool === "thread_rename")
+    return `${tool}: ${JSON.stringify(input)}`;
   const detail =
     "command" in input && typeof input.command === "string"
       ? input.command

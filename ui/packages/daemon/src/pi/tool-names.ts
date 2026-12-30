@@ -35,6 +35,7 @@ export const THREAD_TOOL_NAMES: readonly string[] = [
   "overlay_edit",
   "omfp_thread_wait",
   "thread_list",
+  "thread_create",
   "thread_rename",
   "thread_move",
   "omfp_eval",
