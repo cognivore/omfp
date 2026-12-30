@@ -6,8 +6,10 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import time
 import unittest
@@ -222,6 +224,44 @@ class TestAlignmentAndEngine(unittest.TestCase):
                 engine.transcribe(str(audio), diarize=True)
             self.assertEqual(err.exception.code, "hf_auth_rejected")
             self.assertNotIn("hf_super_secret", err.exception.message)
+
+
+class TestCommandLine(unittest.TestCase):
+    def test_standard_output_carries_only_the_result(self) -> None:
+        # The caller parses the worker's standard output as one JSON document, while Whisper and model
+        # libraries print progress there, from Python and from native code.
+        driver = textwrap.dedent(
+            f"""
+            import os, sys
+            sys.path.insert(0, {_PY_DIR!r})
+            import whisper_mlx_worker as worker
+
+            def chatty_whisper(_path, **_kw):
+                print("Detected language: English")
+                sys.stdout.flush()
+                os.write(1, b"native progress\\n")
+                return {{"language": "en", "text": "Hello.", "segments": [{{"start": 0.0, "end": 1.0, "text": "Hello."}}]}}
+
+            engine = worker.WhisperMlxEngine(transcribe_fn=chatty_whisper, enforce_gpu=False)
+            raise SystemExit(worker.main([sys.argv[1]], engine=engine))
+            """
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "note.wav"
+            audio.write_bytes(b"RIFF0000")
+            proc = subprocess.run(
+                [sys.executable, "-B", "-c", driver, str(audio)],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+            )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = proc.stdout.splitlines()
+        self.assertEqual(len(lines), 1, proc.stdout)
+        self.assertEqual(json.loads(lines[0])["text"], "Hello.")
+        self.assertIn("Detected language: English", proc.stderr)
+        self.assertIn("native progress", proc.stderr)
 
 
 class TestHttpServer(unittest.TestCase):

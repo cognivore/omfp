@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import Future, ThreadPoolExecutor
+import contextlib
 from dataclasses import asdict, dataclass
 import hashlib
 import json
@@ -32,7 +33,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import Any, Callable, Literal, Mapping
+from typing import IO, Any, Callable, Iterator, Literal, Mapping
 
 # --- Constants ---
 
@@ -1124,10 +1125,36 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
+@contextlib.contextmanager
+def result_channel() -> Iterator[IO[str]]:
+    """Keep the process's standard output for the one JSON document its caller parses.
+
+    Whisper and the model libraries print progress to standard output, from Python and from native code.
+    Inside the block both `sys.stdout` and file descriptor 1 lead to standard error; the yielded stream is
+    the original standard output.
+    """
+    sys.stdout.flush()
+    original_fd = os.dup(1)
+    original_stdout = sys.stdout
+    try:
+        os.dup2(2, 1)
+        sys.stdout = sys.stderr
+        with os.fdopen(original_fd, "w", encoding="utf-8", closefd=False) as channel:
+            yield channel
+    finally:
+        sys.stdout = original_stdout
+        os.dup2(original_fd, 1)
+        os.close(original_fd)
+
+
+def main(argv: list[str] | None = None, *, engine: WhisperMlxEngine | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+    with result_channel() as channel:
+        return _run_command(args, channel, engine)
 
+
+def _run_command(args: argparse.Namespace, channel: IO[str], engine: WhisperMlxEngine | None) -> int:
     if args.probe_gpu:
         gpu = detect_gpu()
         print(
@@ -1140,7 +1167,8 @@ def main(argv: list[str] | None = None) -> int:
                     "diarizationModel": args.diarization_model,
                     "diarizationReady": check_diarization_ready(args.hf_rageveil_path),
                 }
-            )
+            ),
+            file=channel,
         )
         return 0
 
@@ -1164,11 +1192,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             raise InvalidInputError("Provide an audio path or --stdin-mime.")
 
-        engine = WhisperMlxEngine(
-            default_model=args.model,
-            default_diarization_model=args.diarization_model,
-            hf_rageveil_path=args.hf_rageveil_path,
-        )
+        if engine is None:
+            engine = WhisperMlxEngine(
+                default_model=args.model,
+                default_diarization_model=args.diarization_model,
+                hf_rageveil_path=args.hf_rageveil_path,
+            )
         result = engine.transcribe(
             audio_path,
             diarize=args.diarize,
@@ -1182,7 +1211,7 @@ def main(argv: list[str] | None = None) -> int:
             hf_rageveil_path=args.hf_rageveil_path,
             seed_name=seed_name,
         )
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(result, ensure_ascii=False), file=channel)
         return 0
     except WhisperWorkerError as exc:
         print(json.dumps({"error": {"code": exc.code, "message": exc.message}}), file=sys.stderr)
