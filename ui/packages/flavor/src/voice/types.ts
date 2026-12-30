@@ -1,18 +1,31 @@
 /**
- * Shared types and defaults for OMFP's opt-in GPU-pooled Whisper speech-to-text and pyannote speaker diarization
- * (`@omfp/flavor`'s `voice` part, DMN-2120..DMN-2124, AGT-556, UI-2170..UI-2172).
+ * Shared types and defaults for OMFP's opt-in GPU-pooled Whisper speech-to-text and speaker diarization
+ * (`@omfp/flavor`'s `voice` part, DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-556, UI-2170..UI-2172).
  *
  * Inference runs strictly on GPU nodes — Apple Silicon MLX MacBooks (`mlx-community/whisper-large-v3-mlx`) and
- * CUDA/ROCm GPU peers (`large-v3`, `~/whisper-mlx` style) with optional parallel `pyannote/speaker-diarization-community-1`
- * speaker diarization — pooled across reachable OMFP buddy peers and configured GPU HTTP workers. CPU-only hosts
- * (such as Dune with `local: false`) delegate exclusively to GPU peers and never run Whisper locally.
+ * CUDA/ROCm GPU peers (`large-v3`, `~/whisper-mlx` style) — pooled across reachable OMFP buddy peers and configured
+ * GPU HTTP workers. Speakers are diarized with NVIDIA Nemotron 3 Diarization, with
+ * `pyannote/speaker-diarization-community-1` for what Nemotron cannot serve. CPU-only hosts (such as Dune with
+ * `local: false`) delegate exclusively to GPU peers and never run Whisper locally.
  */
 
 /** Default Whisper model: the latest and largest full Whisper model (1.55B parameters, 32 decoder layers). */
 export const DEFAULT_WHISPER_MODEL = "mlx-community/whisper-large-v3-mlx";
 
-/** Default pyannote speaker diarization pipeline (`~/whisper-mlx/diarize.py` style). */
-export const DEFAULT_DIARIZATION_MODEL = "pyannote/speaker-diarization-community-1";
+/**
+ * Default speaker diarization model: NVIDIA Nemotron 3 Diarization (open weights, no HuggingFace token, at most
+ * {@link NEMOTRON_MAX_SPEAKERS} speakers). Workers load its `mlx-community` conversion on Apple Silicon.
+ */
+export const DEFAULT_DIARIZATION_MODEL = "nvidia/Nemotron-3-Diarization";
+
+/**
+ * pyannote pipeline a worker uses when Nemotron cannot serve a request (more speakers than it tracks, or no
+ * Nemotron runtime installed); also selectable as `diarizationModel` (`~/whisper-mlx/diarize.py` style).
+ */
+export const FALLBACK_DIARIZATION_MODEL = "pyannote/speaker-diarization-community-1";
+
+/** Most speakers Nemotron 3 Diarization tells apart in one recording. */
+export const NEMOTRON_MAX_SPEAKERS = 8;
 
 /** Default Rageveil secret path storing the HuggingFace token used for gated pyannote models. */
 export const DEFAULT_HF_TOKEN_RAGEVEIL_PATH = "huggingface.co/doma@doma.dev/Big_Token_Doma";
@@ -110,7 +123,11 @@ export interface VoicePeerStatus {
 export interface VoiceOptions {
   /** Whisper model repo or local path; default {@link DEFAULT_WHISPER_MODEL} (`OMFP_WHISPER_MODEL`). */
   readonly model?: string;
-  /** pyannote diarization pipeline repo; default {@link DEFAULT_DIARIZATION_MODEL}. */
+  /**
+   * Diarization model repo or local path; default {@link DEFAULT_DIARIZATION_MODEL}
+   * (`OMFP_WHISPER_DIARIZATION_MODEL`). A pyannote pipeline such as {@link FALLBACK_DIARIZATION_MODEL} makes
+   * pyannote the engine for every request.
+   */
   readonly diarizationModel?: string;
   /** Rageveil secret path for the HuggingFace token (diarization); default {@link DEFAULT_HF_TOKEN_RAGEVEIL_PATH}. */
   readonly hfTokenRageveilPath?: string;
@@ -173,10 +190,23 @@ export interface TranscribeSegment {
   readonly speaker?: string;
 }
 
+/** Why a worker diarized with pyannote although Nemotron 3 Diarization was the configured model. */
+export interface VoiceDiarizationFallback {
+  readonly requestedModel: string;
+  /** `speaker_limit` or `runtime_missing` today; other workers may report further reasons. */
+  readonly reason: string;
+  /** The worker's explanation, ready to show. */
+  readonly message: string;
+}
+
 /** Structured result returned by the Whisper backend/pool, `voice.transcribe`, `voice.job_poll`, and `transcribe_audio`. */
 export interface TranscribeResult {
   readonly model: string;
+  /** The diarization weights that produced the speaker turns. */
   readonly diarizationModel?: string;
+  /** The engine that ran them: `mlx-audio`, `transformers` or `pyannote.audio`. */
+  readonly diarizationRuntime?: string;
+  readonly diarizationFallback?: VoiceDiarizationFallback;
   readonly diarized: boolean;
   readonly format: VoiceFormat;
   readonly text: string;
@@ -202,6 +232,8 @@ export interface VoiceStatus {
   readonly backend?: VoiceGpuBackend | "remote";
   readonly gpu?: VoiceGpuInfo;
   readonly diarizationReady?: boolean;
+  /** The engine this node diarizes ordinary requests with: `mlx-audio`, `transformers` or `pyannote.audio`. */
+  readonly diarizationRuntime?: string;
   readonly activeJobs?: number;
   readonly queueDepth?: number;
   readonly busy?: boolean;

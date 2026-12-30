@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Opt-in installer for OMFP's Apple Silicon MacBook Whisper MLX + pyannote venv.
-# Usage: ./install [--reuse-existing]
+# Opt-in installer for OMFP's Apple Silicon MacBook Whisper MLX + speaker diarization venv.
+# Usage: ./install [--dir DIR] [--reuse-existing]
+#   --dir DIR         create DIR/.venv instead of .venv next to this script, e.g. ~/.local/share/omfp-voice;
+#                     then opt in with `voice: { whisperDir: "DIR" }` in ~/.config/omfp/init.ts
+#   --reuse-existing  install into ~/whisper-mlx/.venv instead. That upgrades the packages that environment
+#                     already shares with other tools (mlx, transformers, huggingface-hub).
 set -euo pipefail
-cd "$(dirname "$0")"
+script_dir="$(cd "$(dirname "$0")" && pwd)"
+cd "$script_dir"
 
 if [[ "$(uname -s)" != "Darwin" || "$(uname -m)" != "arm64" ]]; then
   echo "Error: Whisper MLX requires an Apple Silicon MacBook (Darwin/arm64)." >&2
@@ -16,25 +21,59 @@ fi
 # Packages a surrounding shell puts on PYTHONPATH would look installed to pip and then be missing from the venv.
 unset PYTHONPATH
 
-if [[ "${1:-}" == "--reuse-existing" && -x "$HOME/whisper-mlx/.venv/bin/python" ]]; then
-  echo "Reusing existing ~/whisper-mlx/.venv — ensuring mlx-whisper and pyannote-audio are installed..."
+target_dir="$script_dir"
+reuse_existing=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dir)
+      if [[ $# -lt 2 || -z "$2" ]]; then
+        echo "Error: --dir needs a directory." >&2
+        exit 2
+      fi
+      target_dir="${2/#\~/$HOME}"
+      shift 2
+      ;;
+    --reuse-existing)
+      reuse_existing=1
+      shift
+      ;;
+    *)
+      echo "Error: unknown argument '$1'. Usage: ./install [--dir DIR] [--reuse-existing]" >&2
+      exit 2
+      ;;
+  esac
+done
+
+if [[ "$reuse_existing" == 1 ]]; then
+  if [[ ! -x "$HOME/whisper-mlx/.venv/bin/python" ]]; then
+    echo "Error: --reuse-existing needs ~/whisper-mlx/.venv, which is not there." >&2
+    exit 1
+  fi
+  echo "Reusing existing ~/whisper-mlx/.venv — installing mlx-whisper, mlx-audio and pyannote-audio into it..."
   "$HOME/whisper-mlx/.venv/bin/python" -m pip install -r requirements.txt
   echo "Done. OMFP automatically detects ~/whisper-mlx/.venv when voice is opted in."
   exit 0
 fi
 
-if [[ ! -d ".venv" ]]; then
-  python3 -m venv .venv
+mkdir -p "$target_dir"
+target_dir="$(cd "$target_dir" && pwd)"
+venv="$target_dir/.venv"
+if [[ ! -d "$venv" ]]; then
+  python3 -m venv "$venv"
 fi
 
-# shellcheck disable=SC1091
-source .venv/bin/activate
-python -m pip install --upgrade pip setuptools wheel
-python -m pip install -r requirements.txt
+# The lock holds the versions the worker was last checked against on macOS arm64 with Python 3.12.
+requirements="requirements.txt"
+if [[ -f requirements-macos-arm64.lock ]] && "$venv/bin/python" -c 'import sys; sys.exit(sys.version_info[:2] != (3, 12))'; then
+  requirements="requirements-macos-arm64.lock"
+fi
+
+"$venv/bin/python" -m pip install --upgrade pip
+"$venv/bin/python" -m pip install -r "$requirements"
 
 echo ""
-echo "OMFP Whisper MLX venv ready at: $(pwd)/.venv/bin/python"
+echo "OMFP Whisper MLX venv ready at: $venv/bin/python (from $requirements)"
 echo "Opt in from ~/.config/omfp/init.ts:"
-echo "  ctx.plugin(flavor, { voice: { python: \"$(pwd)/.venv/bin/python\" } });"
+echo "  ctx.plugin(flavor, { voice: { whisperDir: \"$target_dir\" } });"
 echo "Or install the persistent MacBook LaunchAgent:"
 echo "  ./install-service install"

@@ -1,6 +1,7 @@
 /**
  * Tests for `@omfp/flavor`'s opt-in GPU-pooled Whisper voice recognition, multi-GPU peer scheduling,
- * chunked async job RPCs, and `transcribe_audio` agent tool (DMN-2120..DMN-2124, AGT-556).
+ * chunked async job RPCs, Nemotron/pyannote speaker diarization, and `transcribe_audio` agent tool
+ * (DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-556).
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -14,9 +15,11 @@ import {
   DEFAULT_DIARIZATION_MODEL,
   DEFAULT_HF_TOKEN_RAGEVEIL_PATH,
   DEFAULT_WHISPER_MODEL,
+  FALLBACK_DIARIZATION_MODEL,
   findWhisperPython,
   formatToolOutput,
   isAppleSiliconMac,
+  parseTranscribeResult,
   TRANSCRIBE_TOOL_NAME,
   transcribeAudioTool,
   VoiceBackendError,
@@ -289,17 +292,19 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     });
   });
 
-  // spec: DMN-2121
+  // spec: DMN-2121, DMN-2128
   test("reads the worker's own GPU probe on a Linux CUDA host before any local server runs", async () => {
     const dir = makeTempDir("omfp-whisper-probe-");
-    // The worker prints the GPU's fields at the top level (`--probe-gpu` in whisper_mlx_worker.py).
+    // The worker prints the GPU's fields at the top level (`probe_report` in whisper_mlx_worker.py).
     const probeWorker = (report: Record<string, unknown>): string => {
       const file = join(dir, `probe-${String(report.backend)}.ts`);
       writeFileSync(
         file,
         `
-        if (!process.argv.slice(2).includes("--probe-gpu")) process.exit(2);
-        console.log(JSON.stringify(${JSON.stringify(report)}));
+        const args = process.argv.slice(2);
+        if (!args.includes("--probe-gpu")) process.exit(2);
+        const report = ${JSON.stringify(report)};
+        console.log(JSON.stringify({ ...report, diarizationModel: args[args.indexOf("--diarization-model") + 1] }));
         `,
       );
       return file;
@@ -321,8 +326,8 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
           platform: "linux",
           arch: "x86_64",
           model: "large-v3",
-          diarizationModel: DEFAULT_DIARIZATION_MODEL,
           diarizationReady: true,
+          diarizationRuntime: "transformers",
         }),
       },
     );
@@ -339,7 +344,9 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
         vramMb: 8192,
         computeCapability: "7.5",
       },
+      diarizationModel: "nvidia/Nemotron-3-Diarization",
       diarizationReady: true,
+      diarizationRuntime: "transformers",
     });
 
     const cpuOnly = new WhisperMlxBackend(
@@ -356,7 +363,6 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
           platform: "linux",
           arch: "x86_64",
           model: "large-v3",
-          diarizationModel: DEFAULT_DIARIZATION_MODEL,
           diarizationReady: false,
         }),
       },
@@ -367,7 +373,96 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     expect(cpuStatus.reason).toContain("CPU-only");
   });
 
-  // spec: DMN-2123, DMN-2124
+  // spec: DMN-2128, DMN-2129
+  test("configures Nemotron 3 Diarization by default and keeps what a worker reports about its diarizer", async () => {
+    expect(DEFAULT_DIARIZATION_MODEL).toBe("nvidia/Nemotron-3-Diarization");
+    expect(FALLBACK_DIARIZATION_MODEL).toBe("pyannote/speaker-diarization-community-1");
+
+    const dir = makeTempDir("omfp-whisper-diar-model-");
+    const echoWorker = join(dir, "echo-worker.ts");
+    writeFileSync(
+      echoWorker,
+      `
+      const args = process.argv.slice(2);
+      const model = args[args.indexOf("--diarization-model") + 1];
+      console.log(JSON.stringify({
+        model: "${DEFAULT_WHISPER_MODEL}",
+        diarized: true,
+        diarizationModel: model,
+        format: "text",
+        text: model,
+        formatted: model,
+        durationSeconds: 0.5,
+        segments: [{ start: 0, end: 0.5, text: model }],
+      }));
+      `,
+    );
+    const runtime = {
+      platform: "darwin",
+      arch: "arm64",
+      workerScript: echoWorker,
+      gpu: { available: true, backend: "mlx" as const, name: "Apple Silicon (MLX)" },
+    };
+    const audioBase64 = Buffer.from("clip").toString("base64");
+
+    const byDefault = new WhisperMlxBackend(
+      { python: process.execPath, execution: "subprocess" },
+      { ...runtime, env: {} },
+    );
+    disposables.push(byDefault);
+    expect((await byDefault.transcribe({ audioBase64, diarize: true })).diarizationModel).toBe(
+      "nvidia/Nemotron-3-Diarization",
+    );
+
+    const configured = new WhisperMlxBackend(
+      { python: process.execPath, execution: "subprocess", diarizationModel: FALLBACK_DIARIZATION_MODEL },
+      { ...runtime, env: {} },
+    );
+    disposables.push(configured);
+    expect((await configured.transcribe({ audioBase64, diarize: true })).diarizationModel).toBe(
+      FALLBACK_DIARIZATION_MODEL,
+    );
+
+    const fromEnv = new WhisperMlxBackend(
+      { python: process.execPath, execution: "subprocess" },
+      { ...runtime, env: { OMFP_WHISPER_DIARIZATION_MODEL: "/srv/models/Nemotron-3-Diarization" } },
+    );
+    disposables.push(fromEnv);
+    expect((await fromEnv.transcribe({ audioBase64, diarize: true })).diarizationModel).toBe(
+      "/srv/models/Nemotron-3-Diarization",
+    );
+
+    const fallback = {
+      requestedModel: "nvidia/Nemotron-3-Diarization",
+      reason: "speaker_limit",
+      message:
+        "Nemotron 3 Diarization tracks at most 8 speakers and numSpeakers is 12. " +
+        "pyannote/speaker-diarization-community-1 diarized this recording instead.",
+    };
+    const reported = {
+      model: "large-v3",
+      diarized: true,
+      diarizationModel: FALLBACK_DIARIZATION_MODEL,
+      diarizationRuntime: "pyannote.audio",
+      diarizationFallback: fallback,
+      format: "text",
+      text: "Hello. Hi.",
+      formatted: "Brave Otter: Hello.\n\nCalm Fox: Hi.",
+      durationSeconds: 2,
+      speakers: { SPEAKER_00: "Brave Otter", SPEAKER_01: "Calm Fox" },
+      segments: [],
+    };
+    const parsed = parseTranscribeResult(reported);
+    expect(parsed.diarizationRuntime).toBe("pyannote.audio");
+    expect(parsed.diarizationFallback).toEqual(fallback);
+    expect(formatToolOutput(parsed)).toContain(`Diarization: ${FALLBACK_DIARIZATION_MODEL} — ${fallback.message}`);
+    // A fallback note the client cannot read in full is left out, never guessed.
+    expect(
+      parseTranscribeResult({ ...reported, diarizationFallback: { reason: "speaker_limit" } }).diarizationFallback,
+    ).toBeUndefined();
+  });
+
+  // spec: DMN-2124, DMN-2129
   test("remote GPU HTTP endpoint authenticates with bearer token and uploads workspace audio bytes", async () => {
     const dir = makeTempDir("omfp-whisper-remote-");
     const audioPath = join(dir, "standup.m4a");
@@ -496,7 +591,7 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     expect(existsSync(join(sharedDir, "server.token"))).toBe(false);
   });
 
-  // spec: DMN-2123
+  // spec: DMN-2128
   test("subprocess execution pipes base64 audio to stdin and parses JSON transcript", async () => {
     const dir = makeTempDir("omfp-whisper-subproc-");
     const fakeWorker = join(dir, "fake-worker.ts");
@@ -614,7 +709,7 @@ describe("VoicePeerPool multi-GPU load balancing, diarization preference, and fa
     expect(diarized.worker?.backend).toBe("mlx");
   });
 
-  // spec: DMN-2123, DMN-2124
+  // spec: DMN-2124, DMN-2129
   test("fails over automatically when a GPU peer returns 503 or lacks HF token during diarization", async () => {
     const failingCuda = fakeWhisperServer({
       backend: "cuda",
@@ -962,7 +1057,7 @@ export default (ctx) => {
     expect(runText).toContain("Worker: septnesis");
   });
 
-  // spec: DMN-2121, DMN-2123
+  // spec: DMN-2121, DMN-2128, DMN-2129
   test("real Python whisper_mlx_worker.py enforces GPU-only execution and passes its unit suite", async () => {
     const pyTestDir = new URL(".", import.meta.url).pathname;
     const proc = Bun.spawn(["python3", "-B", "-m", "unittest", "discover", "-s", pyTestDir, "-p", "test_*.py"], {

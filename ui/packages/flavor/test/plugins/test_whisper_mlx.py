@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+from dataclasses import dataclass
 import json
 from pathlib import Path
 import subprocess
@@ -22,6 +23,25 @@ if _PY_DIR not in sys.path:
 
 import whisper_mlx_server as srv  # noqa: E402
 import whisper_mlx_worker as worker  # noqa: E402
+
+
+@dataclass(frozen=True)
+class FakeEnvironment:
+    """Deterministic stand-in for the installed diarization packages of a worker."""
+
+    nemotron: str | None = None
+    pyannote: bool = False
+
+    def nemotron_runtime(self, backend: str) -> str | None:
+        del backend
+        return self.nemotron
+
+    def pyannote_installed(self) -> bool:
+        return self.pyannote
+
+
+def never_resolve_token(_path: str | None) -> str:
+    raise AssertionError("a HuggingFace token must not be requested for Nemotron 3 Diarization")
 
 
 class TestPlatformAndToken(unittest.TestCase):
@@ -140,6 +160,7 @@ class TestAlignmentAndEngine(unittest.TestCase):
                 ]
 
             engine = worker.WhisperMlxEngine(
+                default_diarization_model=worker.DEFAULT_PYANNOTE_MODEL,
                 transcribe_fn=fake_whisper,
                 diarize_fn=fake_diarize,
                 token_resolver=lambda _p: "hf_secret_never_printed",
@@ -153,6 +174,8 @@ class TestAlignmentAndEngine(unittest.TestCase):
             self.assertTrue(res["diarized"])
             self.assertEqual(res["model"], worker.DEFAULT_WHISPER_MODEL)
             self.assertEqual(res["diarizationModel"], worker.DEFAULT_PYANNOTE_MODEL)
+            self.assertEqual(res["diarizationRuntime"], "pyannote.audio")
+            self.assertNotIn("diarizationFallback", res)
             self.assertEqual(res["language"], "en")
             self.assertEqual(res["durationSeconds"], 4.5)
             self.assertEqual(len(res["speakers"]), 2)
@@ -183,6 +206,26 @@ class TestAlignmentAndEngine(unittest.TestCase):
         self.assertEqual(aligned[0]["text"].strip(), "Hi there")
         self.assertEqual(aligned[1]["speaker"], "SPEAKER_01")
         self.assertEqual(aligned[1]["text"].strip(), "thanks")
+
+    def test_speech_just_outside_a_turn_joins_the_nearest_turn(self) -> None:
+        turns = [(0.0, 2.0, "SPEAKER_00"), (5.0, 8.0, "SPEAKER_01")]
+        segments = [
+            {"start": 2.2, "end": 2.6, "text": " right."},  # 0.2 s after SPEAKER_00, 2.4 s before SPEAKER_01
+            {"start": 4.3, "end": 4.9, "text": " Well,"},  # 0.1 s before SPEAKER_01
+            {"start": 3.2, "end": 3.6, "text": " (cough)"},  # more than a second from both
+            {"start": 9.0, "end": 9.0, "text": " ok"},  # a point exactly one second after SPEAKER_01
+            {"start": 6.0, "end": 6.0, "text": " mm"},  # a point inside SPEAKER_01
+        ]
+        speakers = [seg["speaker"] for seg in worker.align_segments(segments, turns)]
+        self.assertEqual(speakers, ["SPEAKER_00", "SPEAKER_01", "Unknown", "SPEAKER_01", "SPEAKER_01"])
+        # Equally near turns (a quarter second each side, exact in binary): the earlier one.
+        tie = worker.align_segments([{"start": 3.0, "end": 4.0, "text": " hm"}], [(2.5, 2.75, "A"), (4.25, 5.0, "B")])
+        self.assertEqual(tie[0]["speaker"], "A")
+        # Overlap always beats nearness, and the tolerance can be turned off.
+        both = worker.align_segments([{"start": 1.9, "end": 2.6, "text": " yes"}], turns)
+        self.assertEqual(both[0]["speaker"], "SPEAKER_00")
+        strict = worker.align_segments(segments[:1], turns, nearest_turn_seconds=-1.0)
+        self.assertEqual(strict[0]["speaker"], "Unknown")
 
     def test_plain_stt_never_requests_hf_token(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -215,6 +258,7 @@ class TestAlignmentAndEngine(unittest.TestCase):
                 raise RuntimeError("403 Forbidden: gated repo")
 
             engine = worker.WhisperMlxEngine(
+                default_diarization_model=worker.DEFAULT_PYANNOTE_MODEL,
                 transcribe_fn=lambda _p, **_kw: {"text": "ok", "segments": []},
                 diarize_fn=bad_diarize,
                 token_resolver=lambda _p: "hf_super_secret",
@@ -224,6 +268,468 @@ class TestAlignmentAndEngine(unittest.TestCase):
                 engine.transcribe(str(audio), diarize=True)
             self.assertEqual(err.exception.code, "hf_auth_rejected")
             self.assertNotIn("hf_super_secret", err.exception.message)
+
+
+class TestDiarizerChoice(unittest.TestCase):
+    def test_model_family_and_backend_specific_weights(self) -> None:
+        self.assertEqual(worker.DEFAULT_DIARIZATION_MODEL, "nvidia/Nemotron-3-Diarization")
+        self.assertEqual(worker.diarization_family("nvidia/Nemotron-3-Diarization"), "nemotron")
+        self.assertEqual(worker.diarization_family("mlx-community/Nemotron-3-Diarization"), "nemotron")
+        self.assertEqual(worker.diarization_family("/srv/model-backups/Nemotron-3-Diarization/"), "nemotron")
+        self.assertEqual(worker.diarization_family("pyannote/speaker-diarization-community-1"), "pyannote")
+        # Any other pipeline id keeps reaching pyannote, as before Nemotron became the default.
+        self.assertEqual(worker.diarization_family("acme/meeting-diarizer"), "pyannote")
+
+        self.assertEqual(
+            worker.resolve_nemotron_model("nvidia/Nemotron-3-Diarization", "mlx-audio"),
+            "mlx-community/Nemotron-3-Diarization",
+        )
+        self.assertEqual(
+            worker.resolve_nemotron_model("mlx-community/Nemotron-3-Diarization", "transformers"),
+            "nvidia/Nemotron-3-Diarization",
+        )
+        self.assertEqual(
+            worker.resolve_nemotron_model("/srv/model-backups/Nemotron-3-Diarization", "transformers"),
+            "/srv/model-backups/Nemotron-3-Diarization",
+        )
+
+    def test_nemotron_serves_requests_within_its_eight_speakers(self) -> None:
+        self.assertEqual(
+            worker.choose_diarizer(worker.DEFAULT_DIARIZATION_MODEL, None, "mlx-audio"),
+            worker.UseNemotron(model="mlx-community/Nemotron-3-Diarization", runtime="mlx-audio"),
+        )
+        self.assertEqual(
+            worker.choose_diarizer(worker.DEFAULT_DIARIZATION_MODEL, worker.NEMOTRON_MAX_SPEAKERS, "transformers"),
+            worker.UseNemotron(model="nvidia/Nemotron-3-Diarization", runtime="transformers"),
+        )
+
+    def test_more_than_eight_speakers_needs_pyannote(self) -> None:
+        choice = worker.choose_diarizer(worker.DEFAULT_DIARIZATION_MODEL, 9, "mlx-audio")
+        self.assertIsInstance(choice, worker.UsePyannote)
+        self.assertEqual(choice.model, worker.DEFAULT_PYANNOTE_MODEL)
+        self.assertEqual(choice.fallback.reason, "speaker_limit")
+        self.assertEqual(choice.fallback.requested_model, worker.DEFAULT_DIARIZATION_MODEL)
+        self.assertIn("at most 8 speakers", choice.fallback.message)
+        self.assertIn("numSpeakers is 9", choice.fallback.message)
+
+    def test_missing_nemotron_runtime_needs_pyannote(self) -> None:
+        choice = worker.choose_diarizer(worker.DEFAULT_DIARIZATION_MODEL, 2, None)
+        self.assertIsInstance(choice, worker.UsePyannote)
+        self.assertEqual(choice.model, worker.DEFAULT_PYANNOTE_MODEL)
+        self.assertEqual(choice.fallback.reason, "runtime_missing")
+        self.assertIn("mlx-audio", choice.fallback.message)
+        self.assertIn("transformers", choice.fallback.message)
+
+    def test_configured_pyannote_is_a_choice_not_a_fallback(self) -> None:
+        self.assertEqual(
+            worker.choose_diarizer("pyannote/speaker-diarization-community-1", 3, "mlx-audio"),
+            worker.UsePyannote(model="pyannote/speaker-diarization-community-1", fallback=None),
+        )
+
+
+class TestSpeakerTurns(unittest.TestCase):
+    def test_checked_turns_keep_valid_activity_and_skip_empty_spans(self) -> None:
+        turns = worker.checked_speaker_turns(
+            [(0.0, 1.5, "SPEAKER_00"), (2.0, 2.0, "SPEAKER_01"), (3, 4, "SPEAKER_01")],
+            source="test model",
+        )
+        self.assertEqual(
+            turns,
+            [worker.SpeakerTurn(0.0, 1.5, "SPEAKER_00"), worker.SpeakerTurn(3.0, 4.0, "SPEAKER_01")],
+        )
+        self.assertEqual(worker.checked_speaker_turns([], source="test model"), [])
+
+    def test_checked_turns_reject_what_a_sound_model_cannot_return(self) -> None:
+        for bad in (
+            [(float("nan"), 1.0, "SPEAKER_00")],
+            [(-0.5, 1.0, "SPEAKER_00")],
+            [(0.0, float("inf"), "SPEAKER_00")],
+            [(0.0, 1.0, "")],
+            [("0.0", 1.0, "SPEAKER_00")],
+            [(True, 1.0, "SPEAKER_00")],
+        ):
+            with self.assertRaises(worker.WhisperWorkerError) as err:
+                worker.checked_speaker_turns(bad, source="test model")
+            self.assertEqual(err.exception.code, "diarization_failed")
+            self.assertIn("test model", err.exception.message)
+
+    def test_limit_speakers_keeps_the_most_active(self) -> None:
+        turns = [
+            worker.SpeakerTurn(0.0, 10.0, "SPEAKER_00"),
+            worker.SpeakerTurn(10.0, 11.0, "SPEAKER_01"),
+            worker.SpeakerTurn(11.0, 20.0, "SPEAKER_02"),
+            worker.SpeakerTurn(20.0, 21.5, "SPEAKER_01"),
+        ]
+        self.assertEqual(worker.limit_speakers(turns, 3), turns)
+        self.assertEqual(
+            worker.limit_speakers(turns, 2),
+            [worker.SpeakerTurn(0.0, 10.0, "SPEAKER_00"), worker.SpeakerTurn(11.0, 20.0, "SPEAKER_02")],
+        )
+        # Equal activity: the earlier arrival stays.
+        tie = [worker.SpeakerTurn(0.0, 1.0, "SPEAKER_01"), worker.SpeakerTurn(1.0, 2.0, "SPEAKER_00")]
+        self.assertEqual(worker.limit_speakers(tie, 1), [worker.SpeakerTurn(0.0, 1.0, "SPEAKER_01")])
+
+
+class TestNemotronDiarization(unittest.TestCase):
+    def _two_speaker_whisper(self, _path: str, **_kw: object) -> dict[str, object]:
+        return {
+            "language": "en",
+            "text": "Hello everyone. Let us begin.",
+            "segments": [
+                {"start": 0.0, "end": 2.0, "text": " Hello everyone."},
+                {"start": 2.2, "end": 4.5, "text": " Let us begin."},
+            ],
+        }
+
+    def test_nemotron_is_the_default_and_runs_before_whisper_without_a_token(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "meeting.m4a"
+            audio.write_bytes(b"fake-m4a-data")
+            order: list[str] = []
+            seen: dict[str, object] = {}
+
+            def fake_whisper(path: str, **kwargs: object) -> dict[str, object]:
+                order.append("whisper")
+                return self._two_speaker_whisper(path, **kwargs)
+
+            def fake_nemotron(path: str, **kwargs: object) -> list[tuple[float, float, str]]:
+                order.append("diarize")
+                seen.update(kwargs, path=path)
+                return [(0.0, 2.1, "SPEAKER_00"), (2.1, 5.0, "SPEAKER_01")]
+
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=fake_whisper,
+                nemotron_fn=fake_nemotron,
+                environment=FakeEnvironment(nemotron="mlx-audio"),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+            )
+            res = engine.transcribe(str(audio), diarize=True, fmt="timestamped")
+
+            self.assertEqual(order, ["diarize", "whisper"])
+            self.assertEqual(seen, {"path": str(audio), "model": "mlx-community/Nemotron-3-Diarization", "runtime": "mlx-audio"})
+            self.assertTrue(res["diarized"])
+            self.assertEqual(res["diarizationModel"], "mlx-community/Nemotron-3-Diarization")
+            self.assertEqual(res["diarizationRuntime"], "mlx-audio")
+            self.assertNotIn("diarizationFallback", res)
+            s0, s1 = res["speakers"]["SPEAKER_00"], res["speakers"]["SPEAKER_01"]
+            self.assertIn(f"[00:00.000 --> 00:02.000] {s0}: Hello everyone.", res["formatted"])
+            self.assertIn(f"[00:02.200 --> 00:04.500] {s1}: Let us begin.", res["formatted"])
+
+    def test_one_detected_speaker_reads_as_a_plain_transcript(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "memo.m4a"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._two_speaker_whisper,
+                nemotron_fn=lambda _p, **_kw: [(0.0, 5.0, "SPEAKER_00")],
+                environment=FakeEnvironment(nemotron="transformers"),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+            )
+            text = engine.transcribe(str(audio), diarize=True, fmt="text")
+            self.assertEqual(text["formatted"], "Hello everyone.\nLet us begin.")
+            self.assertTrue(text["diarized"])
+            self.assertEqual(list(text["speakers"]), ["SPEAKER_00"])
+            self.assertEqual(text["segments"][0]["speakerId"], "SPEAKER_00")
+            stamped = engine.transcribe(str(audio), diarize=True, fmt="timestamped")
+            self.assertEqual(
+                stamped["formatted"],
+                "[00:00.000 --> 00:02.000] Hello everyone.\n[00:02.200 --> 00:04.500] Let us begin.",
+            )
+
+    def test_num_speakers_caps_the_speakers_nemotron_reports(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "interview.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._two_speaker_whisper,
+                nemotron_fn=lambda _p, **_kw: [
+                    (0.0, 2.1, "SPEAKER_00"),
+                    (2.1, 2.3, "SPEAKER_02"),
+                    (2.3, 5.0, "SPEAKER_01"),
+                ],
+                environment=FakeEnvironment(nemotron="mlx-audio"),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+            )
+            res = engine.transcribe(str(audio), diarize=True, num_speakers=2)
+            self.assertEqual(sorted(res["speakers"]), ["SPEAKER_00", "SPEAKER_01"])
+
+    def test_speaker_limit_fallback_reports_the_model_used_and_why(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "all-hands.mp3"
+            audio.write_bytes(b"fake")
+            seen: dict[str, object] = {}
+
+            def fake_pyannote(_path: str, **kwargs: object) -> list[tuple[float, float, str]]:
+                seen.update(kwargs)
+                return [(0.0, 2.1, "SPEAKER_00"), (2.1, 5.0, "SPEAKER_11")]
+
+            def fail_nemotron(_path: str, **_kw: object) -> list[tuple[float, float, str]]:
+                raise AssertionError("Nemotron cannot label twelve speakers and must not run")
+
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._two_speaker_whisper,
+                nemotron_fn=fail_nemotron,
+                diarize_fn=fake_pyannote,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=True),
+                token_resolver=lambda _p: "hf_secret_never_printed",
+                enforce_gpu=False,
+            )
+            res = engine.transcribe(str(audio), diarize=True, num_speakers=12)
+            self.assertEqual(seen["diarization_model"], worker.DEFAULT_PYANNOTE_MODEL)
+            self.assertEqual(seen["num_speakers"], 12)
+            self.assertEqual(res["diarizationModel"], worker.DEFAULT_PYANNOTE_MODEL)
+            self.assertEqual(res["diarizationRuntime"], "pyannote.audio")
+            self.assertEqual(res["diarizationFallback"]["requestedModel"], worker.DEFAULT_DIARIZATION_MODEL)
+            self.assertEqual(res["diarizationFallback"]["reason"], "speaker_limit")
+            self.assertIn("at most 8 speakers", res["diarizationFallback"]["message"])
+            self.assertNotIn("hf_secret_never_printed", json.dumps(res))
+
+    def test_no_usable_engine_names_both_ways_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "call.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._two_speaker_whisper,
+                environment=FakeEnvironment(nemotron=None, pyannote=False),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+            )
+            with self.assertRaises(worker.DependencyError) as err:
+                engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(err.exception.code, "missing_dependency")
+            self.assertIn("mlx-audio", err.exception.message)
+            self.assertIn("pyannote-audio", err.exception.message)
+
+    def test_fallback_token_failure_keeps_the_reason_for_the_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "panel.wav"
+            audio.write_bytes(b"fake")
+
+            def no_token(_path: str | None) -> str:
+                raise worker.MissingHfTokenError("HuggingFace token required for pyannote speaker diarization.")
+
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._two_speaker_whisper,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=True),
+                token_resolver=no_token,
+                enforce_gpu=False,
+            )
+            with self.assertRaises(worker.MissingHfTokenError) as err:
+                engine.transcribe(str(audio), diarize=True, num_speakers=10)
+            self.assertEqual(err.exception.code, "missing_hf_token")
+            self.assertIn("at most 8 speakers", err.exception.message)
+            self.assertIn("HuggingFace token required", err.exception.message)
+            self.assertIsInstance(err.exception.__cause__, worker.MissingHfTokenError)
+
+    def test_nemotron_failure_keeps_its_cause_and_says_what_ran(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "standup.wav"
+            audio.write_bytes(b"fake")
+
+            def broken(_path: str, **_kw: object) -> list[tuple[float, float, str]]:
+                raise RuntimeError("Metal device lost")
+
+            engine = worker.WhisperMlxEngine(
+                transcribe_fn=self._two_speaker_whisper,
+                nemotron_fn=broken,
+                environment=FakeEnvironment(nemotron="mlx-audio"),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+            )
+            with self.assertRaises(worker.WhisperWorkerError) as err:
+                engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(err.exception.code, "diarization_failed")
+            self.assertIn("mlx-community/Nemotron-3-Diarization", err.exception.message)
+            self.assertIn("mlx-audio", err.exception.message)
+            self.assertIn("Metal device lost", err.exception.message)
+            self.assertIsInstance(err.exception.__cause__, RuntimeError)
+
+    def _crowd(self, speakers: int) -> list[tuple[float, float, str]]:
+        return [(float(i), float(i) + 0.9, f"SPEAKER_{i:02d}") for i in range(speakers)]
+
+    def _crowded_engine(
+        self,
+        *,
+        nemotron_speakers: int,
+        pyannote: object,
+        environment: FakeEnvironment,
+        token_resolver: object,
+    ) -> worker.WhisperMlxEngine:
+        return worker.WhisperMlxEngine(
+            transcribe_fn=self._two_speaker_whisper,
+            nemotron_fn=lambda _p, **_kw: self._crowd(nemotron_speakers),
+            diarize_fn=pyannote,
+            environment=environment,
+            token_resolver=token_resolver,
+            enforce_gpu=False,
+        )
+
+    def test_recount_is_asked_only_of_crowded_uncounted_recordings(self) -> None:
+        crowded = [worker.SpeakerTurn(*turn) for turn in self._crowd(worker.NEMOTRON_CROWDED_SPEAKERS)]
+        self.assertTrue(worker.needs_speaker_recount(crowded, None))
+        self.assertFalse(worker.needs_speaker_recount(crowded[:-1], None))
+        # The caller's own count settles it.
+        self.assertFalse(worker.needs_speaker_recount(crowded, worker.NEMOTRON_MAX_SPEAKERS))
+
+    def test_crowded_recording_is_recounted_and_pyannote_takes_over_past_eight_speakers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "all-hands.m4a"
+            audio.write_bytes(b"fake")
+            seen: list[dict[str, object]] = []
+
+            def pyannote(_path: str, **kwargs: object) -> list[tuple[float, float, str]]:
+                seen.append(kwargs)
+                return self._crowd(11)
+
+            engine = self._crowded_engine(
+                nemotron_speakers=6,
+                pyannote=pyannote,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=True),
+                token_resolver=lambda _p: "hf_secret_never_printed",
+            )
+            res = engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(seen[0]["diarization_model"], worker.DEFAULT_PYANNOTE_MODEL)
+            self.assertIsNone(seen[0]["num_speakers"])
+            self.assertEqual(res["diarizationModel"], worker.DEFAULT_PYANNOTE_MODEL)
+            self.assertEqual(res["diarizationRuntime"], "pyannote.audio")
+            self.assertEqual(res["diarizationFallback"]["reason"], "speaker_limit")
+            self.assertEqual(res["diarizationFallback"]["requestedModel"], worker.DEFAULT_DIARIZATION_MODEL)
+            self.assertIn("pyannote counted 11", res["diarizationFallback"]["message"])
+            self.assertNotIn("hf_secret_never_printed", json.dumps(res))
+
+    def test_recount_within_eight_speakers_keeps_nemotron(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "workshop.m4a"
+            audio.write_bytes(b"fake")
+            calls: list[str] = []
+
+            def pyannote(path: str, **_kw: object) -> list[tuple[float, float, str]]:
+                calls.append(path)
+                return self._crowd(worker.NEMOTRON_MAX_SPEAKERS)
+
+            engine = self._crowded_engine(
+                nemotron_speakers=7,
+                pyannote=pyannote,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=True),
+                token_resolver=lambda _p: "hf_token",
+            )
+            res = engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(calls, [str(audio)])
+            self.assertEqual(res["diarizationModel"], "mlx-community/Nemotron-3-Diarization")
+            self.assertEqual(res["diarizationRuntime"], "mlx-audio")
+            self.assertNotIn("diarizationFallback", res)
+
+    def test_recount_is_skipped_quietly_when_pyannote_cannot_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "town-hall.m4a"
+            audio.write_bytes(b"fake")
+
+            def must_not_run(_path: str, **_kw: object) -> list[tuple[float, float, str]]:
+                raise AssertionError("pyannote must not run without its token")
+
+            def no_token(_path: str | None) -> str:
+                raise worker.MissingHfTokenError("HuggingFace token required for pyannote speaker diarization.")
+
+            without_token = self._crowded_engine(
+                nemotron_speakers=8,
+                pyannote=must_not_run,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=True),
+                token_resolver=no_token,
+            )
+            res = without_token.transcribe(str(audio), diarize=True)
+            self.assertEqual(res["diarizationModel"], "mlx-community/Nemotron-3-Diarization")
+            self.assertNotIn("diarizationFallback", res)
+
+            not_installed = self._crowded_engine(
+                nemotron_speakers=8,
+                pyannote=None,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=False),
+                token_resolver=never_resolve_token,
+            )
+            res = not_installed.transcribe(str(audio), diarize=True)
+            self.assertEqual(res["diarizationModel"], "mlx-community/Nemotron-3-Diarization")
+            self.assertEqual(len(res["speakers"]), 2)
+
+    def test_stated_speaker_count_and_failed_recount_keep_nemotron(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            audio = Path(tmp) / "offsite.m4a"
+            audio.write_bytes(b"fake")
+
+            def must_not_run(_path: str, **_kw: object) -> list[tuple[float, float, str]]:
+                raise AssertionError("a stated speaker count needs no recount")
+
+            counted = self._crowded_engine(
+                nemotron_speakers=7,
+                pyannote=must_not_run,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=True),
+                token_resolver=never_resolve_token,
+            )
+            res = counted.transcribe(str(audio), diarize=True, num_speakers=7)
+            self.assertEqual(res["diarizationModel"], "mlx-community/Nemotron-3-Diarization")
+
+            def broken(_path: str, **_kw: object) -> list[tuple[float, float, str]]:
+                raise RuntimeError("403 Forbidden: gated repo")
+
+            failing = self._crowded_engine(
+                nemotron_speakers=8,
+                pyannote=broken,
+                environment=FakeEnvironment(nemotron="mlx-audio", pyannote=True),
+                token_resolver=lambda _p: "hf_token",
+            )
+            res = failing.transcribe(str(audio), diarize=True)
+            self.assertEqual(res["diarizationModel"], "mlx-community/Nemotron-3-Diarization")
+            self.assertNotIn("diarizationFallback", res)
+            self.assertTrue(res["diarized"])
+
+    def test_readiness_follows_the_engine_that_would_serve(self) -> None:
+        def locked_vault(_entry: str) -> tuple[int, str, str]:
+            raise AssertionError("readiness for Nemotron must not open the secret store")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            # Nemotron installed: ready without any token lookup.
+            self.assertTrue(
+                worker.check_diarization_ready(
+                    backend="mlx",
+                    environment=FakeEnvironment(nemotron="mlx-audio"),
+                    env={},
+                    home=home,
+                    rageveil_runner=locked_vault,
+                )
+            )
+            self.assertEqual(
+                worker.diarization_runtime(backend="mlx", environment=FakeEnvironment(nemotron="mlx-audio")),
+                "mlx-audio",
+            )
+            # No Nemotron runtime: pyannote and its token decide.
+            fallback_env = FakeEnvironment(nemotron=None, pyannote=True)
+            self.assertTrue(
+                worker.check_diarization_ready(
+                    backend="cuda",
+                    environment=fallback_env,
+                    env={"HF_TOKEN": "hf_from_env"},
+                    home=home,
+                    rageveil_runner=lambda _p: (1, "", "locked"),
+                )
+            )
+            self.assertEqual(worker.diarization_runtime(backend="cuda", environment=fallback_env), "pyannote.audio")
+            self.assertFalse(
+                worker.check_diarization_ready(
+                    backend="cuda",
+                    environment=fallback_env,
+                    env={},
+                    home=home,
+                    rageveil_runner=lambda _p: (1, "", "locked"),
+                )
+            )
+            # Nothing installed: not ready, and no runtime to name.
+            nothing = FakeEnvironment(nemotron=None, pyannote=False)
+            self.assertFalse(worker.check_diarization_ready(backend="cuda", environment=nothing, env={}, home=home))
+            self.assertIsNone(worker.diarization_runtime(backend="cuda", environment=nothing))
 
 
 class TestCommandLine(unittest.TestCase):
@@ -263,6 +769,32 @@ class TestCommandLine(unittest.TestCase):
         self.assertIn("Detected language: English", proc.stderr)
         self.assertIn("native progress", proc.stderr)
 
+    def test_probe_prints_the_gpu_fields_at_the_top_level(self) -> None:
+        report = worker.probe_report(
+            worker.DEFAULT_WHISPER_MODEL,
+            worker.DEFAULT_DIARIZATION_MODEL,
+            None,
+            gpu=worker.GpuInfo(
+                available=True, backend="cuda", name="NVIDIA GeForce RTX 2070 SUPER", vram_mb=8192, compute_capability="7.5"
+            ),
+            environment=FakeEnvironment(nemotron="transformers"),
+        )
+        self.assertEqual(
+            {key: report[key] for key in ("available", "backend", "name", "vramMb", "computeCapability")},
+            {
+                "available": True,
+                "backend": "cuda",
+                "name": "NVIDIA GeForce RTX 2070 SUPER",
+                "vramMb": 8192,
+                "computeCapability": "7.5",
+            },
+        )
+        self.assertEqual(report["model"], "large-v3")
+        self.assertEqual(report["diarizationModel"], "nvidia/Nemotron-3-Diarization")
+        self.assertTrue(report["diarizationReady"])
+        self.assertEqual(report["diarizationRuntime"], "transformers")
+        self.assertNotIn("gpu", report)
+
 
 class TestHttpServer(unittest.TestCase):
     def test_health_auth_base64_and_path_transcribe(self) -> None:
@@ -279,6 +811,7 @@ class TestHttpServer(unittest.TestCase):
 
         engine = worker.WhisperMlxEngine(
             transcribe_fn=fake_whisper,
+            environment=FakeEnvironment(nemotron="mlx-audio"),
             enforce_apple_silicon=False,
         )
         server = srv.WhisperHttpServer(("127.0.0.1", 0), engine=engine, bearer_token="tok-123", max_body_bytes=4096)
@@ -295,6 +828,9 @@ class TestHttpServer(unittest.TestCase):
                 self.assertIn("activeJobs", health)
                 self.assertIn("queueDepth", health)
                 self.assertEqual(health["activeJobs"], 0)
+                self.assertEqual(health["diarizationModel"], "nvidia/Nemotron-3-Diarization")
+                self.assertEqual(health["diarizationRuntime"], "mlx-audio")
+                self.assertTrue(health["diarizationReady"])
 
             # POST /v1/transcribe rejects missing bearer token.
             req_unauth = Request(

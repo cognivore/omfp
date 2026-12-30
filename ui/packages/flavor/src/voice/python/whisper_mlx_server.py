@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Persistent loopback HTTP server for GPU Whisper (MLX/CUDA/ROCm) + pyannote diarization.
+"""Persistent loopback HTTP server for GPU Whisper (MLX/CUDA/ROCm) + speaker diarization.
 
 Pure Python stdlib (`http.server.ThreadingHTTPServer`) with zero extra web dependencies so it
 runs directly inside `~/whisper-mlx/.venv` on MacBook or a CUDA venv on Linux GPU peers
 (`electabuzz`, `togepi`, etc.).
 
 Endpoints:
-  GET  /health         - liveness, GPU backend/name/VRAM, models, diarization readiness, queue depth
+  GET  /health         - liveness, GPU backend/name/VRAM, models, diarization readiness and runtime, queue depth
   POST /v1/transcribe  - transcribe a local file (`path`) or uploaded audio (`audioBase64`)
 """
 
@@ -33,8 +33,8 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from whisper_mlx_worker import (  # noqa: E402
+    DEFAULT_DIARIZATION_MODEL,
     DEFAULT_HF_RAGEVEIL_PATH,
-    DEFAULT_PYANNOTE_MODEL,
     DEFAULT_WHISPER_MODEL,
     AuthRejectedError,
     DependencyError,
@@ -44,6 +44,7 @@ from whisper_mlx_worker import (  # noqa: E402
     WhisperMlxEngine,
     WhisperWorkerError,
     check_diarization_ready,
+    diarization_runtime,
     extension_for_audio,
     is_apple_silicon,
     require_gpu,
@@ -110,7 +111,19 @@ class WhisperHttpServer(ThreadingHTTPServer):
     def diarization_ready(self) -> bool:
         if self._diarization_ready is not None:
             return self._diarization_ready
-        return check_diarization_ready(self.engine.hf_rageveil_path)
+        return check_diarization_ready(
+            self.engine.hf_rageveil_path,
+            diarization_model=self.engine.default_diarization_model,
+            backend=self.engine.gpu.backend,
+            environment=self.engine.environment,
+        )
+
+    def diarization_runtime(self) -> str | None:
+        return diarization_runtime(
+            self.engine.default_diarization_model,
+            backend=self.engine.gpu.backend,
+            environment=self.engine.environment,
+        )
 
 
 class _WhisperRequestHandler(BaseHTTPRequestHandler):
@@ -146,6 +159,7 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
             return
 
         gpu = self.server.engine.gpu
+        runtime = self.server.diarization_runtime()
         with self.server._state_lock:
             busy = self.server.busy
             active_jobs = self.server.active_jobs
@@ -166,7 +180,9 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
                 "model": resolve_model_for_backend(self.server.engine.default_model, gpu.backend),
                 "diarizationModel": self.server.engine.default_diarization_model,
                 "diarizationReady": self.server.diarization_ready(),
+                **({"diarizationRuntime": runtime} if runtime is not None else {}),
                 "whisperLoadedModels": sorted(self.server.engine.whisper_loaded_models),
+                "nemotronLoadedModels": self.server.engine.nemotron_loaded_models,
                 "pyannoteLoadedModels": self.server.engine.pyannote_loaded_models,
                 "busy": busy,
                 "activeJobs": active_jobs,
@@ -350,15 +366,15 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run the persistent loopback Whisper GPU (MLX/CUDA/ROCm) + pyannote HTTP server.",
+        description="Run the persistent loopback Whisper GPU (MLX/CUDA/ROCm) + speaker diarization HTTP server.",
     )
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"Bind address (default: {DEFAULT_HOST})")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Bind port; 0 for ephemeral (default: {DEFAULT_PORT})")
     parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help=f"Default Whisper model (default: {DEFAULT_WHISPER_MODEL})")
     parser.add_argument(
         "--diarization-model",
-        default=DEFAULT_PYANNOTE_MODEL,
-        help=f"Default pyannote model (default: {DEFAULT_PYANNOTE_MODEL})",
+        default=DEFAULT_DIARIZATION_MODEL,
+        help=f"Default diarization model (default: {DEFAULT_DIARIZATION_MODEL})",
     )
     parser.add_argument(
         "--hf-rageveil-path",

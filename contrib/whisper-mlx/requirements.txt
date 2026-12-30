@@ -1,6 +1,9 @@
-# OMFP opt-in MacBook Whisper MLX + pyannote dependencies
-# Apple Silicon (aarch64-darwin) only.
+# OMFP opt-in MacBook Whisper MLX + speaker diarization dependencies
+# Apple Silicon (aarch64-darwin) only. `./install` prefers the tested pins in requirements-macos-arm64.lock.
 mlx-whisper>=0.4.0
+# Nemotron 3 Diarization (default diarizer) through its MLX conversion
+mlx-audio>=0.6.13
 numpy>=1.26.0
 torch>=2.3.0
-pyannote-audio>=3.1.0
+# pyannote speaker-diarization-community-1: more than eight speakers, and recounts of crowded recordings
+pyannote-audio>=4.0.0

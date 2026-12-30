@@ -1,7 +1,7 @@
 /**
  * OMFP workspace agent tool `transcribe_audio` (AGT-556): lets any agent (Pi, Claude, Codex, Antigravity)
- * transcribe speech and optionally run pyannote speaker diarization across the opt-in GPU pool (Apple Silicon
- * MLX MacBook and peered CUDA/ROCm GPU hosts).
+ * transcribe speech and optionally attribute it to speakers across the opt-in GPU pool (Apple Silicon MLX MacBook
+ * and peered CUDA/ROCm GPU hosts).
  */
 
 import { basename, isAbsolute, resolve } from "node:path";
@@ -11,6 +11,8 @@ import type { VoicePeerPool } from "./pool.ts";
 import {
   DEFAULT_DIARIZATION_MODEL,
   DEFAULT_WHISPER_MODEL,
+  FALLBACK_DIARIZATION_MODEL,
+  NEMOTRON_MAX_SPEAKERS,
   type TranscribeResult,
   type VoiceFormat,
   type VoiceTask,
@@ -52,13 +54,13 @@ const PARAMETERS = {
     diarize: {
       type: "boolean",
       description:
-        "When true, run pyannote speaker diarization in parallel with Whisper and attribute each turn to a speaker (default: false). Uses a GPU peer with a HuggingFace token via rageveil or HF_TOKEN.",
+        "When true, attribute each turn to a speaker with Nemotron 3 Diarization (default: false). A recording with one voice comes back without speaker prefixes.",
     },
     numSpeakers: {
       type: "integer",
       minimum: 1,
       maximum: 32,
-      description: "Exact speaker count when diarize is true (auto-detected when omitted).",
+      description: `Speaker count when known (detected when omitted): at most this many speakers up to ${NEMOTRON_MAX_SPEAKERS}, exactly this many above ${NEMOTRON_MAX_SPEAKERS} (pyannote then diarizes).`,
     },
     wordLevel: {
       type: "boolean",
@@ -115,6 +117,10 @@ export function formatToolOutput(result: TranscribeResult): string {
     const legend = speakers.map(([id, name]) => `${id} -> ${name}`).join(", ");
     footer.push(`Speakers (${speakers.length}): ${legend}`);
   }
+  if (result.diarizationFallback !== undefined) {
+    const used = result.diarizationModel ?? FALLBACK_DIARIZATION_MODEL;
+    footer.push(`Diarization: ${used} — ${result.diarizationFallback.message}`);
+  }
   if (result.worker !== undefined) {
     const gpu = result.worker.gpuName ? ` — ${result.worker.gpuName}` : "";
     footer.push(`Worker: ${result.worker.name} (${result.worker.backend}${gpu})`);
@@ -139,8 +145,9 @@ export function transcribeAudioTool(
     label: "Whisper GPU",
     description:
       `Transcribes an audio or video file using the pooled Whisper large-v3 GPU fleet (${DEFAULT_WHISPER_MODEL} ` +
-      `on Apple Silicon MLX, large-v3 on CUDA/ROCm peers) with optional parallel pyannote speaker diarization ` +
-      `(${DEFAULT_DIARIZATION_MODEL}). Supports any format ffmpeg decodes (wav, mp3, m4a, ogg, webm, flac, mp4, mov, …).`,
+      `on Apple Silicon MLX, large-v3 on CUDA/ROCm peers) with optional speaker diarization by ` +
+      `${DEFAULT_DIARIZATION_MODEL} (up to ${NEMOTRON_MAX_SPEAKERS} speakers; ${FALLBACK_DIARIZATION_MODEL} when ` +
+      `numSpeakers is higher). Supports any format ffmpeg decodes (wav, mp3, m4a, ogg, webm, flac, mp4, mov, …).`,
     readOnly: true,
     parameters: PARAMETERS,
     async run(rawArgs: unknown, { signal, update }: ToolRunCall): Promise<ToolResult> {

@@ -1,8 +1,10 @@
 # Linux NVIDIA CUDA GPU worker requirements (for NixOS/Linux GPU peers such as electabuzz and togepi)
-# Uses faster-whisper (CTranslate2) with automatic int8_float16 precision on older/low-VRAM GPUs (Pascal/Turing)
-# and optional parallel pyannote speaker diarization.
+# Uses faster-whisper (CTranslate2) with automatic int8_float16 precision on older/low-VRAM GPUs (Pascal/Turing),
+# Nemotron 3 Diarization through transformers + torch, and pyannote for more than eight speakers.
 faster-whisper>=1.1.0
+# First transformers releases with Nemotron3DiarizationForAudioFrameClassification are the 5.18 series.
+transformers>=5.18.0
 pyannote-audio>=4.0.0
 huggingface-hub>=0.25.0
 numpy>=1.26.0
-torch>=2.4.0
+torch>=2.6.0

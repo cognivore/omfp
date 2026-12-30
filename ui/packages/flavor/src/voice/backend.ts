@@ -1,11 +1,15 @@
 /**
- * Local GPU Whisper backend client and single-node HTTP/subprocess runner (DMN-2120..DMN-2124).
+ * Local GPU Whisper backend client and single-node HTTP/subprocess runner (DMN-2120..DMN-2122,
+ * DMN-2124, DMN-2128, DMN-2129).
  *
  * Supported local GPU backends:
  * 1. **Apple Silicon MacBook (`darwin/arm64`)**: `mlx-whisper` (`mlx-community/whisper-large-v3-mlx`) + optional
- *    parallel `pyannote/speaker-diarization-community-1` (`~/whisper-mlx` style).
+ *    Nemotron 3 Diarization through `mlx-audio`.
  * 2. **Linux GPU hosts (`cuda` / `rocm`, e.g. Alienware NVIDIA laptops)**: `faster-whisper` or `openai-whisper` on GPU
- *    (`large-v3`, automatically mapped from the MLX model alias) + optional parallel pyannote diarization.
+ *    (`large-v3`, automatically mapped from the MLX model alias) + optional Nemotron 3 Diarization through
+ *    `transformers`.
+ *
+ *    On both, the worker falls back to `pyannote/speaker-diarization-community-1` for what Nemotron cannot serve.
  * 3. **Configured HTTP GPU server** (`options.endpoint` or `OMFP_WHISPER_ENDPOINT`): uploads audio bytes as JSON to
  *    `POST {baseUrl}/v1/transcribe`.
  * 4. **CPU-only or `local: false` hosts (such as Dune)**: strictly refuse local inference and delegate via
@@ -25,6 +29,7 @@ import {
   DEFAULT_WHISPER_MODEL,
   type TranscribeResult,
   type TranscribeSegment,
+  type VoiceDiarizationFallback,
   type VoiceEndpoint,
   type VoiceFormat,
   type VoiceGpuBackend,
@@ -77,6 +82,7 @@ export interface HttpHealthSnapshot {
   readonly vramMb?: number;
   readonly computeCapability?: string;
   readonly diarizationReady?: boolean;
+  readonly diarizationRuntime?: string;
   readonly activeJobs: number;
   readonly queueDepth: number;
   readonly busy: boolean;
@@ -233,6 +239,16 @@ function parseGpuBackend(raw: unknown): VoiceGpuBackend | "remote" {
   return "remote";
 }
 
+/** Reads a worker's fallback note; one without all three texts is left out instead of guessed. */
+function parseDiarizationFallback(raw: unknown): VoiceDiarizationFallback | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.requestedModel !== "string" || typeof obj.reason !== "string" || typeof obj.message !== "string") {
+    return undefined;
+  }
+  return { requestedModel: obj.requestedModel, reason: obj.reason, message: obj.message };
+}
+
 function parseWorkerAttribution(raw: unknown): VoiceWorkerAttribution | undefined {
   if (typeof raw !== "object" || raw === null) return undefined;
   const obj = raw as Record<string, unknown>;
@@ -277,9 +293,14 @@ export function parseTranscribeResult(raw: unknown): TranscribeResult {
         ) as Record<string, string>)
       : undefined;
   const worker = parseWorkerAttribution(data.worker);
+  const diarizationFallback = parseDiarizationFallback(data.diarizationFallback);
   return {
     model: data.model,
     ...(typeof data.diarizationModel === "string" ? { diarizationModel: data.diarizationModel } : {}),
+    ...(typeof data.diarizationRuntime === "string" && data.diarizationRuntime !== ""
+      ? { diarizationRuntime: data.diarizationRuntime }
+      : {}),
+    ...(diarizationFallback !== undefined ? { diarizationFallback } : {}),
     diarized: data.diarized === true,
     format,
     text: data.text,
@@ -327,6 +348,7 @@ interface ManagedServer {
 interface LocalProbe {
   readonly gpu: VoiceGpuInfo;
   readonly diarizationReady?: boolean;
+  readonly diarizationRuntime?: string;
 }
 
 interface CachedProbe extends LocalProbe {
@@ -336,8 +358,8 @@ interface CachedProbe extends LocalProbe {
 
 /**
  * Reads the JSON object `whisper_mlx_worker.py --probe-gpu` prints: the GPU's fields at its top level
- * (`available`, `backend`, `name`, optional `vramMb` and `computeCapability`), then `diarizationReady`.
- * Anything that is not such an object yields `undefined`.
+ * (`available`, `backend`, `name`, optional `vramMb` and `computeCapability`), then `diarizationReady` and
+ * `diarizationRuntime`. Anything that is not such an object yields `undefined`.
  */
 function parseLocalProbe(raw: unknown): LocalProbe | undefined {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
@@ -358,10 +380,13 @@ function parseLocalProbe(raw: unknown): LocalProbe | undefined {
   return {
     gpu,
     ...(typeof report.diarizationReady === "boolean" ? { diarizationReady: report.diarizationReady } : {}),
+    ...(typeof report.diarizationRuntime === "string" && report.diarizationRuntime !== ""
+      ? { diarizationRuntime: report.diarizationRuntime }
+      : {}),
   };
 }
 
-/** Runs Whisper transcription & optional pyannote diarization on a local GPU or direct HTTP worker. */
+/** Runs Whisper transcription & optional speaker diarization on a local GPU or direct HTTP worker. */
 export class WhisperMlxBackend {
   readonly model: string;
   readonly diarizationModel: string;
@@ -491,6 +516,9 @@ export class WhisperMlxBackend {
           ? { computeCapability: body.computeCapability }
           : {}),
         ...(typeof body.diarizationReady === "boolean" ? { diarizationReady: body.diarizationReady } : {}),
+        ...(typeof body.diarizationRuntime === "string" && body.diarizationRuntime !== ""
+          ? { diarizationRuntime: body.diarizationRuntime }
+          : {}),
         activeJobs,
         queueDepth,
         busy: body.busy === true || activeJobs > 0 || queueDepth > 0,
@@ -527,7 +555,15 @@ export class WhisperMlxBackend {
       const timeout = AbortSignal.timeout(GPU_PROBE_TIMEOUT_MS);
       const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const proc = Bun.spawn(
-        [python, this.workerScript, "--probe-gpu", "--hf-rageveil-path", this.hfTokenRageveilPath],
+        [
+          python,
+          this.workerScript,
+          "--probe-gpu",
+          "--diarization-model",
+          this.diarizationModel,
+          "--hf-rageveil-path",
+          this.hfTokenRageveilPath,
+        ],
         {
           env: { ...this.env } as Record<string, string>,
           signal: combined,
@@ -686,6 +722,7 @@ export class WhisperMlxBackend {
             ...(health.computeCapability !== undefined ? { computeCapability: health.computeCapability } : {}),
           },
           ...(health.diarizationReady !== undefined ? { diarizationReady: health.diarizationReady } : {}),
+          ...(health.diarizationRuntime !== undefined ? { diarizationRuntime: health.diarizationRuntime } : {}),
           activeJobs,
           queueDepth: health.queueDepth,
           busy: activeJobs > 0 || health.queueDepth > 0 || health.busy,
@@ -723,6 +760,7 @@ export class WhisperMlxBackend {
       backend: probed.gpu.backend,
       gpu: probed.gpu,
       ...(probed.diarizationReady !== undefined ? { diarizationReady: probed.diarizationReady } : {}),
+      ...(probed.diarizationRuntime !== undefined ? { diarizationRuntime: probed.diarizationRuntime } : {}),
       activeJobs: this.activeLocalCalls,
       queueDepth: 0,
       busy: this.activeLocalCalls > 0,

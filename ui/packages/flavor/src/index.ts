@@ -27,9 +27,9 @@
  * - `longTasks` (`long-tasks.ts`): what the workspace's agents are told about reporting long tasks (AGT-510);
  * - `predict` (`predict.ts`): the composer's word completion (`prompts.predict_word`), learned from the prompts the
  *   user sent;
- * - `voice` (`voice/`): **opt-in** (off by default) local MacBook Whisper MLX speech-to-text and pyannote speaker
- *   diarization (`mlx-community/whisper-large-v3-mlx`), providing the `transcribe_audio` workspace agent tool and
- *   optional composer dictation mic (`voice: true` or `{ ... }`);
+ * - `voice` (`voice/`): **opt-in** (off by default) GPU-pooled Whisper speech-to-text
+ *   (`mlx-community/whisper-large-v3-mlx`) and Nemotron 3 speaker diarization, providing the `transcribe_audio`
+ *   workspace agent tool and optional composer dictation mic (`voice: true` or `{ ... }`);
  * - `browser` (`browser/`): built-in Vimperator-style multi-buffer browser (`omfp:browser`).
  *
  * Load it from the user's init file: the layout, keys and look then reach every window daemon-wide, and the URI
@@ -87,13 +87,16 @@ export {
   DEFAULT_VOICE_CHUNK_BYTES,
   DEFAULT_VOICE_TIMEOUT_MS,
   DEFAULT_WHISPER_MODEL,
+  FALLBACK_DIARIZATION_MODEL,
   MAX_JOB_POLL_WAIT_MS,
+  NEMOTRON_MAX_SPEAKERS,
   OmfpPeerRpcClient,
   TRANSCRIBE_TOOL_NAME,
   type TranscribeResult,
   type TranscribeSegment,
   type TranscribeToolArgs,
   VoiceBackendError,
+  type VoiceDiarizationFallback,
   type VoiceEndpoint,
   type VoiceFormat,
   type VoiceGpuBackend,

@@ -1,6 +1,6 @@
 /**
  * Pooled multi-GPU Whisper scheduler across local GPU, OMFP buddy peers (`buddy.json`), and HTTP GPU workers
- * (`voice-peers.json`, `OMFP_WHISPER_ENDPOINTS`, `options.peers`, `options.endpoint`) (DMN-2120..DMN-2124).
+ * (`voice-peers.json`, `OMFP_WHISPER_ENDPOINTS`, `options.peers`, `options.endpoint`) (DMN-2120..DMN-2122, DMN-2124).
  *
  * Scheduling policy:
  * - Never runs Whisper/pyannote on CPU-only hosts or when `voice.local === false` (e.g. Dune delegates exclusively).
@@ -347,6 +347,7 @@ export class VoicePeerPool {
         : allDiarizationKnownFalse
           ? { diarizationReady: false }
           : {}),
+      ...(local.diarizationRuntime !== undefined ? { diarizationRuntime: local.diarizationRuntime } : {}),
       activeJobs: totalActive,
       queueDepth: totalQueued,
       busy: anyReady && poolEntries.filter((p) => p.ready).every((p) => p.busy),

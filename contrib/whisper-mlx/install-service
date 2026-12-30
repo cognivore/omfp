@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install OMFP's persistent Whisper MLX + pyannote loopback HTTP server as a macOS LaunchAgent.
+# Install OMFP's persistent Whisper MLX + speaker diarization loopback HTTP server as a macOS LaunchAgent.
 # Runs strictly on an Apple Silicon MacBook (127.0.0.1:7469 by default).
 # Usage: ./install-service [install|uninstall|status|restart|logs]
 set -euo pipefail
@@ -13,7 +13,7 @@ STATE_DIR="$HOME/.local/state/omfp-whisper-mlx"
 LOG_DIR="$HOME/Library/Logs/omfp-whisper-mlx"
 PORT="${OMFP_WHISPER_PORT:-7469}"
 MODEL="${OMFP_WHISPER_MODEL:-mlx-community/whisper-large-v3-mlx}"
-DIARIZATION_MODEL="${OMFP_WHISPER_DIARIZATION_MODEL:-pyannote/speaker-diarization-community-1}"
+DIARIZATION_MODEL="${OMFP_WHISPER_DIARIZATION_MODEL:-nvidia/Nemotron-3-Diarization}"
 HF_RAGEVEIL_PATH="${OMFP_WHISPER_HF_RAGEVEIL_PATH:-huggingface.co/doma@doma.dev/Big_Token_Doma}"
 
 find_python() {

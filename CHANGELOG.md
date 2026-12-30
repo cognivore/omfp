@@ -14,6 +14,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 *AI-assisted migration and harness notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
 *AI-assisted context menu notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
+*AI-assisted speaker diarization notes by Claude (claude-fable-5-2). Reasoning effort max.*
 *AI-assisted hidden chat fix note by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort 80.*
 
 ### Added
@@ -23,10 +24,20 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   `:move`, **Move…** in a chat's `⋯` menu, a thread's context menu, or drag it in the left column.
 - Agents can organise chats from inside one: `thread_list`, `thread_rename` and `thread_move` work in every agent with
   OMFP tools. Ask a chat to rename or move itself, and it moves when its turn ends.
+- Speaker diarization uses NVIDIA Nemotron 3 Diarization (`nvidia/Nemotron-3-Diarization`, open weights, up to 8
+  speakers) by default: no HuggingFace token, seconds per hour of audio, its MLX conversion through `mlx-audio` on
+  Apple Silicon and `transformers` with torch on CUDA/ROCm. `pyannote/speaker-diarization-community-1` still
+  diarizes when `numSpeakers` exceeds 8, when no Nemotron runtime is installed, when a recount of a recording with
+  six or more detected speakers finds more than 8, or when you set `voice: { diarizationModel:
+  "pyannote/speaker-diarization-community-1" }`. Results name the model used (`diarizationModel`,
+  `diarizationRuntime`) and any fallback (`diarizationFallback`); `voice.status` names the node's engine.
+  **To get Nemotron on an existing worker**, install its runtime into the worker's Python environment
+  (`contrib/whisper-mlx/install --dir <dir>` on a MacBook, `requirements-cuda.txt` on a CUDA peer); until then that
+  worker keeps diarizing with pyannote and says so. A recording with one voice comes back without speaker prefixes.
 - Opt-in GPU-pooled Whisper Large v3 speech-to-text (`mlx-community/whisper-large-v3-mlx` on Apple Silicon MLX,
-  `large-v3` on CUDA/ROCm GPU peers with automatic precision & low-VRAM handling) and parallel pyannote speaker
-  diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style with runtime Rageveil / secret-file
-  HuggingFace token lookup) in `@omfp/flavor` (`voice: true` / `voicePlugin`). Disabled by default; opting in exposes
+  `large-v3` on CUDA/ROCm GPU peers with automatic precision & low-VRAM handling) and speaker diarization (above;
+  the pyannote fallback reads its HuggingFace token at runtime from Rageveil or a secret file) in `@omfp/flavor`
+  (`voice: true` / `voicePlugin`). Disabled by default; opting in exposes
   the read-only `transcribe_audio` agent tool to every agent (Pi, Claude, Codex, Antigravity), adds an optional
   composer dictation mic and `:dictate` command backed by chunked async `voice.job_*` RPCs, automatically pools GPU
   load across OMFP buddy peers (`buddy.json`) and HTTP GPU workers (`voice-peers.json`, `OMFP_WHISPER_ENDPOINTS`) with

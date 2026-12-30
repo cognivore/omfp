@@ -1,6 +1,6 @@
 /**
  * OMFP peer discovery (`buddy.json`, `voice-peers.json`, `OMFP_WHISPER_ENDPOINTS`) and WebSocket `user.call`
- * RPC client for pooled multi-GPU voice transcription (DMN-2122..DMN-2124).
+ * RPC client for pooled multi-GPU voice transcription (DMN-2122, DMN-2124).
  *
  * Uses chunked async jobs (`voice.job_start` -> `voice.job_chunk` -> `voice.job_poll` / `voice.job_cancel`) so every
  * individual WebSocket frame stays well beneath OMFP's `MAX_FRAME_BYTES` and every individual `user.call` finishes

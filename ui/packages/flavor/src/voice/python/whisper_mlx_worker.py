@@ -2,15 +2,20 @@
 """Local GPU speech-to-text and speaker diarization worker (~/whisper-mlx style + CUDA/ROCm).
 
 Supports heterogeneous GPU fleets without ever falling back to CPU-only hosts like Dune:
-  - Apple Silicon MacBook (darwin/arm64): `mlx_whisper` (`mlx-community/whisper-large-v3-mlx`)
-    + parallel `pyannote/speaker-diarization-community-1` on MPS/CPU.
+  - Apple Silicon MacBook (darwin/arm64): `mlx_whisper` (`mlx-community/whisper-large-v3-mlx`).
   - Linux NVIDIA CUDA (e.g. older Turing/Pascal laptop GPUs): `faster-whisper` (`large-v3` with
-    VRAM/compute-aware `float16` or `int8_float16`) or `openai-whisper` on CUDA + parallel
-    `pyannote/speaker-diarization-community-1` (CUDA on >= 7.5 GB VRAM, CPU in parallel on
-    smaller GPUs with automatic OOM fallback).
-  - Linux AMD ROCm: PyTorch GPU `openai-whisper` (`large-v3`) + parallel pyannote.
+    VRAM/compute-aware `float16` or `int8_float16`) or `openai-whisper` on CUDA.
+  - Linux AMD ROCm: PyTorch GPU `openai-whisper` (`large-v3`).
 
-HuggingFace tokens for gated pyannote models are resolved at runtime from:
+Speaker diarization uses NVIDIA Nemotron 3 Diarization (`nvidia/Nemotron-3-Diarization`, open weights,
+no HuggingFace token, at most eight speakers): its MLX conversion through `mlx-audio` on Apple Silicon and
+the original weights through `transformers` + torch on CUDA/ROCm. It takes seconds per hour of audio, so
+it runs before Whisper. `pyannote/speaker-diarization-community-1` remains for what Nemotron cannot
+serve (more than eight requested speakers, or no Nemotron runtime installed) and when it is the configured
+model; it runs in parallel with Whisper (on CUDA with >= 7.5 GB VRAM, otherwise on CPU, with an automatic
+out-of-memory fallback).
+
+HuggingFace tokens for the gated pyannote models are resolved only when pyannote runs, from:
   1. `HF_TOKEN` environment variable
   2. `rageveil show <hf_rageveil_path>` (default: `huggingface.co/doma@doma.dev/Big_Token_Doma`)
   3. `huggingface_hub` / `~/.cache/huggingface/token`
@@ -25,7 +30,9 @@ from concurrent.futures import Future, ThreadPoolExecutor
 import contextlib
 from dataclasses import asdict, dataclass
 import hashlib
+import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -33,14 +40,25 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import IO, Any, Callable, Iterator, Literal, Mapping
+from typing import IO, Any, Callable, Iterable, Iterator, Literal, Mapping, NamedTuple, Protocol, Sequence
 
 # --- Constants ---
 
 DEFAULT_WHISPER_MODEL = "mlx-community/whisper-large-v3-mlx"
 DEFAULT_CUDA_WHISPER_MODEL = "large-v3"
+NEMOTRON_DIARIZATION_MODEL = "nvidia/Nemotron-3-Diarization"
+NEMOTRON_MLX_DIARIZATION_MODEL = "mlx-community/Nemotron-3-Diarization"
+# The model has eight output channels, one per speaker in order of first arrival.
+NEMOTRON_MAX_SPEAKERS = 8
+# Nemotron merges voices once a recording is crowded: it reported six speakers on a thirteen-speaker earnings
+# call. From this many detected speakers on, pyannote counts them as well (see `needs_speaker_recount`).
+NEMOTRON_CROWDED_SPEAKERS = 6
+DEFAULT_DIARIZATION_MODEL = NEMOTRON_DIARIZATION_MODEL
 DEFAULT_PYANNOTE_MODEL = "pyannote/speaker-diarization-community-1"
 DEFAULT_HF_RAGEVEIL_PATH = "huggingface.co/doma@doma.dev/Big_Token_Doma"
+DIARIZATION_SAMPLE_RATE = 16000
+# How far from a speaker turn recognised speech may lie and still belong to it (see `align_segments`).
+NEAREST_TURN_SECONDS = 1.0
 
 # Map MLX repo IDs to the equivalent full OpenAI Whisper checkpoint for CUDA/ROCm peers.
 MLX_TO_CUDA_MODEL_ALIASES: dict[str, str] = {
@@ -319,6 +337,210 @@ def require_gpu(gpu: GpuInfo | None = None) -> GpuInfo:
     return info
 
 
+# --- Speaker Diarization Engines ---
+
+NemotronRuntime = Literal["mlx-audio", "transformers"]
+DiarizationRuntime = Literal["mlx-audio", "transformers", "pyannote.audio"]
+DiarizationFamily = Literal["nemotron", "pyannote"]
+FallbackReason = Literal["speaker_limit", "runtime_missing"]
+
+
+class SpeakerTurn(NamedTuple):
+    """One stretch of a single speaker's activity, in seconds from the start of the recording."""
+
+    start: float
+    end: float
+    speaker: str
+
+
+@dataclass(frozen=True, slots=True)
+class DiarizationFallback:
+    """Why pyannote diarizes a request whose configured model is Nemotron 3 Diarization.
+
+    `message` is a full sentence stating the cause; callers append what happened next.
+    """
+
+    requested_model: str
+    reason: FallbackReason
+    message: str
+
+
+@dataclass(frozen=True, slots=True)
+class UseNemotron:
+    """Diarize with these Nemotron 3 Diarization weights on this runtime."""
+
+    model: str
+    runtime: NemotronRuntime
+
+
+@dataclass(frozen=True, slots=True)
+class UsePyannote:
+    """Diarize with this pyannote pipeline; `fallback` is set when the request asked for Nemotron."""
+
+    model: str
+    fallback: DiarizationFallback | None
+
+
+class DiarizationEnvironment(Protocol):
+    """Which diarization engines a worker's Python environment can run."""
+
+    def nemotron_runtime(self, backend: GpuBackend) -> NemotronRuntime | None: ...
+
+    def pyannote_installed(self) -> bool: ...
+
+
+def diarization_family(model_id: str) -> DiarizationFamily:
+    """Nemotron when the model's own name says so; any other id or path is a pyannote pipeline, as before."""
+    name = model_id.strip().rstrip("/").rsplit("/", 1)[-1].lower()
+    return "nemotron" if "nemotron" in name and "diariz" in name else "pyannote"
+
+
+def resolve_nemotron_model(model_id: str, runtime: NemotronRuntime) -> str:
+    """Pick the published weights each runtime loads; other repositories and local paths stay as given."""
+    cleaned = model_id.strip()
+    if runtime == "mlx-audio" and cleaned == NEMOTRON_DIARIZATION_MODEL:
+        return NEMOTRON_MLX_DIARIZATION_MODEL
+    if runtime == "transformers" and cleaned == NEMOTRON_MLX_DIARIZATION_MODEL:
+        return NEMOTRON_DIARIZATION_MODEL
+    return cleaned
+
+
+def choose_diarizer(
+    requested_model: str,
+    num_speakers: int | None,
+    nemotron_runtime: NemotronRuntime | None,
+) -> UseNemotron | UsePyannote:
+    """Decide which engine diarizes one request, from the configured model and what this worker can run.
+
+    Nemotron 3 Diarization serves every request it can. pyannote takes over, with the reason recorded, when
+    the caller names more speakers than Nemotron has output channels or when no Nemotron runtime is installed.
+    """
+    requested = requested_model.strip() or DEFAULT_DIARIZATION_MODEL
+    if diarization_family(requested) == "pyannote":
+        return UsePyannote(model=requested, fallback=None)
+    if num_speakers is not None and num_speakers > NEMOTRON_MAX_SPEAKERS:
+        return UsePyannote(
+            model=DEFAULT_PYANNOTE_MODEL,
+            fallback=DiarizationFallback(
+                requested_model=requested,
+                reason="speaker_limit",
+                message=(
+                    f"Nemotron 3 Diarization tracks at most {NEMOTRON_MAX_SPEAKERS} speakers and numSpeakers is "
+                    f"{num_speakers}."
+                ),
+            ),
+        )
+    if nemotron_runtime is None:
+        return UsePyannote(
+            model=DEFAULT_PYANNOTE_MODEL,
+            fallback=DiarizationFallback(
+                requested_model=requested,
+                reason="runtime_missing",
+                message=(
+                    "No Nemotron 3 Diarization runtime is installed in this worker's Python environment "
+                    "(mlx-audio on Apple Silicon, transformers with torch on CUDA/ROCm)."
+                ),
+            ),
+        )
+    return UseNemotron(model=resolve_nemotron_model(requested, nemotron_runtime), runtime=nemotron_runtime)
+
+
+def _describe_observed(value: object) -> str:
+    text = repr(value)
+    return text if len(text) <= 60 else f"{text[:57]}..."
+
+
+def checked_speaker_turns(raw: Iterable[Sequence[object]], *, source: str) -> list[SpeakerTurn]:
+    """Admit speaker activity reported by a model runtime as speaker turns.
+
+    A turn needs finite start and end seconds with 0 <= start <= end and a speaker label. A span of no
+    duration carries no speech and is left out. Anything else means the runtime is defective, and its
+    output must not label a transcript.
+    """
+    turns: list[SpeakerTurn] = []
+    for index, item in enumerate(raw):
+        fields = tuple(item)
+        problem: str | None = None
+        if len(fields) != 3:
+            problem = f"it has {len(fields)} fields instead of start, end and speaker"
+        else:
+            start, end, speaker = fields
+            if type(start) not in (int, float) or type(end) not in (int, float):
+                problem = "its start and end are not plain numbers"
+            elif not (math.isfinite(start) and math.isfinite(end)):
+                problem = "its start or end is not finite"
+            elif start < 0 or end < start:
+                problem = "it starts before the recording or ends before it starts"
+            elif type(speaker) is not str or speaker == "":
+                problem = "it has no speaker label"
+            elif end > start:
+                turns.append(SpeakerTurn(float(start), float(end), speaker))
+        if problem is not None:
+            raise WhisperWorkerError(
+                "diarization_failed",
+                f"{source} reported speaker activity that cannot be a speaker turn: entry {index} is "
+                f"{_describe_observed(fields)} and {problem}. A turn needs finite start and end seconds with "
+                "0 <= start <= end and a speaker label, so the transcript was not attributed to speakers.",
+            )
+    return turns
+
+
+def limit_speakers(turns: Sequence[SpeakerTurn], max_speakers: int) -> list[SpeakerTurn]:
+    """Keep the `max_speakers` speakers who spoke longest (the earlier arrival wins a tie), in order."""
+    activity: dict[str, float] = {}
+    arrival: dict[str, int] = {}
+    for position, turn in enumerate(turns):
+        activity[turn.speaker] = activity.get(turn.speaker, 0.0) + (turn.end - turn.start)
+        arrival.setdefault(turn.speaker, position)
+    if len(activity) <= max_speakers:
+        return list(turns)
+    ranked = sorted(activity, key=lambda speaker: (-activity[speaker], arrival[speaker]))
+    kept = frozenset(ranked[:max_speakers])
+    return [turn for turn in turns if turn.speaker in kept]
+
+
+def needs_speaker_recount(turns: Sequence[SpeakerTurn], num_speakers: int | None) -> bool:
+    """Whether Nemotron's turns are crowded enough that more people may have spoken than it can tell apart.
+
+    A caller who states the speaker count has settled the question.
+    """
+    return num_speakers is None and len({turn.speaker for turn in turns}) >= NEMOTRON_CROWDED_SPEAKERS
+
+
+def _module_available(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, AttributeError, ValueError):
+        # A missing or broken parent package means the engine cannot be imported either.
+        return False
+
+
+class InstalledDiarizationPackages:
+    """Reads which diarization engines this interpreter can import; a process asks once per package."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._known: dict[str, bool] = {}
+
+    def _has(self, module: str) -> bool:
+        with self._lock:
+            known = self._known.get(module)
+            if known is None:
+                known = _module_available(module)
+                self._known[module] = known
+            return known
+
+    def nemotron_runtime(self, backend: GpuBackend) -> NemotronRuntime | None:
+        if backend == "mlx" and self._has("mlx_audio.vad"):
+            return "mlx-audio"
+        if self._has("torch") and self._has("transformers.models.nemotron3_diarization"):
+            return "transformers"
+        return None
+
+    def pyannote_installed(self) -> bool:
+        return self._has("pyannote.audio")
+
+
 # --- HuggingFace Token Resolution ---
 
 
@@ -400,21 +622,44 @@ def resolve_hf_token(
     )
 
 
+def diarization_runtime(
+    diarization_model: str = DEFAULT_DIARIZATION_MODEL,
+    *,
+    backend: GpuBackend,
+    environment: DiarizationEnvironment | None = None,
+) -> DiarizationRuntime | None:
+    """The engine that diarizes an ordinary request on this worker, or None when none is installed."""
+    installed = environment if environment is not None else InstalledDiarizationPackages()
+    choice = choose_diarizer(diarization_model, None, installed.nemotron_runtime(backend))
+    if isinstance(choice, UseNemotron):
+        return choice.runtime
+    return "pyannote.audio" if installed.pyannote_installed() else None
+
+
 def check_diarization_ready(
     rageveil_path: str | None = None,
     *,
+    diarization_model: str = DEFAULT_DIARIZATION_MODEL,
+    backend: GpuBackend | None = None,
+    environment: DiarizationEnvironment | None = None,
     env: Mapping[str, str] | None = None,
     home: Path | None = None,
     rageveil_runner: Callable[[str], tuple[int, str, str]] | None = None,
 ) -> bool:
-    """Check whether pyannote is installed and a HuggingFace token is resolvable (never prints token)."""
-    try:
-        import importlib.util
+    """Whether this worker can diarize an ordinary request with its configured model.
 
-        if importlib.util.find_spec("pyannote") is None:
-            return False
-    except Exception:
+    Nemotron 3 Diarization needs only its runtime. pyannote also needs a resolvable HuggingFace token,
+    which is looked up (and never printed) only when pyannote is the engine that would run.
+    """
+    runtime = diarization_runtime(
+        diarization_model,
+        backend=backend if backend is not None else detect_gpu().backend,
+        environment=environment,
+    )
+    if runtime is None:
         return False
+    if runtime != "pyannote.audio":
+        return True
     try:
         resolve_hf_token(rageveil_path, env=env, home=home, rageveil_runner=rageveil_runner)
         return True
@@ -462,15 +707,13 @@ def extension_for_audio(mime_type: str | None = None, filename: str | None = Non
     return ".audio"
 
 
-def load_audio_as_waveform(audio_path: str, sample_rate: int = 16000) -> dict[str, Any]:
-    """Load audio via ffmpeg as a pyannote-compatible waveform dict (bypasses torchcodec)."""
+def decode_audio_pcm(audio_path: str, sample_rate: int = DIARIZATION_SAMPLE_RATE) -> Any:
+    """Decode any recording ffmpeg reads into mono float32 PCM (a numpy array) at `sample_rate`."""
     try:
         import numpy as np  # type: ignore[import-not-found]
-        import torch  # type: ignore[import-not-found]
     except ImportError as exc:
         raise DependencyError(
-            f"Missing Python dependency for speaker diarization: {exc}. "
-            "Install pyannote-audio, torch, and numpy in your GPU worker venv."
+            f"Missing Python dependency for speaker diarization: {exc}. Install numpy in your GPU worker venv."
         ) from exc
 
     cmd = [
@@ -498,7 +741,20 @@ def load_audio_as_waveform(audio_path: str, sample_rate: int = 16000) -> dict[st
         detail = result.stderr.decode("utf-8", errors="replace").strip() or f"exit {result.returncode}"
         raise InvalidInputError(f"ffmpeg could not decode audio: {detail}")
 
-    audio = np.frombuffer(result.stdout, dtype=np.float32).copy()
+    return np.frombuffer(result.stdout, dtype=np.float32).copy()
+
+
+def load_audio_as_waveform(audio_path: str, sample_rate: int = DIARIZATION_SAMPLE_RATE) -> dict[str, Any]:
+    """Load audio via ffmpeg as a pyannote-compatible waveform dict (bypasses torchcodec)."""
+    try:
+        import torch  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise DependencyError(
+            f"Missing Python dependency for pyannote speaker diarization: {exc}. "
+            "Install pyannote-audio and torch in your GPU worker venv."
+        ) from exc
+
+    audio = decode_audio_pcm(audio_path, sample_rate)
     waveform = torch.from_numpy(audio).unsqueeze(0)
     return {"waveform": waveform, "sample_rate": sample_rate}
 
@@ -508,14 +764,22 @@ def load_audio_as_waveform(audio_path: str, sample_rate: int = 16000) -> dict[st
 
 def align_segments(
     whisper_segments: list[dict[str, Any]],
-    speaker_turns: list[tuple[float, float, str]],
+    speaker_turns: Sequence[tuple[float, float, str]],
     *,
     word_level: bool = False,
+    nearest_turn_seconds: float = NEAREST_TURN_SECONDS,
 ) -> list[dict[str, Any]]:
-    """Assign speakers to Whisper segments (or words) by majority temporal overlap."""
+    """Assign speakers to Whisper segments (or words) by majority temporal overlap.
+
+    Whisper's timestamps and a diarizer's turn edges disagree by fractions of a second, so speech that
+    overlaps no turn goes to the turn that starts or ends within `nearest_turn_seconds` of it; speech
+    farther from every turn stays "Unknown".
+    """
 
     def find_speaker(start: float, end: float) -> str:
         overlap_by_speaker: dict[str, float] = {}
+        nearest_gap = nearest_turn_seconds
+        nearest_speaker = "Unknown"
         for turn_start, turn_end, speaker in speaker_turns:
             overlap_start = max(start, turn_start)
             overlap_end = min(end, turn_end)
@@ -523,8 +787,13 @@ def align_segments(
                 overlap_by_speaker[speaker] = overlap_by_speaker.get(speaker, 0.0) + (
                     overlap_end - overlap_start
                 )
+            elif not overlap_by_speaker and overlap_start - overlap_end <= nearest_gap:
+                # Strictly closer turns replace an earlier candidate; the first turn wins a tie.
+                if nearest_speaker == "Unknown" or overlap_start - overlap_end < nearest_gap:
+                    nearest_gap = overlap_start - overlap_end
+                    nearest_speaker = speaker
         if not overlap_by_speaker:
-            return "Unknown"
+            return nearest_speaker
         return max(overlap_by_speaker.items(), key=lambda item: item[1])[0]
 
     if not word_level:
@@ -605,13 +874,15 @@ def format_transcript(
     if fmt == "json":
         return json.dumps(payload or {"segments": segments}, indent=2, ensure_ascii=False)
 
+    # A recording with one voice reads as a plain transcript; the structured result still names its speaker.
+    labelled = diarized and len({seg.get("speaker") for seg in segments if seg.get("speaker") is not None}) >= 2
     lines: list[str] = []
     prev_speaker: str | None = None
     for seg in segments:
         text = seg["text"].strip()
         if not text:
             continue
-        speaker = seg.get("speaker") if diarized else None
+        speaker = seg.get("speaker") if labelled else None
         if speaker is not None and prev_speaker is not None and speaker != prev_speaker:
             lines.append("")
         if fmt == "timestamped":
@@ -634,16 +905,23 @@ def format_transcript(
 
 
 class WhisperMlxEngine:
-    """Runs Whisper GPU transcription (MLX, CUDA, or ROCm) and optional parallel pyannote diarization."""
+    """Runs Whisper GPU transcription (MLX, CUDA, or ROCm) and optional speaker diarization.
+
+    Tests replace the effects, never the decisions: `transcribe_fn` stands in for Whisper, `nemotron_fn` for a
+    Nemotron runtime, `diarize_fn` for the pyannote pipeline, `token_resolver` for the HuggingFace token
+    lookup and `environment` for the packages installed on the worker.
+    """
 
     def __init__(
         self,
         *,
         default_model: str = DEFAULT_WHISPER_MODEL,
-        default_diarization_model: str = DEFAULT_PYANNOTE_MODEL,
+        default_diarization_model: str = DEFAULT_DIARIZATION_MODEL,
         hf_rageveil_path: str = DEFAULT_HF_RAGEVEIL_PATH,
         transcribe_fn: Callable[..., dict[str, Any]] | None = None,
         diarize_fn: Callable[..., list[tuple[float, float, str]]] | None = None,
+        nemotron_fn: Callable[..., Iterable[Sequence[object]]] | None = None,
+        environment: DiarizationEnvironment | None = None,
         token_resolver: Callable[[str | None], str] | None = None,
         enforce_gpu: bool | None = None,
         enforce_apple_silicon: bool | None = None,
@@ -652,8 +930,12 @@ class WhisperMlxEngine:
         self.default_model = default_model
         self.default_diarization_model = default_diarization_model
         self.hf_rageveil_path = hf_rageveil_path
+        self.environment: DiarizationEnvironment = (
+            environment if environment is not None else InstalledDiarizationPackages()
+        )
         self._transcribe_fn = transcribe_fn
         self._diarize_fn = diarize_fn
+        self._nemotron_fn = nemotron_fn
         self._token_resolver = token_resolver
         if enforce_gpu is not None:
             self._enforce_gpu = enforce_gpu
@@ -663,8 +945,10 @@ class WhisperMlxEngine:
             self._enforce_gpu = True
         self._gpu_info = gpu_info
         self._pyannote_lock = threading.Lock()
+        self._nemotron_lock = threading.Lock()
         self._whisper_lock = threading.Lock()
         self._pyannote_pipelines: dict[str, Any] = {}
+        self._nemotron_models: dict[tuple[NemotronRuntime, str], Any] = {}
         self._faster_whisper_models: dict[tuple[str, str], Any] = {}
         self._torch_whisper_models: dict[str, Any] = {}
         self.whisper_loaded_models: set[str] = set()
@@ -678,6 +962,10 @@ class WhisperMlxEngine:
     @property
     def pyannote_loaded_models(self) -> list[str]:
         return sorted(self._pyannote_pipelines.keys())
+
+    @property
+    def nemotron_loaded_models(self) -> list[str]:
+        return sorted(model for _runtime, model in self._nemotron_models)
 
     def _run_whisper_mlx(
         self,
@@ -954,6 +1242,244 @@ class WhisperMlxEngine:
         )
         return turns
 
+    def _choose_diarizer(
+        self,
+        requested_model: str,
+        num_speakers: int | None,
+        gpu: GpuInfo,
+    ) -> UseNemotron | UsePyannote:
+        """Choose the engine for one request and refuse early when the chosen engine is not installed."""
+        choice = choose_diarizer(requested_model, num_speakers, self.environment.nemotron_runtime(gpu.backend))
+        if isinstance(choice, UseNemotron) or self._diarize_fn is not None or self.environment.pyannote_installed():
+            return choice
+        if choice.fallback is None:
+            raise DependencyError(
+                f"{choice.model} is the configured diarization model, but pyannote-audio is not installed in this "
+                "worker's Python environment. Install it on your GPU worker (`pip install pyannote-audio`)."
+            )
+        if choice.fallback.reason == "speaker_limit":
+            raise DependencyError(
+                f"{choice.fallback.message} More speakers need {choice.model}, but pyannote-audio is not "
+                "installed in this worker's Python environment. Install pyannote-audio and provide a HuggingFace "
+                f"token, or omit numSpeakers to diarize up to {NEMOTRON_MAX_SPEAKERS} speakers."
+            )
+        raise DependencyError(
+            f"{choice.fallback.message} {choice.model} could diarize instead, but pyannote-audio is not installed "
+            "either. Install mlx-audio (Apple Silicon) or transformers with torch (CUDA/ROCm) for Nemotron 3 "
+            "Diarization, or pyannote-audio with a HuggingFace token."
+        )
+
+    def _pyannote_token(self, choice: UsePyannote, rageveil_entry: str) -> str:
+        """Resolve the HuggingFace token pyannote needs, keeping why pyannote was needed in the failure."""
+        try:
+            if self._token_resolver is not None:
+                return self._token_resolver(rageveil_entry)
+            return resolve_hf_token(rageveil_entry)
+        except MissingHfTokenError as exc:
+            if choice.fallback is None:
+                raise
+            raise MissingHfTokenError(
+                f"{choice.fallback.message} {choice.model} must diarize this recording instead, and it needs a "
+                f"token: {exc.message}"
+            ) from exc
+
+    def _choose_torch_device(self) -> str:
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available():
+            return "cuda"
+        if torch.backends.mps.is_available():
+            return "mps"
+        return "cpu"
+
+    def _nemotron_mlx_turns(self, audio_path: str, model_id: str) -> list[tuple[float, float, str]]:
+        try:
+            from mlx_audio.vad import load  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise DependencyError(
+                "mlx-audio is not installed in the configured Python environment. "
+                "Install it on your Apple Silicon MacBook (`pip install mlx-audio`)."
+            ) from exc
+
+        with self._nemotron_lock:
+            model = self._nemotron_models.get(("mlx-audio", model_id))
+            if model is None:
+                print(f"  [diarize] Loading {model_id} with mlx-audio...", file=sys.stderr, flush=True)
+                model = load(model_id, strict=True)
+                self._nemotron_models[("mlx-audio", model_id)] = model
+
+        print("  [diarize] Loading audio via ffmpeg...", file=sys.stderr, flush=True)
+        pcm = decode_audio_pcm(audio_path)
+        print("  [diarize] Running Nemotron 3 Diarization...", file=sys.stderr, flush=True)
+        output = model.generate(pcm, sample_rate=DIARIZATION_SAMPLE_RATE)
+        return [
+            (float(segment.start), float(segment.end), f"SPEAKER_{int(segment.speaker):02d}")
+            for segment in output.segments
+        ]
+
+    def _nemotron_transformers_turns(self, audio_path: str, model_id: str) -> list[tuple[float, float, str]]:
+        try:
+            import torch  # type: ignore[import-not-found]
+            from transformers import (  # type: ignore[import-not-found]
+                AutoModelForAudioFrameClassification,
+                AutoProcessor,
+            )
+        except ImportError as exc:
+            raise DependencyError(
+                "transformers with torch is not installed in the configured Python environment. "
+                "Install them on your GPU worker (`pip install 'transformers>=5.18' torch`)."
+            ) from exc
+
+        with self._nemotron_lock:
+            loaded = self._nemotron_models.get(("transformers", model_id))
+            if loaded is None:
+                device = self._choose_torch_device()
+                print(f"  [diarize] Loading {model_id} with transformers on {device}...", file=sys.stderr, flush=True)
+                processor = AutoProcessor.from_pretrained(model_id)
+                model = AutoModelForAudioFrameClassification.from_pretrained(model_id).to(device)
+                model.eval()
+                loaded = (processor, model)
+                self._nemotron_models[("transformers", model_id)] = loaded
+        processor, model = loaded
+
+        print("  [diarize] Loading audio via ffmpeg...", file=sys.stderr, flush=True)
+        pcm = decode_audio_pcm(audio_path)
+
+        def infer() -> Any:
+            inputs = processor(pcm, sampling_rate=DIARIZATION_SAMPLE_RATE).to(model.device, dtype=model.dtype)
+            with torch.inference_mode():
+                logits = model(**inputs).logits
+            return processor.extract_speaker_dict(logits, inputs.attention_mask)[0]
+
+        print("  [diarize] Running Nemotron 3 Diarization...", file=sys.stderr, flush=True)
+        try:
+            segments = infer()
+        except RuntimeError as exc:
+            # A GPU still holding Whisper can run out of memory; the model is small enough for the CPU.
+            if "out of memory" not in str(exc).lower():
+                raise
+            print("  [diarize] GPU OOM detected; retrying Nemotron 3 Diarization on CPU...", file=sys.stderr, flush=True)
+            model.to("cpu")
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            segments = infer()
+        return [
+            (float(segment["Start"]), float(segment["End"]), f"SPEAKER_{int(segment['Speaker']):02d}")
+            for segment in segments
+        ]
+
+    def _run_nemotron(
+        self,
+        audio_path: str,
+        choice: UseNemotron,
+        num_speakers: int | None,
+    ) -> list[SpeakerTurn]:
+        source = f"{choice.model} ({choice.runtime})"
+        try:
+            if self._nemotron_fn is not None:
+                reported = self._nemotron_fn(audio_path, model=choice.model, runtime=choice.runtime)
+            elif choice.runtime == "mlx-audio":
+                reported = self._nemotron_mlx_turns(audio_path, choice.model)
+            else:
+                reported = self._nemotron_transformers_turns(audio_path, choice.model)
+            turns = checked_speaker_turns(reported, source=source)
+        except WhisperWorkerError:
+            raise
+        except Exception as exc:
+            raise WhisperWorkerError(
+                "diarization_failed",
+                f"Nemotron 3 Diarization failed while diarizing with {source}: {type(exc).__name__}: {exc}. "
+                "The request stopped before transcription, so no transcript was produced.",
+            ) from exc
+        if num_speakers is not None:
+            turns = limit_speakers(turns, num_speakers)
+        print(
+            f"  [diarize] Found {len({turn.speaker for turn in turns})} speakers, {len(turns)} turns",
+            file=sys.stderr,
+            flush=True,
+        )
+        return turns
+
+    def _recount_token(
+        self,
+        turns: Sequence[SpeakerTurn],
+        num_speakers: int | None,
+        rageveil_entry: str,
+    ) -> str | None:
+        """The HuggingFace token for a pyannote recount; None when none is due or pyannote cannot run here."""
+        if not needs_speaker_recount(turns, num_speakers):
+            return None
+        if self._diarize_fn is None and not self.environment.pyannote_installed():
+            return None
+        try:
+            if self._token_resolver is not None:
+                return self._token_resolver(rageveil_entry)
+            return resolve_hf_token(rageveil_entry)
+        except MissingHfTokenError:
+            # The recount is a second opinion; without it Nemotron's speakers stand.
+            print(
+                "  [diarize] Crowded recording, but pyannote has no HuggingFace token to recount its speakers.",
+                file=sys.stderr,
+                flush=True,
+            )
+            return None
+
+    def _pyannote_alongside_whisper(
+        self,
+        audio_path: str,
+        *,
+        pyannote_model: str,
+        hf_token: str,
+        num_speakers: int | None,
+        gpu: GpuInfo,
+        required: bool,
+        run_whisper: Callable[[], dict[str, Any]],
+    ) -> tuple[list[tuple[float, float, str]] | None, dict[str, Any]]:
+        """Diarize with pyannote while Whisper transcribes.
+
+        A required diarization that fails ends the request with its cause. An optional one (a recount) is
+        given up, and the transcript is kept: the turns come back as None.
+        """
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            diarize_future: Future[list[tuple[float, float, str]]] = pool.submit(
+                self._run_diarization,
+                audio_path,
+                diarization_model=pyannote_model,
+                hf_token=hf_token,
+                num_speakers=num_speakers,
+                gpu=gpu,
+            )
+            whisper_future: Future[dict[str, Any]] = pool.submit(run_whisper)
+
+            turns: list[tuple[float, float, str]] | None
+            try:
+                turns = diarize_future.result()
+            except Exception as exc:
+                if isinstance(exc, WhisperWorkerError):
+                    failure = exc
+                else:
+                    err_text = str(exc)
+                    if "401" in err_text or "403" in err_text or "gated" in err_text.lower():
+                        failure = AuthRejectedError(
+                            "HuggingFace rejected the token for pyannote diarization. "
+                            f"Accept model terms at https://huggingface.co/{pyannote_model} "
+                            "and https://huggingface.co/pyannote/segmentation-3.0."
+                        )
+                    else:
+                        failure = WhisperWorkerError("diarization_failed", f"pyannote diarization failed: {err_text}")
+                if required:
+                    if failure is exc:
+                        raise
+                    raise failure from exc
+                print(
+                    f"  [diarize] pyannote could not recount the speakers: {failure.message}",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                turns = None
+
+            return turns, whisper_future.result()
+
     def transcribe(
         self,
         audio_path: str,
@@ -992,53 +1518,13 @@ class WhisperMlxEngine:
             if self._transcribe_fn is not None
             else resolve_model_for_backend(requested_model, gpu.backend)
         )
-        pyannote_model = (diarization_model or "").strip() or self.default_diarization_model
+        requested_diarization_model = (diarization_model or "").strip() or self.default_diarization_model
         lang = (language or "").strip() or None
 
-        speaker_turns: list[tuple[float, float, str]] = []
-        if diarize:
-            rageveil_entry = (hf_rageveil_path or "").strip() or self.hf_rageveil_path
-            if self._token_resolver is not None:
-                hf_token = self._token_resolver(rageveil_entry)
-            else:
-                hf_token = resolve_hf_token(rageveil_entry)
+        rageveil_entry = (hf_rageveil_path or "").strip() or self.hf_rageveil_path
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                diarize_future: Future[list[tuple[float, float, str]]] = pool.submit(
-                    self._run_diarization,
-                    str(audio),
-                    diarization_model=pyannote_model,
-                    hf_token=hf_token,
-                    num_speakers=num_speakers,
-                    gpu=gpu,
-                )
-                whisper_future: Future[dict[str, Any]] = pool.submit(
-                    self._run_whisper,
-                    str(audio),
-                    model=requested_model,
-                    word_level=word_level,
-                    language=lang,
-                    task=task,
-                    gpu=gpu,
-                )
-
-                try:
-                    speaker_turns = diarize_future.result()
-                except WhisperWorkerError:
-                    raise
-                except Exception as exc:
-                    err_text = str(exc)
-                    if "401" in err_text or "403" in err_text or "gated" in err_text.lower():
-                        raise AuthRejectedError(
-                            "HuggingFace rejected the token for pyannote diarization. "
-                            f"Accept model terms at https://huggingface.co/{pyannote_model} "
-                            "and https://huggingface.co/pyannote/segmentation-3.0."
-                        ) from exc
-                    raise WhisperWorkerError("diarization_failed", f"pyannote diarization failed: {err_text}") from exc
-
-                whisper_result = whisper_future.result()
-        else:
-            whisper_result = self._run_whisper(
+        def run_whisper() -> dict[str, Any]:
+            return self._run_whisper(
                 str(audio),
                 model=requested_model,
                 word_level=word_level,
@@ -1046,6 +1532,60 @@ class WhisperMlxEngine:
                 task=task,
                 gpu=gpu,
             )
+
+        speaker_turns: Sequence[tuple[float, float, str]] = []
+        diarizer: UseNemotron | UsePyannote | None = None
+        if diarize:
+            diarizer = self._choose_diarizer(requested_diarization_model, num_speakers, gpu)
+
+        if isinstance(diarizer, UseNemotron):
+            # Nemotron needs seconds per hour of audio: finishing it first keeps a single model on the GPU
+            # at a time and leaves MLX to one thread.
+            nemotron_turns = self._run_nemotron(str(audio), diarizer, num_speakers)
+            recount_token = self._recount_token(nemotron_turns, num_speakers, rageveil_entry)
+            if recount_token is None:
+                speaker_turns = nemotron_turns
+                whisper_result = run_whisper()
+            else:
+                print("  [diarize] Crowded recording; pyannote recounts its speakers...", file=sys.stderr, flush=True)
+                recounted, whisper_result = self._pyannote_alongside_whisper(
+                    str(audio),
+                    pyannote_model=DEFAULT_PYANNOTE_MODEL,
+                    hf_token=recount_token,
+                    num_speakers=None,
+                    gpu=gpu,
+                    required=False,
+                    run_whisper=run_whisper,
+                )
+                counted = len({speaker for _start, _end, speaker in recounted}) if recounted is not None else 0
+                if recounted is not None and counted > NEMOTRON_MAX_SPEAKERS:
+                    speaker_turns = recounted
+                    diarizer = UsePyannote(
+                        model=DEFAULT_PYANNOTE_MODEL,
+                        fallback=DiarizationFallback(
+                            requested_model=requested_diarization_model,
+                            reason="speaker_limit",
+                            message=(
+                                f"Nemotron 3 Diarization tracks at most {NEMOTRON_MAX_SPEAKERS} speakers and "
+                                f"pyannote counted {counted} in this recording."
+                            ),
+                        ),
+                    )
+                else:
+                    speaker_turns = nemotron_turns
+        elif isinstance(diarizer, UsePyannote):
+            required_turns, whisper_result = self._pyannote_alongside_whisper(
+                str(audio),
+                pyannote_model=diarizer.model,
+                hf_token=self._pyannote_token(diarizer, rageveil_entry),
+                num_speakers=num_speakers,
+                gpu=gpu,
+                required=True,
+                run_whisper=run_whisper,
+            )
+            speaker_turns = required_turns if required_turns is not None else []
+        else:
+            whisper_result = run_whisper()
 
         raw_segments = list(whisper_result.get("segments") or [])
         plain_text = str(whisper_result.get("text") or "").strip()
@@ -1081,8 +1621,15 @@ class WhisperMlxEngine:
         }
         if detected_language:
             payload["language"] = str(detected_language)
-        if diarize:
-            payload["diarizationModel"] = pyannote_model
+        if diarizer is not None:
+            payload["diarizationModel"] = diarizer.model
+            payload["diarizationRuntime"] = diarizer.runtime if isinstance(diarizer, UseNemotron) else "pyannote.audio"
+            if isinstance(diarizer, UsePyannote) and diarizer.fallback is not None:
+                payload["diarizationFallback"] = {
+                    "requestedModel": diarizer.fallback.requested_model,
+                    "reason": diarizer.fallback.reason,
+                    "message": f"{diarizer.fallback.message} {diarizer.model} diarized this recording instead.",
+                }
             payload["speakers"] = speaker_map
 
         payload["formatted"] = format_transcript(
@@ -1099,20 +1646,31 @@ class WhisperMlxEngine:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Transcribe audio with Whisper (large-v3 on MLX/CUDA/ROCm GPU) and optional pyannote diarization.",
+        description="Transcribe audio with Whisper (large-v3 on MLX/CUDA/ROCm GPU) and optional speaker diarization.",
     )
     parser.add_argument("audio", nargs="?", help="Path to audio file (or use --stdin-mime to read bytes on stdin)")
     parser.add_argument("--probe-gpu", action="store_true", help="Print detected GPU info and diarization readiness as JSON and exit")
     parser.add_argument("--stdin-mime", default=None, help="Read raw audio bytes from stdin with this MIME type")
     parser.add_argument("--filename", default=None, help="Optional original filename when reading from stdin")
     parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help=f"Whisper model (default: {DEFAULT_WHISPER_MODEL})")
-    parser.add_argument("--diarize", action="store_true", help="Enable pyannote speaker diarization in parallel")
+    parser.add_argument("--diarize", action="store_true", help="Attribute the transcript to speakers")
     parser.add_argument(
         "--diarization-model",
-        default=DEFAULT_PYANNOTE_MODEL,
-        help=f"pyannote diarization model (default: {DEFAULT_PYANNOTE_MODEL})",
+        default=DEFAULT_DIARIZATION_MODEL,
+        help=(
+            f"Diarization model (default: {DEFAULT_DIARIZATION_MODEL}; a pyannote pipeline such as "
+            f"{DEFAULT_PYANNOTE_MODEL} selects pyannote)"
+        ),
     )
-    parser.add_argument("--num-speakers", type=int, default=None, help="Exact speaker count when --diarize is set")
+    parser.add_argument(
+        "--num-speakers",
+        type=int,
+        default=None,
+        help=(
+            f"Speaker count when --diarize is set: at most this many speakers with Nemotron (up to "
+            f"{NEMOTRON_MAX_SPEAKERS}), exactly this many with pyannote"
+        ),
+    )
     parser.add_argument("--word-level", action="store_true", help="Word-level timestamps for finer speaker alignment")
     parser.add_argument("--format", choices=VALID_FORMATS, default="text", help="Formatted output style")
     parser.add_argument("--language", default=None, help="Optional ISO language code (auto-detected if omitted)")
@@ -1123,6 +1681,34 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Rageveil secret path for HF token (default: {DEFAULT_HF_RAGEVEIL_PATH})",
     )
     return parser
+
+
+def probe_report(
+    model: str,
+    diarization_model: str,
+    hf_rageveil_path: str | None,
+    *,
+    gpu: GpuInfo | None = None,
+    environment: DiarizationEnvironment | None = None,
+) -> dict[str, Any]:
+    """What `--probe-gpu` prints: the GPU's fields at the top level, then models and diarization readiness."""
+    detected = gpu if gpu is not None else detect_gpu()
+    installed = environment if environment is not None else InstalledDiarizationPackages()
+    runtime = diarization_runtime(diarization_model, backend=detected.backend, environment=installed)
+    return {
+        **detected.to_dict(),
+        "platform": platform.system().lower(),
+        "arch": platform.machine().lower(),
+        "model": resolve_model_for_backend(model, detected.backend),
+        "diarizationModel": diarization_model,
+        "diarizationReady": check_diarization_ready(
+            hf_rageveil_path,
+            diarization_model=diarization_model,
+            backend=detected.backend,
+            environment=installed,
+        ),
+        **({"diarizationRuntime": runtime} if runtime is not None else {}),
+    }
 
 
 @contextlib.contextmanager
@@ -1156,20 +1742,7 @@ def main(argv: list[str] | None = None, *, engine: WhisperMlxEngine | None = Non
 
 def _run_command(args: argparse.Namespace, channel: IO[str], engine: WhisperMlxEngine | None) -> int:
     if args.probe_gpu:
-        gpu = detect_gpu()
-        print(
-            json.dumps(
-                {
-                    **gpu.to_dict(),
-                    "platform": platform.system().lower(),
-                    "arch": platform.machine().lower(),
-                    "model": resolve_model_for_backend(args.model, gpu.backend),
-                    "diarizationModel": args.diarization_model,
-                    "diarizationReady": check_diarization_ready(args.hf_rageveil_path),
-                }
-            ),
-            file=channel,
-        )
+        print(json.dumps(probe_report(args.model, args.diarization_model, args.hf_rageveil_path)), file=channel)
         return 0
 
     temp_file: Path | None = None

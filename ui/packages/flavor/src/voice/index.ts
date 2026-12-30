@@ -1,6 +1,6 @@
 /**
- * Opt-in GPU-pooled Whisper voice recognition and pyannote speaker diarization (`@omfp/flavor`'s `voice` part,
- * DMN-2120..DMN-2124, AGT-556, UI-2170..UI-2172).
+ * Opt-in GPU-pooled Whisper voice recognition and Nemotron/pyannote speaker diarization (`@omfp/flavor`'s `voice`
+ * part, DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2129, AGT-556, UI-2170..UI-2172).
  *
  * Off by default. Opt in from `~/.config/omfp/init.ts` with `ctx.plugin(flavor, { voice: true })` (or a
  * {@link VoiceOptions} object such as `{ local: false }` on CPU-only Dune) or standalone `ctx.plugin(voicePlugin, ...)`.
@@ -10,7 +10,7 @@
  *   optional shared local GPU HTTP server, pools load across OMFP buddy peers & HTTP GPU workers, and loads the
  *   browser dictation window module (`window/index.tsx`: composer mic button, recording panel, `:dictate`).
  * - Workspace host (`voiceToolPlugin`, `inject: ["omfp"]`): registers the `transcribe_audio` agent tool so any agent
- *   (Pi, Claude, Codex, Antigravity) can call GPU-pooled speech-to-text and pyannote speaker diarization.
+ *   (Pi, Claude, Codex, Antigravity) can call GPU-pooled speech-to-text and speaker diarization.
  */
 
 import { randomUUID } from "node:crypto";
@@ -70,9 +70,12 @@ export {
   DEFAULT_VOICE_CHUNK_BYTES,
   DEFAULT_VOICE_TIMEOUT_MS,
   DEFAULT_WHISPER_MODEL,
+  FALLBACK_DIARIZATION_MODEL,
   MAX_JOB_POLL_WAIT_MS,
+  NEMOTRON_MAX_SPEAKERS,
   type TranscribeResult,
   type TranscribeSegment,
+  type VoiceDiarizationFallback,
   type VoiceEndpoint,
   type VoiceFormat,
   type VoiceGpuBackend,

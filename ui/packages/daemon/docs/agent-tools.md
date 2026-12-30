@@ -93,7 +93,7 @@ without one the plugin declares nothing and logs why), `headless` (default `true
 ## Opt-in GPU-pooled Whisper voice & diarization (`transcribe_audio`)
 
 Whisper Large v3 speech-to-text (`mlx-community/whisper-large-v3-mlx` on Apple Silicon MLX, `large-v3` on CUDA/ROCm
-GPU peers) and optional parallel pyannote speaker diarization (`pyannote/speaker-diarization-community-1`) are
+GPU peers) and speaker diarization with NVIDIA Nemotron 3 Diarization (`nvidia/Nemotron-3-Diarization`) are
 **opt-in** in `@omfp/flavor` and automatically pool load across reachable GPU peers:
 
 ```ts
@@ -111,10 +111,16 @@ When opted in, every workspace exposes the read-only `transcribe_audio` tool to 
 Antigravity):
 
 - `path`: workspace-relative or absolute path to an audio/video file (any format `ffmpeg` decodes).
-- `diarize`: run pyannote speaker diarization in parallel with Whisper (default `false`). Prefers GPU peers with a
-  HuggingFace token via `HF_TOKEN`, `OMFP_WHISPER_HF_TOKEN_FILE`,
-  `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or HuggingFace cache without printing or logging it.
-- `numSpeakers`, `wordLevel`, `format` (`"text"` | `"timestamped"` | `"json"`), `language`, `task`
+- `diarize`: attribute the transcript to speakers (default `false`). A recording with one voice comes back without
+  speaker prefixes.
+- `numSpeakers`: the speaker count when you know it. Nemotron tells at most 8 speakers apart and treats the number
+  as an upper bound; above 8, `pyannote/speaker-diarization-community-1` diarizes instead (it needs a HuggingFace
+  token on the worker: `HF_TOKEN`, `OMFP_WHISPER_HF_TOKEN_FILE`,
+  `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or the HuggingFace cache, never printed or logged).
+  Without it, a recording where Nemotron detects 6 or more speakers is recounted by pyannote when that worker has
+  it, and pyannote's speakers are used if it finds more than 8. The result's `diarizationModel` and
+  `diarizationFallback` say which model labelled the speakers and why.
+- `wordLevel`, `format` (`"text"` | `"timestamped"` | `"json"`), `language`, `task`
   (`"transcribe"` | `"translate"`), `model`.
 
 See `contrib/whisper-mlx/README.md` for MacBook MLX and Linux CUDA GPU worker setup.
