@@ -442,6 +442,7 @@ export {
   ChatComposer,
   type ChatComposerProps,
   focusComposer,
+  hasDesktopComposerFocus,
   insertAtCaret,
   PasteChips,
   SendStatus,

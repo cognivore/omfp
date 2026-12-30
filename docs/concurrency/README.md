@@ -1334,6 +1334,7 @@ message for review. Its reminder distinguishes an accepted message
 from a lost reply. Older daemons omit the notice,
 so a window waits for the reply before it associates either row.
 
+TLC exhausted 3,348 states at depth 14 for both safety and progress.
 The component replays mount the list, header and chat together.
 After an unrelated publication they cross two paint timings with
 three navigation paths and six outcomes, giving 36 schedules.
@@ -1342,8 +1343,10 @@ and its first paint.
 The browser journeys hold only the create reply while the real
 index stays live. They check the selected row on every animation
 frame, inspect the locked composer and then release the receipt.
-An Antigravity journey starts a second chat over another socket,
-selects that chat and checks a late reply leaves it selected.
+Two Antigravity journeys start a second chat over another socket.
+One stays in that chat and checks a late reply leaves it selected.
+The other returns to the pending composer and types a follow-up
+without a click after acceptance.
 Another journey blocks the host itself, then fails it and checks
 that both text and an attachment come back without a provider call.
 
@@ -1357,9 +1360,11 @@ just with-web-bundle 'bun test --cwd ui packages/e2e/test/composer.test.ts -t "o
 
 [arrival.qnt](arrival.qnt) covers the time between a desktop submit
 and the first transcript. The first message is accepted. A person can
-move focus before the receipt, move it while the transcript loads, or
-leave and return during loading. With a legacy daemon the person
-can open an early index row and be sending a follow-up. A synchronous widget
+leave and return to a fresh editor before the receipt, move focus to a
+filter and dismiss it, or leave and return during loading. The layout
+can switch to a phone before the receipt or while the transcript loads.
+With a legacy daemon the person can open an early index row and be
+sending a follow-up. A synchronous widget
 callback can throw after acceptance. The confirmation can expire before
 the transcript arrives.
 
@@ -1368,11 +1373,18 @@ quint verify arrival.qnt --backend tlc --step silent --invariants safe # trace
 quint verify arrival.qnt --backend tlc --step dropFocus --invariants safe # trace
 quint verify arrival.qnt --backend tlc --step grabFocus --invariants safe # trace
 quint verify arrival.qnt --backend tlc --step staleFocus --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step originalField --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step originalLayout --invariants safe # trace
+quint verify arrival.qnt --backend tlc --step revive --invariants safe # trace
 quint verify arrival.qnt --backend tlc --step lateWins --invariants safe # trace
 quint verify arrival.qnt --backend tlc --step repeat --invariants safe # trace
 quint verify arrival.qnt --backend tlc --step expireFocus --invariants safe # trace
 quint verify arrival.qnt --backend tlc --step guarded --invariants safe # complete
 quint verify arrival.qnt --backend tlc --step guarded --invariants noTyping # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noRemount # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noDismissal # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noEarlyPhone # trace
+quint verify arrival.qnt --backend tlc --step guarded --invariants noLatePhone # trace
 quint verify arrival.qnt --backend tlc --step guarded --invariants noSlowTyping # trace
 quint verify arrival.qnt --backend tlc --step guarded --invariants noEarlyMove # trace
 quint verify arrival.qnt --backend tlc --step guarded --invariants noLaterMove # trace
@@ -1385,19 +1397,23 @@ The controls omit the confirmation, drop the cursor, move it against
 the person's wishes, keep a focus request across navigation, let the
 first reply confirm the follow-up, leave accepted text ready for a
 second send after a widget error or expire the focus request with the
-confirmation. The witnesses require uninterrupted typing even after
-expiry, both opportunities to move focus, leaving and returning, a
-pending follow-up and a broken handler. The feedback model checks
+confirmation. Three more reuse the original field, reuse the desktop
+layout, or revive typing after the filter closes. The witnesses
+require uninterrupted typing even after expiry, both opportunities to
+move focus, a remounted editor, a dismissed filter, both layout changes,
+leaving and returning, a pending follow-up and a broken handler.
+The feedback model checks
 expiry during ordinary sends. Neither model establishes how a
 particular browser manages focus.
 
-TLC exhausted 53 states at depth 7. The React tests advance a clock
+TLC exhausted 482 states at depth 10. The React tests advance a clock
 by ten seconds, switch away at expiry and switch before the loading
 view can mount. The headless browser types its second message without
 clicking the new field.
 
 ```text
 bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/draft.test.tsx -t 'typing before choosing|a slow transcript|a user moving focus|a late first receipt|a switch before|leaving the loading|a broken .* handler'
+bun test --cwd ui --preload ./test/dom.ts packages/app/test/widgets/thread-start.test.tsx -t 'one first send|phone layout|closing a filter|later focus choice'
 bun test --cwd ui packages/e2e/test/composer.test.ts -t 'send button lights'
 ```
 

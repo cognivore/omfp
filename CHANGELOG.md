@@ -221,7 +221,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 ### Fixed
 
 - Starting a chat now shows one row throughout startup. Your first message and attachments stay visible while the
-  agent starts. If startup fails, you get the draft back.
+  agent starts. If startup fails, you get the draft back. If an accepted chat disappears before it opens, the draft
+  reminds you to check your threads before sending again.
+- On desktop, returning to a pending first message lets you type a follow-up as soon as the chat opens.
+  Moving to another field while the chat loads cancels that focus change.
 - On desktop, a failed send or a lost reply no longer puts the error notice over the Start or Send button.
 - After a cancelled dictation you can type on: the message box takes the focus back with its caret where it was
   (`focusComposer`, `omfp/sdk`). The keys you typed next used to go to the thread list. `Escape` also cancels a

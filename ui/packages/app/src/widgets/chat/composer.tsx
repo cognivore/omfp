@@ -98,7 +98,7 @@ import { trackPending } from "./pending.tsx";
 import type { WidgetProps } from "./props.ts";
 import { QueueChips } from "./queue.tsx";
 import { RunButton } from "./run.tsx";
-import { SendStatus, trackPrompt, useDelivery, useFirstReceipt } from "./sending.tsx";
+import { SendStatus, trackPrompt, useDelivery, useFirstReceipt, useResumeTyping } from "./sending.tsx";
 import { clearedDraftKey, useClock, useObservedElapsed, useSelectedThread } from "./state.ts";
 import { SwarmLaunch } from "./swarm.tsx";
 import { useCoarsePointer, useTouchTyping } from "./touch.ts";
@@ -435,11 +435,8 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
   const blank = isBlank(message) && !reading;
   const disabled = !canSend || locked || blank;
   const touch = useTouchTyping();
-  // A phone's composer shows no keys, even with a keyboard (UI-1273); Enter still follows the pointer (UI-421).
-  const [layout] = useWindowState(FRAME_LAYOUT);
-  const keyless = touch || layout === "mobile";
   const labels = strings.shell.draft;
-  const accepted = useFirstReceipt(inputRef, !keyless);
+  const accepted = useFirstReceipt();
   const lastDraft = useRef<DraftThread | undefined>(undefined);
   useEffect(() => {
     const previous = lastDraft.current;
@@ -920,7 +917,8 @@ export const Composer = memo(function Composer({
   const canSend = useCanSendPrompt();
   const blank = isBlank(draft);
   const disabled = !canSend || switching || reads.length > 0 || blank;
-  const delivery = useDelivery(threadId, blank, inputRef);
+  useResumeTyping(threadId, inputRef, blank && !keyless);
+  const delivery = useDelivery(threadId, blank);
   const watchEcho = useSentEcho(inputRef, threadId, useCoarsePointer());
   const attach = useCallback(
     (files: readonly File[]) => {
