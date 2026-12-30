@@ -21,6 +21,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 *AI-assisted note on dictation in chats on other machines by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 *AI-assisted notes on dictation in one line, composer parts' draft panels and busy icon buttons by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 *AI-assisted note on views as Android apps by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort max.*
+*AI-assisted note on keeping loaded modules in outdated windows by Antigravity (Gemini).*
 
 ### Added
 
@@ -232,6 +233,11 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 - On desktop, returning to a pending first message lets you type a follow-up as soon as the chat opens.
   Moving to another field while the chat loads cancels that focus change.
 - On desktop, a failed send or a lost reply no longer puts the error notice over the Start or Send button.
+- Open windows waiting to reload after an `omfp evolve` update no longer break with missing `omfp/sdk` or `omfp/kit`
+  export errors (such as `Init file the user's init.ts failed … does not provide an export named 'focusComposer'`).
+  Outdated windows—and reconnecting windows before `index` confirms the restarted daemon's release—now keep their
+  already-loaded init registrations and rendered widgets intact until reloaded instead of importing modules built for a
+  newer bundle.
 - After a cancelled dictation you can type on: the message box takes the focus back with its caret where it was
   (`focusComposer`, `omfp/sdk`). The keys you typed next used to go to the thread list. `Escape` also cancels a
   transcription that you started with the mouse.
