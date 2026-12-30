@@ -35,6 +35,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   (`contrib/whisper-mlx/install --dir <dir>` on a MacBook, `requirements-cuda.txt` on a CUDA peer); until then that
   worker keeps diarizing with pyannote and says so. Diarization models borrow a CUDA GPU for their run only and
   release it before Whisper starts, so an 8 GB card holds one model at a time.
+- An idle voice worker gives its memory back: the local GPU server unloads its models after 10 minutes without a
+  request and loads them again on demand (`voice: { idleUnloadSeconds }`, `0` keeps them loaded).
 - `transcribe_audio` attributes transcripts to speakers by default (whenever a GPU worker is ready to diarize) and
   matches speakers word by word; pass `diarize: false` for a plain transcript. A recording with one voice comes
   back without speaker prefixes.

@@ -1,7 +1,7 @@
 /**
  * Tests for `@omfp/flavor`'s opt-in GPU-pooled Whisper voice recognition, multi-GPU peer scheduling,
  * chunked async job RPCs, Nemotron/pyannote speaker diarization, and `transcribe_audio` agent tool
- * (DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2130, DMN-2131, AGT-559, AGT-560).
+ * (DMN-2120..DMN-2122, DMN-2124, DMN-2128, DMN-2130..DMN-2132, AGT-559, AGT-560).
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -591,6 +591,55 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     expect(existsSync(join(sharedDir, "server.token"))).toBe(false);
   });
 
+  // spec: DMN-2132
+  test("tells its managed server how long idle models may stay loaded", async () => {
+    const dir = makeTempDir("omfp-whisper-idle-");
+    const echoServer = join(dir, "echo-server.ts");
+    writeFileSync(
+      echoServer,
+      `
+      const args = process.argv.slice(2);
+      const at = args.indexOf("--idle-unload-seconds");
+      const idle = at === -1 ? "server default" : args[at + 1];
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url);
+          if (url.pathname === "/health") return Response.json({ ok: true, backend: "mlx", gpuAvailable: true, activeJobs: 0, queueDepth: 0, busy: false });
+          return Response.json({ model: "m", diarized: false, format: "text", text: idle, formatted: idle, durationSeconds: 1, segments: [] });
+        },
+      });
+      console.log(JSON.stringify({ ready: true, url: "http://127.0.0.1:" + server.port, pid: process.pid }));
+      `,
+    );
+    const idleSetting = async (options: { idleUnloadSeconds?: number }, name: string): Promise<string> => {
+      const backend = new WhisperMlxBackend(
+        { python: process.execPath, execution: "server", ...options },
+        {
+          platform: "darwin",
+          arch: "arm64",
+          sharedDir: join(dir, name),
+          manageLocalServer: true,
+          serverScript: echoServer,
+          env: {},
+          gpu: { available: true, backend: "mlx", name: "Apple Silicon (MLX)" },
+        },
+      );
+      disposables.push(backend);
+      return (await backend.transcribe({ audioBase64: Buffer.from("clip").toString("base64") })).text;
+    };
+
+    expect(await idleSetting({}, "default")).toBe("server default");
+    expect(await idleSetting({ idleUnloadSeconds: 300 }, "five-minutes")).toBe("300");
+    expect(await idleSetting({ idleUnloadSeconds: 0 }, "never")).toBe("0");
+    for (const bad of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => new WhisperMlxBackend({ idleUnloadSeconds: bad }, { env: {} })).toThrow(
+        "voice.idleUnloadSeconds must be a number of seconds, 0 or more",
+      );
+    }
+  });
+
   // spec: DMN-2128
   test("subprocess execution pipes base64 audio to stdin and parses JSON transcript", async () => {
     const dir = makeTempDir("omfp-whisper-subproc-");
@@ -1124,7 +1173,7 @@ export default (ctx) => {
     expect(runText).toContain("Worker: septnesis");
   });
 
-  // spec: DMN-2121, DMN-2128, DMN-2130, DMN-2131
+  // spec: DMN-2121, DMN-2128, DMN-2130, DMN-2131, DMN-2132
   test("real Python whisper_mlx_worker.py enforces GPU-only execution and passes its unit suite", async () => {
     const pyTestDir = new URL(".", import.meta.url).pathname;
     const proc = Bun.spawn(["python3", "-B", "-m", "unittest", "discover", "-s", pyTestDir, "-p", "test_*.py"], {

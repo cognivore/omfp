@@ -1,6 +1,6 @@
 /**
  * Local GPU Whisper backend client and single-node HTTP/subprocess runner (DMN-2120..DMN-2122,
- * DMN-2124, DMN-2128, DMN-2130, DMN-2131).
+ * DMN-2124, DMN-2128, DMN-2130..DMN-2132).
  *
  * Supported local GPU backends:
  * 1. **Apple Silicon MacBook (`darwin/arm64`)**: `mlx-whisper` (`mlx-community/whisper-large-v3-mlx`) + optional
@@ -396,6 +396,8 @@ export class WhisperMlxBackend {
   readonly execution: "server" | "subprocess";
   readonly endpoint: VoiceEndpoint | undefined;
   readonly localAllowed: boolean;
+  /** Passed to the managed server when configured; otherwise the server uses its own default. */
+  readonly idleUnloadSeconds: number | undefined;
 
   private readonly platformName: string;
   private readonly archName: string;
@@ -441,6 +443,16 @@ export class WhisperMlxBackend {
     this.maxAudioBytes = options.maxAudioBytes ?? DEFAULT_MAX_AUDIO_BYTES;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_VOICE_TIMEOUT_MS;
     this.execution = options.execution ?? "server";
+    if (
+      options.idleUnloadSeconds !== undefined &&
+      !(Number.isFinite(options.idleUnloadSeconds) && options.idleUnloadSeconds >= 0)
+    ) {
+      throw new VoiceBackendError(
+        "bad_request",
+        `voice.idleUnloadSeconds must be a number of seconds, 0 or more (0 keeps models loaded); got ${options.idleUnloadSeconds}.`,
+      );
+    }
+    this.idleUnloadSeconds = options.idleUnloadSeconds;
     this.endpoint = resolveEndpoint(options.endpoint, this.env);
     this.localAllowed = isLocalExecutionAllowed(options, this.env);
   }
@@ -1026,6 +1038,7 @@ export class WhisperMlxBackend {
       this.hfTokenRageveilPath,
       "--token-file",
       tokenFile,
+      ...(this.idleUnloadSeconds !== undefined ? ["--idle-unload-seconds", String(this.idleUnloadSeconds)] : []),
     ];
     const proc = Bun.spawn(args, {
       env: { ...this.env } as Record<string, string>,

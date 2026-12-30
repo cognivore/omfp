@@ -8,6 +8,10 @@ runs directly inside `~/whisper-mlx/.venv` on MacBook or a CUDA venv on Linux GP
 Endpoints:
   GET  /health         - liveness, GPU backend/name/VRAM, models, diarization readiness and runtime, queue depth
   POST /v1/transcribe  - transcribe a local file (`path`) or uploaded audio (`audioBase64`)
+
+Models are loaded by the first request that needs them and unloaded again after `--idle-unload-seconds`
+(`OMFP_WHISPER_IDLE_UNLOAD_SECONDS`, default 600, 0 never) without a request, so an idle worker on a shared
+machine holds no GPU or unified memory.
 """
 
 from __future__ import annotations
@@ -19,6 +23,7 @@ import hmac
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -26,7 +31,8 @@ import signal
 import sys
 import tempfile
 import threading
-from typing import Any
+import time
+from typing import Any, Callable
 
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
@@ -54,6 +60,41 @@ from whisper_mlx_worker import (  # noqa: E402
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 7469
 DEFAULT_MAX_BODY_BYTES = 384 * 1024 * 1024  # ~256 MiB raw audio encoded as base64
+DEFAULT_IDLE_UNLOAD_SECONDS = 600.0
+IDLE_UNLOAD_ENV = "OMFP_WHISPER_IDLE_UNLOAD_SECONDS"
+
+
+def parse_idle_unload_seconds(raw: str) -> float:
+    """Read how long the server may sit without a request before it unloads its models; 0 keeps them."""
+    try:
+        seconds = float(raw)
+    except ValueError:
+        seconds = math.nan
+    if not math.isfinite(seconds) or seconds < 0:
+        raise InvalidInputError(
+            "The idle unload time must be a number of seconds, 0 or more (0 keeps the models loaded); "
+            f"got {raw!r}."
+        )
+    return seconds
+
+
+def idle_unload_due(
+    *,
+    now: float,
+    last_activity: float,
+    idle_unload_seconds: float,
+    active_jobs: int,
+    queue_depth: int,
+    models_resident: bool,
+) -> bool:
+    """Whether a server that holds models has been without a request for the configured time."""
+    return (
+        idle_unload_seconds > 0
+        and models_resident
+        and active_jobs == 0
+        and queue_depth == 0
+        and now - last_activity >= idle_unload_seconds
+    )
 
 
 def load_bearer_token(
@@ -96,6 +137,8 @@ class WhisperHttpServer(ThreadingHTTPServer):
         bearer_token: str | None = None,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         diarization_ready: bool | None = None,
+        idle_unload_seconds: float = DEFAULT_IDLE_UNLOAD_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.engine = engine
         self.bearer_token = bearer_token
@@ -106,7 +149,43 @@ class WhisperHttpServer(ThreadingHTTPServer):
         self.active_jobs = 0
         self.queue_depth = 0
         self._diarization_ready = diarization_ready
+        self.idle_unload_seconds = idle_unload_seconds
+        self._clock = clock
+        self.last_activity = clock()
         super().__init__(server_address, _WhisperRequestHandler)
+
+    def note_activity(self) -> None:
+        """A request arrived or finished: the quiet spell before an unload starts over."""
+        with self._state_lock:
+            self.last_activity = self._clock()
+
+    def unload_if_idle(self) -> bool:
+        """Unload every model when no request has come for `idle_unload_seconds`; says whether it did."""
+        resident = any(self.engine.resident_models().values())
+        with self._state_lock:
+            due = idle_unload_due(
+                now=self._clock(),
+                last_activity=self.last_activity,
+                idle_unload_seconds=self.idle_unload_seconds,
+                active_jobs=self.active_jobs,
+                queue_depth=self.queue_depth,
+                models_resident=resident,
+            )
+        if not due or not self.inference_lock.acquire(blocking=False):
+            return False
+        try:
+            with self._state_lock:
+                # A request that arrived since the check waits for this lock and loads its models afresh.
+                if self.active_jobs or self.queue_depth:
+                    return False
+            self.engine.unload_models()
+        finally:
+            self.inference_lock.release()
+        sys.stderr.write(
+            f"[whisper-gpu-server] No request for {self.idle_unload_seconds:g} s: models unloaded.\n"
+        )
+        sys.stderr.flush()
+        return True
 
     def diarization_ready(self) -> bool:
         if self._diarization_ready is not None:
@@ -184,6 +263,7 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
                 "whisperLoadedModels": sorted(self.server.engine.whisper_loaded_models),
                 "nemotronLoadedModels": self.server.engine.nemotron_loaded_models,
                 "pyannoteLoadedModels": self.server.engine.pyannote_loaded_models,
+                "idleUnloadSeconds": self.server.idle_unload_seconds,
                 "busy": busy,
                 "activeJobs": active_jobs,
                 "queueDepth": queue_depth,
@@ -308,6 +388,7 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
             if hf_rageveil_path is not None and not isinstance(hf_rageveil_path, str):
                 raise InvalidInputError("hfTokenRageveilPath must be a string.")
 
+            self.server.note_activity()
             with self.server._state_lock:
                 self.server.queue_depth += 1
             try:
@@ -334,6 +415,7 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
                         with self.server._state_lock:
                             self.server.active_jobs = max(0, self.server.active_jobs - 1)
                             self.server.busy = self.server.active_jobs > 0
+                        self.server.note_activity()
             except Exception:
                 # If an error happened before acquiring the lock, undo queue_depth.
                 with self.server._state_lock:
@@ -394,6 +476,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=f"Maximum HTTP request body size in bytes (default: {DEFAULT_MAX_BODY_BYTES})",
     )
     parser.add_argument(
+        "--idle-unload-seconds",
+        default=None,
+        help=(
+            "Unload every model after this many seconds without a request; 0 keeps them loaded "
+            f"(default: ${IDLE_UNLOAD_ENV}, else {DEFAULT_IDLE_UNLOAD_SECONDS:g})"
+        ),
+    )
+    parser.add_argument(
         "--allow-non-apple-silicon",
         "--allow-no-gpu",
         dest="allow_no_gpu",
@@ -414,6 +504,17 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"error": {"code": exc.code, "message": exc.message}}), file=sys.stderr)
             return 1
 
+    idle_setting = args.idle_unload_seconds
+    if idle_setting is None:
+        idle_setting = os.environ.get(IDLE_UNLOAD_ENV, "").strip() or None
+    try:
+        idle_unload_seconds = (
+            DEFAULT_IDLE_UNLOAD_SECONDS if idle_setting is None else parse_idle_unload_seconds(idle_setting)
+        )
+    except InvalidInputError as exc:
+        print(json.dumps({"error": {"code": exc.code, "message": exc.message}}), file=sys.stderr)
+        return 1
+
     bearer_token = load_bearer_token(token_env=args.token_env, token_file=args.token_file)
     engine = WhisperMlxEngine(
         default_model=args.model,
@@ -426,10 +527,23 @@ def main(argv: list[str] | None = None) -> int:
         engine=engine,
         bearer_token=bearer_token,
         max_body_bytes=args.max_body_bytes,
+        idle_unload_seconds=idle_unload_seconds,
     )
     host, port = server.server_address[:2]
 
+    stopping = threading.Event()
+
+    def _watch_idle() -> None:
+        # Checking a quarter of the idle time apart keeps a model at most a quarter longer than configured.
+        interval = max(1.0, min(30.0, idle_unload_seconds / 4))
+        while not stopping.wait(interval):
+            server.unload_if_idle()
+
+    if idle_unload_seconds > 0:
+        threading.Thread(target=_watch_idle, name="idle-unload", daemon=True).start()
+
     def _shutdown(_signum: int, _frame: Any) -> None:
+        stopping.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
 
     signal.signal(signal.SIGTERM, _shutdown)
@@ -448,6 +562,7 @@ def main(argv: list[str] | None = None) -> int:
                 "gpuName": gpu.name,
                 "model": resolve_model_for_backend(args.model, gpu.backend),
                 "diarizationModel": args.diarization_model,
+                "idleUnloadSeconds": idle_unload_seconds,
             }
         ),
         flush=True,
@@ -455,6 +570,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         server.serve_forever()
     finally:
+        stopping.set()
         server.server_close()
     return 0
 

@@ -548,6 +548,22 @@ def release_torch_memory() -> None:
         torch.mps.empty_cache()
 
 
+def release_accelerator_memory() -> None:
+    """Give back the cached GPU memory of every framework this process has imported: PyTorch and MLX.
+
+    For a worker with no model in use. MLX is left alone between the steps of one request, since Whisper
+    on Apple Silicon reuses what the diarizer freed.
+    """
+    release_torch_memory()
+    mlx_core = sys.modules.get("mlx.core")
+    clear_cache = getattr(mlx_core, "clear_cache", None)
+    if clear_cache is None:
+        # MLX releases before `mlx.core.clear_cache` kept it under `mlx.core.metal`.
+        clear_cache = getattr(getattr(mlx_core, "metal", None), "clear_cache", None)
+    if clear_cache is not None:
+        clear_cache()
+
+
 def _module_available(name: str) -> bool:
     try:
         return importlib.util.find_spec(name) is not None
@@ -1010,6 +1026,34 @@ class WhisperMlxEngine:
     @property
     def nemotron_loaded_models(self) -> list[str]:
         return sorted(model for _runtime, model in self._nemotron_models)
+
+    def resident_models(self) -> dict[str, list[str]]:
+        """The models this engine currently holds in memory, by kind."""
+        return {
+            "whisper": sorted(self.whisper_loaded_models),
+            "nemotron": self.nemotron_loaded_models,
+            "pyannote": self.pyannote_loaded_models,
+        }
+
+    def unload_models(self) -> None:
+        """Drop every loaded model and give its memory back; the next request loads what it needs again.
+
+        The caller makes sure no request is running.
+        """
+        with self._whisper_lock:
+            self._faster_whisper_models.clear()
+            self._torch_whisper_models.clear()
+            self.whisper_loaded_models.clear()
+        with self._nemotron_lock:
+            self._nemotron_models.clear()
+        with self._pyannote_lock:
+            self._pyannote_pipelines.clear()
+        # mlx-whisper keeps the model it used last in a class of its transcribe module.
+        holder = getattr(sys.modules.get("mlx_whisper.transcribe"), "ModelHolder", None)
+        if holder is not None:
+            holder.model = None
+            holder.model_path = None
+        release_accelerator_memory()
 
     def _run_whisper_mlx(
         self,

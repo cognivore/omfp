@@ -1035,6 +1035,164 @@ class TestSharedGpuMemory(unittest.TestCase):
             self.assertIsInstance(err.exception.__cause__, RuntimeError)
 
 
+class TestIdleUnload(unittest.TestCase):
+    """A worker on a shared machine gives its memory back once nobody has asked for a transcript for a while."""
+
+    def test_unload_is_due_only_after_a_quiet_spell_with_models_resident(self) -> None:
+        def due(**changes: object) -> bool:
+            facts = {
+                "now": 1600.0,
+                "last_activity": 1000.0,
+                "idle_unload_seconds": 600.0,
+                "active_jobs": 0,
+                "queue_depth": 0,
+                "models_resident": True,
+            }
+            return srv.idle_unload_due(**{**facts, **changes})
+
+        self.assertTrue(due())
+        self.assertFalse(due(now=1599.9))
+        self.assertFalse(due(active_jobs=1))
+        self.assertFalse(due(queue_depth=1))
+        self.assertFalse(due(models_resident=False))
+        # Zero keeps the models for good.
+        self.assertFalse(due(idle_unload_seconds=0.0, now=10**9))
+
+    def test_idle_time_setting_is_a_number_of_seconds(self) -> None:
+        self.assertEqual(srv.parse_idle_unload_seconds("300"), 300.0)
+        self.assertEqual(srv.parse_idle_unload_seconds("0"), 0.0)
+        for bad in ("soon", "-5", "nan", "inf", ""):
+            with self.assertRaises(worker.InvalidInputError) as err:
+                srv.parse_idle_unload_seconds(bad)
+            self.assertIn("number of seconds", err.exception.message)
+            self.assertIn(repr(bad), err.exception.message)
+
+    def test_unload_drops_every_model_and_the_next_request_loads_again(self) -> None:
+        events: list[str] = []
+        loads: list[str] = []
+
+        class FakeWhisperModel:
+            def __init__(self, _model: str, device: str, compute_type: str) -> None:
+                loads.append(f"whisper {device}:{compute_type}")
+
+            def transcribe(self, _path: str, **_kw: object) -> tuple[list[object], object]:
+                segment = types.SimpleNamespace(start=0.0, end=1.5, text=" Hello.", words=None)
+                return [segment], types.SimpleNamespace(language="en")
+
+        faster_whisper = types.ModuleType("faster_whisper")
+        faster_whisper.WhisperModel = FakeWhisperModel
+
+        def nemotron_model(_id: str) -> FakeNemotronModel:
+            loads.append("nemotron")
+            return FakeNemotronModel(events)
+
+        transformers = types.ModuleType("transformers")
+        transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=lambda _id: FakeNemotronProcessor())
+        transformers.AutoModelForAudioFrameClassification = types.SimpleNamespace(from_pretrained=nemotron_model)
+
+        # mlx-whisper keeps its last model in a class of its transcribe module; MLX caches freed buffers.
+        holder = type("ModelHolder", (), {"model": object(), "model_path": "mlx-community/whisper-large-v3-mlx"})
+        mlx_whisper_transcribe = types.ModuleType("mlx_whisper.transcribe")
+        mlx_whisper_transcribe.ModelHolder = holder
+        mlx_core = types.ModuleType("mlx.core")
+        mlx_core.clear_cache = lambda: events.append("mlx.clear_cache")
+
+        modules = {
+            "torch": fake_torch(events),
+            "transformers": transformers,
+            "faster_whisper": faster_whisper,
+            "mlx_whisper.transcribe": mlx_whisper_transcribe,
+            "mlx.core": mlx_core,
+        }
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(worker, "decode_audio_pcm", lambda _path, _rate=16000: [0.0]),
+        ):
+            audio = Path(tmp) / "meeting.wav"
+            audio.write_bytes(b"fake")
+            engine = worker.WhisperMlxEngine(
+                environment=FakeEnvironment(nemotron="transformers"),
+                token_resolver=never_resolve_token,
+                enforce_gpu=False,
+                gpu_info=RTX_2070_SUPER,
+            )
+            self.assertEqual(engine.resident_models(), {"whisper": [], "nemotron": [], "pyannote": []})
+            engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(loads, ["nemotron", "whisper cuda:float16"])
+            self.assertEqual(
+                engine.resident_models(),
+                {"whisper": ["large-v3"], "nemotron": ["nvidia/Nemotron-3-Diarization"], "pyannote": []},
+            )
+
+            events.clear()
+            engine.unload_models()
+            self.assertEqual(engine.resident_models(), {"whisper": [], "nemotron": [], "pyannote": []})
+            self.assertIsNone(holder.model)
+            self.assertIsNone(holder.model_path)
+            self.assertEqual(events, ["cuda.empty_cache", "mlx.clear_cache"])
+
+            engine.transcribe(str(audio), diarize=True)
+            self.assertEqual(loads, ["nemotron", "whisper cuda:float16"] * 2)
+
+    def test_server_unloads_after_the_idle_period_and_never_under_a_request(self) -> None:
+        now = [1000.0]
+        engine = worker.WhisperMlxEngine(
+            transcribe_fn=lambda _p, **_kw: {
+                "language": "en",
+                "text": "Hello.",
+                "segments": [{"start": 0.0, "end": 1.0, "text": "Hello."}],
+            },
+            environment=FakeEnvironment(nemotron="mlx-audio"),
+            enforce_gpu=False,
+        )
+        server = srv.WhisperHttpServer(
+            ("127.0.0.1", 0), engine=engine, idle_unload_seconds=600.0, clock=lambda: now[0]
+        )
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+
+        def health() -> dict[str, object]:
+            with urlopen(f"http://127.0.0.1:{port}/health") as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        try:
+            self.assertEqual(health()["idleUnloadSeconds"], 600.0)
+            self.assertFalse(server.unload_if_idle(), "nothing is loaded yet")
+
+            now[0] = 2000.0
+            request = Request(
+                f"http://127.0.0.1:{port}/v1/transcribe",
+                data=json.dumps({"audioBase64": base64.b64encode(b"audio").decode()}).encode(),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urlopen(request) as resp:
+                self.assertEqual(json.loads(resp.read().decode("utf-8"))["text"], "Hello.")
+            self.assertEqual(health()["whisperLoadedModels"], [worker.DEFAULT_WHISPER_MODEL])
+
+            # The quiet spell counts from the end of the last request.
+            now[0] = 2599.0
+            self.assertFalse(server.unload_if_idle())
+            self.assertEqual(health()["whisperLoadedModels"], [worker.DEFAULT_WHISPER_MODEL])
+
+            # A request in progress keeps its models however long it takes.
+            now[0] = 9000.0
+            with server._state_lock:
+                server.active_jobs = 1
+            self.assertFalse(server.unload_if_idle())
+            with server._state_lock:
+                server.active_jobs = 0
+
+            self.assertTrue(server.unload_if_idle())
+            self.assertEqual(health()["whisperLoadedModels"], [])
+            self.assertFalse(server.unload_if_idle(), "already unloaded")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 class TestCommandLine(unittest.TestCase):
     def test_standard_output_carries_only_the_result(self) -> None:
         # The caller parses the worker's standard output as one JSON document, while Whisper and model

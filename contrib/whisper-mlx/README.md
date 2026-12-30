@@ -34,6 +34,12 @@ delegate strictly to GPU peers.
   Whisper still runs out of GPU memory because another program holds it, the worker releases what it holds and
   retries once as `int8_float16`, then fails with `gpu_out_of_memory` so the pool can try another worker.
 
+- **Nothing held while idle**: the server loads a model when a request first needs it and unloads every model
+  after 10 minutes without a request (`voice: { idleUnloadSeconds }`, `--idle-unload-seconds` or
+  `OMFP_WHISPER_IDLE_UNLOAD_SECONDS`; `0` keeps them loaded). On an Apple M5 Max a worker that held 7.2 GB after
+  a diarized request was back to 0.2 GB after the idle period, and the next request took 5 seconds to load the
+  models again. `GET /health` lists the models a worker holds.
+
 ### Why both models
 
 Measured on an Apple M5 Max with this worker (`mlx-audio` 0.6.13, `pyannote-audio` 4.0.4 for the comparison), on
