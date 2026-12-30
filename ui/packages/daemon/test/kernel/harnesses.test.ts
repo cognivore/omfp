@@ -534,11 +534,15 @@ test.each(["ids", "anonymous", "stop", "stop anonymous"] as const)(
       const cancels = new WaitCancels();
       const wait = (promptId?: string) =>
         threadWait(k, times, cancels, "observer", { threadId, promptId, timeoutSeconds: 5 });
+      const previous = wait(first.promptId);
       const all = wait();
       const second = wait(next);
       const third = wait(last);
       finish();
       await within("the promoted turn to ask for its receipt", asked);
+      // The peer's HTTP request can beat the worker's settlement on its separate port.
+      // Keep the receipt gated until the daemon has observed both sides of this gap.
+      expect((await previous).status).toBe("done");
       const atGap = [first.promptId, next, last].flatMap((id) => (id ? [times.prompt(thread, id)] : []));
       const busy = times.inFlight(thread);
       if (stopping) await c.call("thread.stop", { threadId });
