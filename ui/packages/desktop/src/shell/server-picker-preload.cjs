@@ -6,9 +6,14 @@ contextBridge.exposeInMainWorld(
   "omfpServerPicker",
   Object.freeze({
     list: () => ipcRenderer.invoke("omfp:picker:list"),
-    select: (id, mode) => ipcRenderer.invoke("omfp:picker:select", String(id), mode === "window" ? "window" : "switch"),
+    select: (id, mode) =>
+      ipcRenderer.invoke("omfp:picker:select", String(id), mode === "window" || mode === "focus" ? mode : "switch"),
     add: (name, url) => ipcRenderer.invoke("omfp:picker:add", String(name), String(url)),
     remove: (id) => ipcRenderer.invoke("omfp:picker:remove", String(id)),
+    onStatus: (listener) => {
+      if (typeof listener !== "function") return;
+      ipcRenderer.on("omfp:picker:status", (_event, probe) => listener(probe));
+    },
     close: () => ipcRenderer.send("omfp:picker:close"),
   }),
 );

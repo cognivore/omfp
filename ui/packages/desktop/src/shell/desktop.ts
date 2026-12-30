@@ -71,9 +71,12 @@ import {
   addSavedServer,
   discoverServers,
   type KnownServer,
+  matchesServerBase,
+  probeServer,
   removeSavedServer,
   resolveServerToken,
   serverPickerPage,
+  serverUnavailablePage,
   toPickerServers,
 } from "./servers.ts";
 import {
@@ -135,6 +138,8 @@ interface Shown {
   daemon: WindowSpec["daemon"];
   host: Host;
   home: string;
+  serverName: string;
+  failedLoad: boolean;
   code: number;
 }
 
@@ -161,7 +166,9 @@ class Windows {
   /** The number of the next window (UI-1231), never reused. */
   #number = 1;
   /** The single native server-picker modal when open, and the window it targets (UI-2163, UI-2164). */
-  #picker: { window: BrowserWindow; target: BrowserWindow | undefined } | undefined;
+  #picker: { window: BrowserWindow; target: BrowserWindow | undefined; abort: AbortController } | undefined;
+  /** Most recent reachable base URL observed per server id during live picker probing. */
+  readonly #probedBases = new Map<string, string>();
 
   constructor(options: WindowsOptions) {
     this.#dataDir = options.dataDir;
@@ -169,7 +176,7 @@ class Windows {
     this.#localDaemon = options.localDaemon;
   }
 
-  /** Installs the IPC handlers for the main process's native server picker window (UI-2163, UI-2164). */
+  /** Installs the IPC handlers for the main process's native server picker and offline recovery page (UI-2163, UI-2164). */
   installPickerIpc(): void {
     const fromPicker = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) =>
       this.#picker !== undefined &&
@@ -179,6 +186,7 @@ class Windows {
       const target = this.#pickerTarget();
       return target === undefined ? undefined : this.#shown.get(target)?.daemon?.base;
     };
+    const openWindowBases = () => [...this.#shown.values()].map((shown) => shown.daemon?.base);
     const listServers = (): KnownServer[] =>
       discoverServers({
         local: this.#localDaemon,
@@ -186,10 +194,28 @@ class Windows {
         dataDir: this.#dataDir,
         configDir: this.#configDir,
       });
+    const startProbes = (servers: readonly KnownServer[]) => {
+      const activePicker = this.#picker;
+      if (activePicker === undefined) return;
+      for (const server of servers) {
+        void probeServer(server, 1_500, activePicker.abort.signal).then((probe) => {
+          if (probe.activeBase !== undefined) this.#probedBases.set(server.id, probe.activeBase);
+          if (
+            this.#picker === activePicker &&
+            !activePicker.window.isDestroyed() &&
+            !activePicker.window.webContents.isDestroyed()
+          ) {
+            activePicker.window.webContents.send("omfp:picker:status", probe);
+          }
+        });
+      }
+    };
 
     ipcMain.handle("omfp:picker:list", (event) => {
       if (!fromPicker(event)) return [];
-      return toPickerServers(listServers(), currentBase());
+      const servers = listServers();
+      startProbes(servers);
+      return toPickerServers(servers, currentBase(), openWindowBases());
     });
     ipcMain.handle("omfp:picker:select", (event, id: unknown, mode: unknown) => {
       if (!fromPicker(event) || typeof id !== "string") return false;
@@ -197,6 +223,14 @@ class Windows {
       if (server === undefined) return false;
       const target = this.#pickerTarget();
       this.#closePicker();
+      if (mode === "focus") {
+        const existing = this.#findWindowForServer(server, target);
+        if (existing !== undefined) {
+          if (existing.isMinimized()) existing.restore();
+          existing.focus();
+          return true;
+        }
+      }
       if (mode === "window" || target === undefined || target.isDestroyed()) {
         this.openServer(server);
       } else {
@@ -208,7 +242,10 @@ class Windows {
       if (!fromPicker(event) || typeof url !== "string") return { error: "Invalid request." };
       try {
         const added = addSavedServer(this.#dataDir, typeof name === "string" ? name : "", url);
-        return { added, servers: toPickerServers(listServers(), currentBase()) };
+        const servers = listServers();
+        const addedServer = servers.find((s) => s.id === added.url);
+        if (addedServer !== undefined) startProbes([addedServer]);
+        return { added, servers: toPickerServers(servers, currentBase(), openWindowBases()) };
       } catch (error) {
         return { error: error instanceof Error ? error.message : String(error) };
       }
@@ -216,11 +253,49 @@ class Windows {
     ipcMain.handle("omfp:picker:remove", (event, id: unknown) => {
       if (!fromPicker(event) || typeof id !== "string") return [];
       removeSavedServer(this.#dataDir, id);
-      return toPickerServers(listServers(), currentBase());
+      this.#probedBases.delete(id);
+      return toPickerServers(listServers(), currentBase(), openWindowBases());
     });
     ipcMain.on("omfp:picker:close", (event) => {
       if (fromPicker(event)) this.#closePicker();
     });
+
+    // Offline recovery page bridge: enabled ONLY on the top-level main-process data:text/html error page after a failed load.
+    const recoveryOwner = (event: Electron.IpcMainEvent): { window: BrowserWindow; shown: Shown } | undefined => {
+      const frame = event.senderFrame;
+      if (frame === null || frame.parent !== null) return undefined;
+      if (!frame.url.startsWith("data:text/html")) return undefined;
+      for (const [win, shown] of this.#shown) {
+        if (!win.isDestroyed() && win.webContents === event.sender && shown.failedLoad) return { window: win, shown };
+      }
+      return undefined;
+    };
+    ipcMain.on("omfp:recovery-bridge", (event) => {
+      event.returnValue = recoveryOwner(event) !== undefined;
+    });
+    ipcMain.on("omfp:recovery", (event, action: unknown) => {
+      const hit = recoveryOwner(event);
+      if (hit === undefined) return;
+      if (action === "servers") {
+        this.showServerPicker(hit.window);
+      } else if (action === "retry") {
+        hit.shown.failedLoad = false;
+        hit.window.loadURL(hit.shown.home).catch((error: unknown) => {
+          note(`omfp desktop: retry failed: ${redacted(String(error), hit.shown.daemon?.token)}`);
+        });
+      } else if (action === "local" && this.#localDaemon !== undefined) {
+        const localServer = listServers().find((s) => s.local);
+        if (localServer !== undefined) this.switchServer(hit.window, localServer);
+      }
+    });
+  }
+
+  #findWindowForServer(server: KnownServer, exclude?: BrowserWindow): BrowserWindow | undefined {
+    for (const [win, shown] of this.#shown) {
+      if (win === exclude || win.isDestroyed()) continue;
+      if (matchesServerBase(server, shown.daemon?.base)) return win;
+    }
+    return undefined;
   }
 
   #pickerTarget(): BrowserWindow | undefined {
@@ -232,7 +307,10 @@ class Windows {
   #closePicker(): void {
     const picker = this.#picker;
     this.#picker = undefined;
-    if (picker !== undefined && !picker.window.isDestroyed()) picker.window.close();
+    if (picker !== undefined) {
+      picker.abort.abort();
+      if (!picker.window.isDestroyed()) picker.window.close();
+    }
   }
 
   /** Opens or focuses the native server switcher modal (UI-2163, UI-2164). */
@@ -244,10 +322,10 @@ class Windows {
       return;
     }
     const picker = new BrowserWindow({
-      width: 520,
-      height: 460,
-      minWidth: 380,
-      minHeight: 320,
+      width: 540,
+      height: 480,
+      minWidth: 400,
+      minHeight: 340,
       title: "Switch Server — omfp",
       ...(parent !== undefined ? { parent } : {}),
       minimizable: false,
@@ -263,8 +341,10 @@ class Windows {
       },
     });
     picker.setMenuBarVisibility(false);
-    this.#picker = { window: picker, target: parent };
+    const abort = new AbortController();
+    this.#picker = { window: picker, target: parent, abort };
     picker.on("closed", () => {
+      abort.abort();
       if (this.#picker?.window === picker) this.#picker = undefined;
       if (parent !== undefined && !parent.isDestroyed()) parent.focus();
     });
@@ -276,18 +356,27 @@ class Windows {
     });
   }
 
+  #effectiveBase(server: KnownServer): string {
+    const probed = this.#probedBases.get(server.id);
+    if (probed !== undefined && server.candidates.includes(probed)) return probed;
+    return server.base;
+  }
+
   /** Switches an existing desktop window to `server`, moving its origin policy and subscriptions (UI-2164). */
   switchServer(window: BrowserWindow, server: KnownServer): void {
     const shown = this.#shown.get(window);
     if (shown === undefined || window.isDestroyed()) return;
+    const base = this.#effectiveBase(server);
     const token = resolveServerToken(server);
-    const url = windowUrl(server.base, token, server.local, {});
+    const url = windowUrl(base, token, server.local, {});
     const nextOrigin = new URL(url).origin;
-    shown.daemon = { base: server.base, token, local: server.local };
+    shown.daemon = { base, token, local: server.local };
     shown.home = url;
+    shown.serverName = server.name;
+    shown.failedLoad = false;
     shown.host.retarget(nextOrigin);
     this.#unfollow();
-    if (token !== undefined) this.#follow(server.base, token, shown.host);
+    if (token !== undefined) this.#follow(base, token, shown.host);
     window.loadURL(url).catch((error: unknown) => {
       note(`omfp desktop: cannot load ${redacted(url, token)}: ${redacted(String(error), token)}`);
     });
@@ -295,9 +384,10 @@ class Windows {
 
   /** Opens a new desktop window on `server` (UI-2164). */
   openServer(server: KnownServer): BrowserWindow {
+    const base = this.#effectiveBase(server);
     const token = resolveServerToken(server);
-    const url = windowUrl(server.base, token, server.local, {});
-    return this.open({ url, daemon: { base: server.base, token, local: server.local } }, undefined, { kind: "nobody" });
+    const url = windowUrl(base, token, server.local, {});
+    return this.open({ url, daemon: { base, token, local: server.local } }, undefined, { kind: "nobody" });
   }
 
   /** Opens a window on `spec` for `owner` (on the main thread, once the app is ready). */
@@ -331,7 +421,15 @@ class Windows {
       host.retitle(windowTitle(number, explicitSet ? page : ""));
     });
     // DMN-182: the page never leaves its active daemon's origin; other web pages and mail links go to the system.
-    const shown: Shown = { owner, daemon: spec.daemon, host, home: spec.url, code: 0 };
+    const shown: Shown = {
+      owner,
+      daemon: spec.daemon,
+      host,
+      home: spec.url,
+      serverName: spec.daemon?.base ?? url.host,
+      failedLoad: false,
+      code: 0,
+    };
     const leave = (event: { preventDefault(): void; url: string; isMainFrame: boolean }) => {
       const currentOrigin = shown.host.origin;
       if (!event.isMainFrame) {
@@ -356,8 +454,39 @@ class Windows {
       } else if (navigation(target, currentOrigin) === "external") openExternal(target);
       return { action: "deny" };
     });
+    // UI-2163: Cmd/Ctrl+Shift+O opens the native server switcher on both macOS and Linux, even if the page failed.
+    contents.on("before-input-event", (event, input) => {
+      if (
+        input.type === "keyDown" &&
+        (input.meta || input.control) &&
+        input.shift &&
+        !input.alt &&
+        input.key.toLowerCase() === "o"
+      ) {
+        event.preventDefault();
+        this.showServerPicker(window);
+      }
+    });
+    contents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+      if (!isMainFrame || errorCode === -3 || validatedURL.startsWith("data:") || smoke !== undefined) return;
+      if (window.isDestroyed()) return;
+      shown.failedLoad = true;
+      const page = serverUnavailablePage({
+        name: shown.serverName,
+        base: shown.daemon?.base ?? validatedURL,
+        reason: `${errorDescription || "Connection failed"} (${errorCode})`,
+        hasLocal: this.#localDaemon !== undefined && shown.daemon?.local !== true,
+        dark: nativeTheme.shouldUseDarkColors,
+      });
+      window.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(page)}`).catch(() => undefined);
+    });
     // The keys go to the page from the start.
-    contents.on("did-finish-load", () => contents.focus());
+    contents.on("did-finish-load", () => {
+      if (shown.host.origin !== "null" && contents.mainFrame.origin === shown.host.origin) {
+        shown.failedLoad = false;
+      }
+      contents.focus();
+    });
     contents.on("render-process-gone", () =>
       window
         .loadURL(shown.home)

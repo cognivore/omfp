@@ -10,6 +10,7 @@ import { join } from "node:path";
 import {
   addSavedServer,
   discoverServers,
+  probeServer,
   readBuddyPeers,
   readHandoffPeers,
   readSavedServers,
@@ -17,6 +18,7 @@ import {
   resolveServerToken,
   savedServersFile,
   serverPickerPage,
+  serverUnavailablePage,
   toPickerServers,
 } from "../../src/shell/servers.ts";
 
@@ -166,4 +168,56 @@ test("buddy.json prefers loopback with tokenFile and publicUrl without tokenFile
   const html = serverPickerPage(true);
   expect(html).toContain("Content-Security-Policy");
   expect(html).toContain("window.omfpServerPicker");
+
+  const recoveryHtml = serverUnavailablePage({
+    name: "Dune <peer>",
+    base: "http://127.0.0.1:7461/",
+    reason: "ERR_CONNECTION_REFUSED",
+    hasLocal: true,
+    dark: true,
+  });
+  expect(recoveryHtml).toContain("Dune &lt;peer&gt;");
+  expect(recoveryHtml).toContain("window.omfpRecovery");
+  expect(recoveryHtml).toContain("Back to local daemon");
+});
+
+// spec: UI-2164
+test("probeServer fails over from an unreachable primary candidate to a live fallback", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => new Response("ok", { status: 200 }),
+  });
+  try {
+    const liveBase = `http://127.0.0.1:${server.port}/`;
+    const probed = await probeServer({
+      id: "http://127.0.0.1:1/",
+      name: "FailoverPeer",
+      base: "http://127.0.0.1:1/",
+      candidates: ["http://127.0.0.1:1/", liveBase],
+      source: "peer",
+      local: false,
+    });
+    expect(probed.status).toBe("up");
+    expect(probed.activeBase).toBe(liveBase);
+    expect(probed.latencyMs).toBeGreaterThanOrEqual(1);
+
+    const picker = toPickerServers(
+      [
+        {
+          id: "http://127.0.0.1:1/",
+          name: "FailoverPeer",
+          base: "http://127.0.0.1:1/",
+          candidates: ["http://127.0.0.1:1/", liveBase],
+          source: "peer",
+          local: false,
+        },
+      ],
+      undefined,
+      [liveBase],
+    );
+    expect(picker[0]?.openWindows).toBe(1);
+  } finally {
+    server.stop(true);
+  }
 });

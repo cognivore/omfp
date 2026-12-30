@@ -50,6 +50,15 @@ if (config) {
     ],
   });
   zoomKeys();
+} else if (ipcRenderer.sendSync("omfp:recovery-bridge") === true) {
+  contextBridge.exposeInMainWorld(
+    "omfpRecovery",
+    Object.freeze({
+      servers: () => ipcRenderer.send("omfp:recovery", "servers"),
+      retry: () => ipcRenderer.send("omfp:recovery", "retry"),
+      local: () => ipcRenderer.send("omfp:recovery", "local"),
+    }),
+  );
 }
 
 /** Ctrl+= / Ctrl++ / Ctrl+- / Ctrl+0 and Ctrl+wheel, unless the page took them first. */
