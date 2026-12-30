@@ -17,6 +17,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 *AI-assisted speaker diarization notes by Claude (claude-fable-5-2). Reasoning effort max.*
 *AI-assisted hidden chat fix note by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort 80.*
 *AI-assisted dictation fix note by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
+*AI-assisted note on dictation in chats on other machines by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 
 ### Added
 
@@ -50,6 +51,8 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
   load across OMFP buddy peers (`buddy.json`) and HTTP GPU workers (`voice-peers.json`, `OMFP_WHISPER_ENDPOINTS`) with
   `diarize`-aware routing and failover, and supports `local: false` so CPU-only servers (such as Dune) strictly
   delegate voice workloads to peered GPU nodes.
+- Dictation in chats on other machines: a widget that shows a peer's chat can give its composer the same mic, recording
+  panel and `:dictate` as a local thread, through the new `RemotePanel` and `RemoteButton` of a composer part.
 - Right-click a web address in chat to open it in your system browser or copy the link. This also works for
   plain URLs in prompts and inline code.
 - Mid-turn steering for Claude Code threads (`thread.steer` over the Agent SDK input stream with late-steer draining),

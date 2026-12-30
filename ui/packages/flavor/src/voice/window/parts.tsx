@@ -1,10 +1,18 @@
 /**
  * Opt-in Whisper MLX voice dictation composer part (UI-2170..UI-2172): adds the composer mic button,
- * the compact recording/transcribing/error status panel, and the `:dictate` command.
+ * the compact recording/transcribing/error status panel, and the `:dictate` command, to the composers of threads, of
+ * the draft thread and of chats on other machines (UI-2176).
  */
 
 import { BorderBox, Button, Icon, IconButton, Kbd } from "omfp/kit";
-import { type ComposerPart, type ComposerPartProps, type DraftPartProps, keyLabel, useCommand } from "omfp/sdk";
+import {
+  type ComposerPart,
+  type ComposerPartProps,
+  type DraftPartProps,
+  keyLabel,
+  type RemotePartProps,
+  useCommand,
+} from "omfp/sdk";
 import { type KeyboardEvent, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import type { VoiceClient } from "./client.ts";
 import { text } from "./strings.ts";
@@ -26,10 +34,10 @@ function useElapsed(client: VoiceClient, startedAt: number | undefined): string 
 }
 
 /** Compact border-box panel shown above the composer while recording, transcribing, or displaying an error. */
-function VoicePanel({ client, threadId }: ComposerPartProps & { client: VoiceClient }) {
+function VoicePanel({ client, target }: { client: VoiceClient; target: VoiceTarget }) {
   const state = useVoiceState(client);
   const panelRef = useRef<HTMLElement>(null);
-  const activeHere = state.kind !== "idle" && state.target === threadId;
+  const activeHere = state.kind !== "idle" && state.target === target;
   const elapsed = useElapsed(client, activeHere && state.kind === "recording" ? state.startedAt : undefined);
 
   useEffect(() => {
@@ -231,25 +239,22 @@ function VoiceMicIcon({
   );
 }
 
-function ThreadVoiceMic({ client, threadId }: ComposerPartProps & { client: VoiceClient }) {
+function VoiceMic({
+  client,
+  target,
+  disabled = false,
+}: {
+  client: VoiceClient;
+  target: VoiceTarget;
+  disabled?: boolean;
+}) {
   const state = useVoiceState(client);
   return (
     <VoiceMicIcon
-      target={threadId}
-      view={voiceMicView(threadId, state, client.support())}
-      onPress={() => void client.toggle(threadId)}
-    />
-  );
-}
-
-function DraftVoiceMic({ client, disabled }: DraftPartProps & { client: VoiceClient }) {
-  const state = useVoiceState(client);
-  return (
-    <VoiceMicIcon
-      target="draft"
-      view={voiceMicView("draft", state, client.support())}
+      target={target}
+      view={voiceMicView(target, state, client.support())}
       disabled={disabled}
-      onPress={() => void client.toggle("draft")}
+      onPress={() => void client.toggle(target)}
     />
   );
 }
@@ -260,10 +265,16 @@ export function voicePart(client: VoiceClient): ComposerPart {
     id: "voice",
     // Made once per window module load: components stay stable for the window's life.
     // biome-ignore lint/correctness/noComponentHookFactories: one call per window, over its one client
-    Panel: (props: ComposerPartProps) => <VoicePanel {...props} client={client} />,
+    Panel: ({ threadId }: ComposerPartProps) => <VoicePanel client={client} target={threadId} />,
     // biome-ignore lint/correctness/noComponentHookFactories: as above
-    Button: (props: ComposerPartProps) => <ThreadVoiceMic {...props} client={client} />,
+    Button: ({ threadId }: ComposerPartProps) => <VoiceMic client={client} target={threadId} />,
     // biome-ignore lint/correctness/noComponentHookFactories: as above
-    DraftButton: (props: DraftPartProps) => <DraftVoiceMic {...props} client={client} />,
+    DraftButton: ({ disabled }: DraftPartProps) => <VoiceMic client={client} target="draft" disabled={disabled} />,
+    // biome-ignore lint/correctness/noComponentHookFactories: as above
+    RemotePanel: ({ chatId }: RemotePartProps) => <VoicePanel client={client} target={chatId} />,
+    // biome-ignore lint/correctness/noComponentHookFactories: as above
+    RemoteButton: ({ chatId, disabled }: RemotePartProps) => (
+      <VoiceMic client={client} target={chatId} disabled={disabled} />
+    ),
   };
 }

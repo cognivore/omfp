@@ -2,7 +2,10 @@
  * What window modules add to the chat composer (`omfp.composer(part)`): a panel above a thread's composer, a button
  * among its buttons, a button of the draft thread's composer, and whether the part holds the composer now — a held
  * thread composer gives its place to the part's panel (only `thread.abort` stays registered), a held draft is
- * read-only. With no part the composer is the core's alone. The flavor's live voice is one (its mic and live panel).
+ * read-only. With no part the composer is the core's alone. The flavor's voice dictation is one (its mic and panel).
+ *
+ * A widget that shows a chat living elsewhere (a peer's) renders the parts' remote slots around its own composer
+ * (UI-2176). They are slots of their own, since such a chat has no {@link ThreadState} here to give a part.
  */
 
 import type { ThreadState } from "@omfp/core";
@@ -22,6 +25,15 @@ export interface DraftPartProps {
   ready(): Promise<unknown>;
 }
 
+/** What a part gets in the composer of a chat that is no thread of this daemon, such as one on a peer (UI-2176). */
+export interface RemotePartProps {
+  /** Names the chat in this window. The composer keeps its message in `draftKey(chatId)`, so a part can add to it even
+   * after the user left the chat. */
+  readonly chatId: string;
+  /** The chat takes no message now: nothing may start. */
+  readonly disabled: boolean;
+}
+
 /** One part of the composer. */
 export interface ComposerPart {
   /** Names the part among the composer's (its React key): unique per window. */
@@ -32,6 +44,10 @@ export interface ComposerPart {
   readonly Button?: ComponentType<ComposerPartProps>;
   /** Among the draft thread composer's buttons. */
   readonly DraftButton?: ComponentType<DraftPartProps>;
+  /** Above the composer of a chat living elsewhere. */
+  readonly RemotePanel?: ComponentType<RemotePartProps>;
+  /** Among the buttons of the composer of a chat living elsewhere. */
+  readonly RemoteButton?: ComponentType<RemotePartProps>;
   /** Whether the part holds the composer of `threadId` (`undefined`: the draft thread's) now. */
   holds?(threadId: string | undefined): boolean;
   /** Calls `listener` whenever {@link ComposerPart.holds} may answer otherwise; returns its removal. */

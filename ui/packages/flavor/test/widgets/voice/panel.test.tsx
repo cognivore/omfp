@@ -1,8 +1,19 @@
-/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2171, UI-2175). */
+/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2171, UI-2175, UI-2176). */
 
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
-import { DRAFT_MESSAGE, DRAFT_THREAD, draftKey, SELECTED_THREAD } from "omfp/sdk";
+import {
+  ChatComposer,
+  DRAFT_MESSAGE,
+  DRAFT_THREAD,
+  draftKey,
+  OmfpProvider,
+  SELECTED_THREAD,
+  useComposerParts,
+  useHost,
+  useWindowState,
+} from "omfp/sdk";
+import type { ReactNode } from "react";
 import { ChatWidget } from "../../../../app/src/widgets/chat/index.ts";
 import { thread, workspace } from "../../../../app/test/support/fixtures.ts";
 import { FakeClient, renderWithHost, testHost } from "../../../../app/test/support/host.tsx";
@@ -15,7 +26,7 @@ afterEach(() => {
   cleanup();
 });
 
-function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startError?: Error } = {}) {
+function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startError?: Error; chat?: ReactNode } = {}) {
   const client = new FakeClient();
   const base = testHost(client);
   client.connected();
@@ -69,10 +80,12 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
   };
 
   const dispose = installVoice({ host: base.host, composer: (part) => base.host.composer.add(part) }, media);
-  renderWithHost(<ChatWidget />, base);
+  const { view } = renderWithHost(options.chat ?? <ChatWidget />, base);
 
   return {
     base,
+    /** Shows another chat, as selecting it does. */
+    show: (chat: ReactNode) => view.rerender(<OmfpProvider host={base.host}>{chat}</OmfpProvider>),
     jobStartCalls,
     jobCancelCalls,
     get cancelCount() {
@@ -355,6 +368,107 @@ test("a transcript goes in at the caret of a new chat's message", async () => {
     await f.resolveTranscribe(said("all"));
     expect(window.get(DRAFT_MESSAGE).text).toBe("Please check all tests");
     expect(focus()).toEqual(["composer-input", "Please check all".length, "Please check all".length]);
+  } finally {
+    f.dispose();
+  }
+});
+
+/** A chat on another machine as a widget shows it: the shared composer with the parts' remote slots around it. */
+function RemoteChat({ chatId, disabled = false }: { chatId: string; disabled?: boolean }) {
+  const parts = useComposerParts(useHost().composer);
+  const slot = draftKey(chatId);
+  const [draft, setDraft] = useWindowState(slot);
+  return (
+    <div className="omfp-composer-area">
+      {parts.map(({ id, RemotePanel }) => RemotePanel && <RemotePanel key={id} chatId={chatId} disabled={disabled} />)}
+      <ChatComposer
+        slot={slot}
+        draft={draft}
+        onDraftChange={setDraft}
+        onSend={() => {}}
+        locked={disabled}
+        extraActions={parts.map(
+          ({ id, RemoteButton }) => RemoteButton && <RemoteButton key={id} chatId={chatId} disabled={disabled} />,
+        )}
+      />
+    </div>
+  );
+}
+
+const DUNE = "peer:Dune:t1";
+
+// spec: UI-2176
+test("a chat on another machine has the mic, the panel and :dictate, and gets the words at its caret", async () => {
+  const f = setup({ clip: CLIP, chat: <RemoteChat chatId={DUNE} /> });
+  try {
+    const { commands, window } = f.base.host;
+    act(() => window.set(draftKey(DUNE), { text: "Find the binary", images: [], pastes: [] }));
+    caretAt("Find the ".length);
+    const mic = screen.getByTestId("voice-mic");
+    expect(mic.getAttribute("data-voice-target")).toBe(DUNE);
+
+    await act(async () => {
+      expect(commands.run("dictate")).toBe(true);
+    });
+    expect(screen.getByTestId("voice-panel").getAttribute("data-status")).toBe("recording");
+    expect(mic.getAttribute("data-voice")).toBe("stop");
+
+    await press("voice-stop");
+    expect(screen.getByTestId("voice-panel").getAttribute("data-status")).toBe("transcribing");
+    await f.resolveTranscribe(said("login"));
+
+    expect(screen.queryByTestId("voice-panel")).toBeNull();
+    expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("Find the login binary");
+    expect(focus()).toEqual(["composer-input", "Find the login".length, "Find the login".length]);
+    // The peer's thread `t1` is not this daemon's `t1`.
+    expect(window.get(draftKey("t1")).text).toBe("");
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2176
+test("words that arrive after leaving a remote chat wait in that chat's draft", async () => {
+  const f = setup({ clip: CLIP, chat: <RemoteChat key={DUNE} chatId={DUNE} /> });
+  try {
+    const { window } = f.base.host;
+    await press("voice-mic");
+    await press("voice-stop");
+    const other = "peer:Dune:t2";
+    f.show(<RemoteChat key={other} chatId={other} />);
+    expect(screen.queryByTestId("voice-panel")).toBeNull();
+
+    await f.resolveTranscribe(said("sent from the first chat"));
+    expect([window.get(draftKey(DUNE)).text, window.get(draftKey(other)).text]).toEqual([
+      "sent from the first chat",
+      "",
+    ]);
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2176
+test("a remote chat that takes no message now offers a disabled mic and no :dictate", async () => {
+  const f = setup({ chat: <RemoteChat chatId={DUNE} disabled /> });
+  try {
+    expect((screen.getByTestId("voice-mic") as HTMLButtonElement).disabled).toBe(true);
+    expect(f.base.host.commands.run("dictate")).toBe(false);
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2176
+test("a failure in a remote chat shows in its panel, until dismissed", async () => {
+  const f = setup({ startError: new Error("Permission denied"), chat: <RemoteChat chatId={DUNE} /> });
+  try {
+    await press("voice-mic");
+    const panel = screen.getByTestId("voice-panel");
+    expect(panel.getAttribute("data-status")).toBe("error");
+    expect(panel.textContent).toContain("could not open the microphone: Permission denied");
+    await press("voice-dismiss");
+    expect(screen.queryByTestId("voice-panel")).toBeNull();
   } finally {
     f.dispose();
   }

@@ -449,6 +449,7 @@ export {
   type ComposerPartProps,
   ComposerParts,
   type DraftPartProps,
+  type RemotePartProps,
   useComposerHeld,
   useComposerParts,
 } from "./composer-parts.ts";
