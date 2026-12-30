@@ -1,5 +1,5 @@
 /**
- * Browser microphone capture adapter for Whisper MLX dictation (UI-2163, UI-2165): captures audio with
+ * Browser microphone capture adapter for Whisper MLX dictation (UI-2170, UI-2172): captures audio with
  * `getUserMedia` + `MediaRecorder`, computes live RMS level through Web Audio, holds a screen wake lock while
  * recording, and resolves to base64 audio bytes + MIME type on stop.
  */

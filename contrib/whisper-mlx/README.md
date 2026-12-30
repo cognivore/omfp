@@ -1,29 +1,36 @@
-# OMFP Opt-In Whisper MLX + pyannote (MacBook)
+# OMFP Opt-In GPU-Pooled Whisper + pyannote (MacBook MLX & Linux CUDA Fleet)
 
-Local Apple Silicon speech-to-text and speaker diarization for OMFP, following the `~/whisper-mlx` stack — replacing
-undocumented Codex/Claude voice endpoints with an opt-in, fully local MacBook MLX backend.
+Opt-in GPU speech-to-text and parallel speaker diarization for OMFP, following the `~/whisper-mlx` stack — replacing
+undocumented Codex/Claude voice endpoints with a pooled GPU fleet spanning Apple Silicon MacBooks (`mlx-whisper`) and
+Linux NVIDIA CUDA / AMD ROCm GPU peers (`faster-whisper` / `openai-whisper`), while CPU-only servers (such as Dune)
+delegate strictly to GPU peers.
 
 ## Models
 
-- **Speech-to-text**: `mlx-community/whisper-large-v3-mlx` (latest full OpenAI Whisper Large v3, 1.55B parameters, 32
-  encoder + 32 decoder layers, running on Apple Silicon GPU via MLX with `condition_on_previous_text=False` and
-  `hallucination_silence_threshold=1.0`).
+- **Speech-to-text**:
+  - Apple Silicon MLX (`septnesis`): `mlx-community/whisper-large-v3-mlx` (latest full OpenAI Whisper Large v3, 1.55B
+    parameters, 32 encoder + 32 decoder layers, `condition_on_previous_text=False`,
+    `hallucination_silence_threshold=1.0`).
+  - Linux CUDA / ROCm GPU peers (`electabuzz`, `togepi`, …): automatically maps `mlx-community/whisper-large-v3-mlx` to
+    Whisper `large-v3` on `faster-whisper` (CTranslate2), choosing `int8_float16` automatically on older/low-VRAM GPUs
+    (Pascal/Maxwell or `< 6 GB` VRAM) and `float16` on Turing/Ampere+ GPUs with `>= 6 GB` VRAM.
 - **Speaker diarization (optional, on-demand)**: `pyannote/speaker-diarization-community-1` running in parallel with
-  Whisper MLX (`ThreadPoolExecutor`), decoding audio via `ffmpeg` to bypass `torchcodec` and assigning deterministic
-  speaker names alongside speaker IDs.
+  Whisper (`ThreadPoolExecutor`), decoding audio via `ffmpeg` to bypass `torchcodec`, keeping pyannote on CPU in
+  parallel when GPU VRAM is `< 7.5 GB` (with automatic CUDA OOM fallback), and assigning deterministic speaker names
+  alongside speaker IDs.
 
 ## HuggingFace Token (Diarization Only)
 
-Plain transcription (`diarize: false`) uses the public MIT-licensed Whisper Large v3 MLX weights and requires **no
-HuggingFace token**.
+Plain transcription (`diarize: false`) uses public Whisper Large v3 weights and requires **no HuggingFace token**.
 
-When `diarize: true` is requested, the MacBook worker resolves the HuggingFace token at runtime in order (never logging
-or printing plaintext):
+When `diarize: true` is requested, the GPU pool prefers `diarizationReady` nodes, which resolve the HuggingFace token
+at runtime in order (never logging or printing plaintext):
 
 1. `HF_TOKEN` environment variable
-2. `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma` (configurable via `voice.hfTokenRageveilPath` or
+2. `OMFP_WHISPER_HF_TOKEN_FILE` (mode-`0600` secret file, e.g. via Agenix on NixOS)
+3. `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma` (configurable via `voice.hfTokenRageveilPath` or
    `OMFP_WHISPER_HF_RAGEVEIL_PATH`)
-3. `huggingface_hub` / `~/.cache/huggingface/token`
+4. `huggingface_hub` / `~/.cache/huggingface/token`
 
 Accept the pyannote model terms once on HuggingFace:
 
@@ -32,7 +39,7 @@ Accept the pyannote model terms once on HuggingFace:
 
 ## Setup on Apple Silicon MacBook (`septnesis`)
 
-If you already have `~/whisper-mlx/.venv` installed with `mlx-whisper` and `pyannote-audio`, OMFP finds it
+If you already have `~/whisper-mlx/.venv` installed with `mlx-whisper` and `pyannote-audio`, OMFP discovers it
 automatically. Otherwise:
 
 ```bash
@@ -42,37 +49,61 @@ cd contrib/whisper-mlx
 ./install-service install
 ```
 
-## Opting In (`~/.config/omfp/init.ts`)
+## Setup on Linux CUDA GPU Peers (`electabuzz`, `togepi`, …)
+
+On NixOS or Linux GPU nodes, install Python 3.12 + `ffmpeg` + CUDA libraries and create `/opt/omfp-whisper-gpu/.venv`
+(or `~/whisper-gpu/.venv`) using `requirements-cuda.txt`:
+
+```bash
+python3 -m venv /opt/omfp-whisper-gpu/.venv
+/opt/omfp-whisper-gpu/.venv/bin/pip install -r contrib/whisper-mlx/requirements-cuda.txt
+```
+
+Start the worker over loopback (or tunnel it to Dune):
+
+```bash
+/opt/omfp-whisper-gpu/.venv/bin/python ui/packages/flavor/src/voice/python/whisper_mlx_server.py \
+  --host 127.0.0.1 --port 7469 --token-file /run/omfp-whisper-gpu/token
+```
+
+## Opting In & GPU Pooling (`~/.config/omfp/init.ts`)
 
 Voice recognition is **off by default**. Opt in inside `~/.config/omfp/init.ts` and run `:reload-init`:
 
 ```ts
+import { hostname } from "node:os";
 import flavor from "@omfp/flavor";
 
 export default (ctx) => {
-  // On your Apple Silicon MacBook (auto-discovers ~/whisper-mlx/.venv and lazily manages a shared loopback server):
-  ctx.plugin(flavor, { voice: true });
-
-  // Or connect to a persistent LaunchAgent (or an SSH-tunneled MacBook server from a Linux host like Dune):
-  // ctx.plugin(flavor, {
-  //   voice: {
-  //     endpoint: "http://127.0.0.1:7469",
-  //   },
-  // });
+  ctx.plugin(flavor, {
+    voice: {
+      // Dune is CPU-only: strictly delegate and pool across peered GPU nodes.
+      local: !hostname().toLowerCase().startsWith("dune"),
+    },
+  });
 };
 ```
 
-### Forwarding from a Remote Linux OMFP Host (e.g. Dune -> MacBook)
+### Automatic Peer Discovery & Load Pooling
 
-Run the persistent server on your MacBook (`./install-service install`) and reverse-forward port `7469` over SSH:
+- **OMFP Buddy Peers (`~/.config/omfp/buddy.json`)**: any peered OMFP daemon running `voice` on a GPU node (e.g.
+  `septnesis`) is automatically discovered and pooled over authenticated WebSocket chunked async RPCs
+  (`voice.job_start` / `voice.job_chunk` / `voice.job_poll` / `voice.job_cancel`).
+- **Additional HTTP GPU Workers (`~/.config/omfp/voice-peers.json` or `OMFP_WHISPER_ENDPOINTS`)**: hot-reloaded by
+  mtime without restarting OMFP:
 
-```bash
-ssh -NT -R 127.0.0.1:7469:127.0.0.1:7469 dune
+```json
+{
+  "peers": [
+    { "name": "electabuzz", "kind": "http", "url": "http://127.0.0.1:7471", "tokenFile": "~/.config/omfp/whisper-electabuzz.token" },
+    { "name": "togepi", "kind": "http", "url": "http://127.0.0.1:7472", "tokenFile": "~/.config/omfp/whisper-togepi.token" }
+  ]
+}
 ```
 
-Then opt in on Dune with `voice: { endpoint: "http://127.0.0.1:7469" }` (or `OMFP_WHISPER_ENDPOINT`). Workspace audio
-files on Dune are uploaded over the loopback tunnel to your MacBook, transcribed on Apple Silicon MLX, and returned to
-any calling agent (`transcribe_audio`) or browser dictation session (`:dictate`).
+Concurrent requests automatically spread across all healthy GPUs by lowest live load (`activeJobs + queueDepth`),
+`diarize: true` prefers `diarizationReady` GPUs, and unreachable workers fail over cleanly with circuit-breaker
+cooldowns.
 
 ## Agent Tool: `transcribe_audio`
 

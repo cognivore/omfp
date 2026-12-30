@@ -90,20 +90,20 @@ stop, daemon stop). Options: `executable` (default: `chromium`, `chromium-browse
 without one the plugin declares nothing and logs why), `headless` (default `true`), `args`, and `connect`
 (`"http://127.0.0.1:9222"` or a `ws://…` endpoint) to attach to a running Chromium or CEF, which it then never stops.
 
-## Opt-in Whisper MLX voice & diarization (`transcribe_audio`)
+## Opt-in GPU-pooled Whisper voice & diarization (`transcribe_audio`)
 
-Local Whisper MLX speech-to-text (`mlx-community/whisper-large-v3-mlx`) and optional parallel pyannote speaker
-diarization (`pyannote/speaker-diarization-community-1`) are **opt-in** in `@omfp/flavor` and run strictly on an Apple
-Silicon MacBook (`darwin/arm64`):
+Whisper Large v3 speech-to-text (`mlx-community/whisper-large-v3-mlx` on Apple Silicon MLX, `large-v3` on CUDA/ROCm
+GPU peers) and optional parallel pyannote speaker diarization (`pyannote/speaker-diarization-community-1`) are
+**opt-in** in `@omfp/flavor` and automatically pool load across reachable GPU peers:
 
 ```ts
 import flavor from "@omfp/flavor";
 
 export default (ctx) => {
-  // On your Apple Silicon MacBook (reuses ~/whisper-mlx/.venv when present):
+  // On a GPU host (MacBook MLX or CUDA/ROCm laptop):
   ctx.plugin(flavor, { voice: true });
-  // Or from a Linux host forwarding to your MacBook's Whisper MLX HTTP server:
-  // ctx.plugin(flavor, { voice: { endpoint: "http://127.0.0.1:7469" } });
+  // On a CPU-only server (e.g. Dune): strictly delegate to peered GPU hosts in buddy.json / voice-peers.json:
+  // ctx.plugin(flavor, { voice: { local: false } });
 };
 ```
 
@@ -111,13 +111,13 @@ When opted in, every workspace exposes the read-only `transcribe_audio` tool to 
 Antigravity):
 
 - `path`: workspace-relative or absolute path to an audio/video file (any format `ffmpeg` decodes).
-- `diarize`: run pyannote speaker diarization in parallel with Whisper MLX (default `false`). Reads the HuggingFace
-  token on the MacBook at runtime from `HF_TOKEN`, `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or the
-  HuggingFace cache without printing or logging it.
+- `diarize`: run pyannote speaker diarization in parallel with Whisper (default `false`). Prefers GPU peers with a
+  HuggingFace token via `HF_TOKEN`, `OMFP_WHISPER_HF_TOKEN_FILE`,
+  `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or HuggingFace cache without printing or logging it.
 - `numSpeakers`, `wordLevel`, `format` (`"text"` | `"timestamped"` | `"json"`), `language`, `task`
   (`"transcribe"` | `"translate"`), `model`.
 
-See `contrib/whisper-mlx/README.md` for MacBook setup and the optional persistent LaunchAgent service.
+See `contrib/whisper-mlx/README.md` for MacBook MLX and Linux CUDA GPU worker setup.
 
 ## MCP servers
 

@@ -1,11 +1,13 @@
 /**
  * OMFP workspace agent tool `transcribe_audio` (AGT-556): lets any agent (Pi, Claude, Codex, Antigravity)
- * transcribe speech and optionally run pyannote speaker diarization via the opt-in MacBook Whisper MLX backend.
+ * transcribe speech and optionally run pyannote speaker diarization across the opt-in GPU pool (Apple Silicon
+ * MLX MacBook and peered CUDA/ROCm GPU hosts).
  */
 
 import { basename, isAbsolute, resolve } from "node:path";
 import type { AgentToolDefinition, ToolResult, ToolRunCall } from "@omfp/daemon/workspace";
-import type { WhisperMlxBackend } from "./backend.ts";
+import type { BackendTranscribeRequest, WhisperMlxBackend } from "./backend.ts";
+import type { VoicePeerPool } from "./pool.ts";
 import {
   DEFAULT_DIARIZATION_MODEL,
   DEFAULT_WHISPER_MODEL,
@@ -14,7 +16,7 @@ import {
   type VoiceTask,
 } from "./types.ts";
 
-/** Name of the agent tool registered in workspaces when the user opts into Whisper MLX voice. */
+/** Name of the agent tool registered in workspaces when the user opts into Whisper voice. */
 export const TRANSCRIBE_TOOL_NAME = "transcribe_audio";
 
 /** Arguments accepted by {@link transcribeAudioTool}. */
@@ -29,6 +31,16 @@ export interface TranscribeToolArgs {
   model?: string;
 }
 
+/** Minimal executor interface satisfied by both {@link VoicePeerPool} and {@link WhisperMlxBackend}. */
+export interface VoiceTranscribeExecutor {
+  readonly model: string;
+  transcribe(
+    request: BackendTranscribeRequest,
+    options?: { readonly onProgress?: (note: string) => void } | AbortSignal,
+    signal?: AbortSignal,
+  ): Promise<TranscribeResult>;
+}
+
 const PARAMETERS = {
   type: "object",
   properties: {
@@ -40,7 +52,7 @@ const PARAMETERS = {
     diarize: {
       type: "boolean",
       description:
-        "When true, run pyannote speaker diarization in parallel with Whisper MLX and attribute each turn to a speaker (default: false). Requires a HuggingFace token on the MacBook via rageveil or HF_TOKEN.",
+        "When true, run pyannote speaker diarization in parallel with Whisper and attribute each turn to a speaker (default: false). Uses a GPU peer with a HuggingFace token via rageveil or HF_TOKEN.",
     },
     numSpeakers: {
       type: "integer",
@@ -71,7 +83,7 @@ const PARAMETERS = {
     model: {
       type: "string",
       minLength: 1,
-      description: `Optional MLX Whisper model override (default: ${DEFAULT_WHISPER_MODEL}).`,
+      description: `Optional Whisper model override (default: ${DEFAULT_WHISPER_MODEL}; mapped to large-v3 on CUDA/ROCm peers).`,
     },
   },
   required: ["path"],
@@ -81,29 +93,54 @@ const PARAMETERS = {
 /** Formats the final text block returned to the calling agent. */
 export function formatToolOutput(result: TranscribeResult): string {
   if (result.format === "json") {
+    if (result.worker !== undefined) {
+      try {
+        const parsed = JSON.parse(result.formatted) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && parsed.worker === undefined) {
+          return JSON.stringify({ ...parsed, worker: result.worker }, null, 2);
+        }
+      } catch {
+        // Keep original formatted payload if not a JSON object.
+      }
+    }
     return result.formatted;
   }
   const body = result.formatted.trim() || result.text.trim();
   if (!body) {
     return "(No speech detected in audio.)";
   }
+  const footer: string[] = [];
   const speakers = result.speakers ? Object.entries(result.speakers) : [];
   if (result.diarized && speakers.length > 0) {
     const legend = speakers.map(([id, name]) => `${id} -> ${name}`).join(", ");
-    return `${body}\n\n---\nSpeakers (${speakers.length}): ${legend}`;
+    footer.push(`Speakers (${speakers.length}): ${legend}`);
+  }
+  if (result.worker !== undefined) {
+    const gpu = result.worker.gpuName ? ` — ${result.worker.gpuName}` : "";
+    footer.push(`Worker: ${result.worker.name} (${result.worker.backend}${gpu})`);
+  }
+  if (footer.length > 0) {
+    return `${body}\n\n---\n${footer.join("\n")}`;
   }
   return body;
 }
 
-/** Declares the `transcribe_audio` OMFP tool backed by `backend`. */
-export function transcribeAudioTool(workspacePath: string, backend: WhisperMlxBackend): AgentToolDefinition {
+function isPeerPool(executor: VoicePeerPool | WhisperMlxBackend): executor is VoicePeerPool {
+  return "configuredPeers" in executor;
+}
+
+/** Declares the `transcribe_audio` OMFP tool backed by `executor` (`VoicePeerPool` or `WhisperMlxBackend`). */
+export function transcribeAudioTool(
+  workspacePath: string,
+  executor: VoicePeerPool | WhisperMlxBackend,
+): AgentToolDefinition {
   return {
     name: TRANSCRIBE_TOOL_NAME,
-    label: "Whisper MLX",
+    label: "Whisper GPU",
     description:
-      `Transcribes an audio or video file using the local MacBook Whisper MLX model (${DEFAULT_WHISPER_MODEL}) ` +
-      `with optional parallel pyannote speaker diarization (${DEFAULT_DIARIZATION_MODEL}). ` +
-      "Supports any format ffmpeg decodes (wav, mp3, m4a, ogg, webm, flac, mp4, mov, …).",
+      `Transcribes an audio or video file using the pooled Whisper large-v3 GPU fleet (${DEFAULT_WHISPER_MODEL} ` +
+      `on Apple Silicon MLX, large-v3 on CUDA/ROCm peers) with optional parallel pyannote speaker diarization ` +
+      `(${DEFAULT_DIARIZATION_MODEL}). Supports any format ffmpeg decodes (wav, mp3, m4a, ogg, webm, flac, mp4, mov, …).`,
     readOnly: true,
     parameters: PARAMETERS,
     async run(rawArgs: unknown, { signal, update }: ToolRunCall): Promise<ToolResult> {
@@ -121,25 +158,34 @@ export function transcribeAudioTool(workspacePath: string, backend: WhisperMlxBa
           {
             type: "text",
             text: diarize
-              ? `Transcribing and diarizing ${name} on MacBook MLX (${modelOverride ?? backend.model})…`
-              : `Transcribing ${name} on MacBook MLX (${modelOverride ?? backend.model})…`,
+              ? `Transcribing and diarizing ${name} (${modelOverride ?? executor.model})…`
+              : `Transcribing ${name} (${modelOverride ?? executor.model})…`,
           },
         ],
       });
 
-      const result = await backend.transcribe(
-        {
-          filePath: resolvedPath,
-          diarize,
-          wordLevel: args.wordLevel === true,
-          format: args.format ?? "text",
-          task: args.task ?? "transcribe",
-          ...(args.numSpeakers !== undefined ? { numSpeakers: args.numSpeakers } : {}),
-          ...(args.language !== undefined ? { language: args.language } : {}),
-          ...(modelOverride !== undefined ? { model: modelOverride } : {}),
-        },
-        signal,
-      );
+      const request: BackendTranscribeRequest = {
+        filePath: resolvedPath,
+        diarize,
+        wordLevel: args.wordLevel === true,
+        format: args.format ?? "text",
+        task: args.task ?? "transcribe",
+        ...(args.numSpeakers !== undefined ? { numSpeakers: args.numSpeakers } : {}),
+        ...(args.language !== undefined ? { language: args.language } : {}),
+        ...(modelOverride !== undefined ? { model: modelOverride } : {}),
+      };
+
+      const result = isPeerPool(executor)
+        ? await executor.transcribe(
+            request,
+            {
+              onProgress: (note) => {
+                update({ content: [{ type: "text", text: `${name}: ${note}` }] });
+              },
+            },
+            signal,
+          )
+        : await executor.transcribe(request, signal);
 
       return {
         content: [{ type: "text", text: formatToolOutput(result) }],

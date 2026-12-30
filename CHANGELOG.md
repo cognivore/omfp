@@ -17,12 +17,15 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
-- Opt-in local MacBook Whisper MLX speech-to-text (`mlx-community/whisper-large-v3-mlx`) and parallel pyannote speaker
-  diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style with runtime Rageveil HuggingFace token
-  lookup) in `@omfp/flavor` (`voice: true` / `voicePlugin`). Disabled by default; opting in exposes the read-only
-  `transcribe_audio` agent tool to every agent (Pi, Claude, Codex, Antigravity), adds an optional composer dictation mic
-  and `:dictate` command that transcribes into the current draft, and ships a MacBook LaunchAgent setup kit under
-  `contrib/whisper-mlx/` so remote Linux hosts can forward audio to a MacBook over loopback/SSH.
+- Opt-in GPU-pooled Whisper Large v3 speech-to-text (`mlx-community/whisper-large-v3-mlx` on Apple Silicon MLX,
+  `large-v3` on CUDA/ROCm GPU peers with automatic precision & low-VRAM handling) and parallel pyannote speaker
+  diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style with runtime Rageveil / secret-file
+  HuggingFace token lookup) in `@omfp/flavor` (`voice: true` / `voicePlugin`). Disabled by default; opting in exposes
+  the read-only `transcribe_audio` agent tool to every agent (Pi, Claude, Codex, Antigravity), adds an optional
+  composer dictation mic and `:dictate` command backed by chunked async `voice.job_*` RPCs, automatically pools GPU
+  load across OMFP buddy peers (`buddy.json`) and HTTP GPU workers (`voice-peers.json`, `OMFP_WHISPER_ENDPOINTS`) with
+  `diarize`-aware routing and failover, and supports `local: false` so CPU-only servers (such as Dune) strictly
+  delegate voice workloads to peered GPU nodes.
 - Right-click a web address in chat to open it in your system browser or copy the link. This also works for
   plain URLs in prompts and inline code.
 - Mid-turn steering for Claude Code threads (`thread.steer` over the Agent SDK input stream with late-steer draining),

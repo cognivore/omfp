@@ -1,17 +1,15 @@
 /**
- * Whisper MLX backend client and local Apple Silicon MacBook runner (DMN-2120..DMN-2124).
+ * Local GPU Whisper backend client and single-node HTTP/subprocess runner (DMN-2120..DMN-2124).
  *
- * Execution modes:
- * 1. **Configured MacBook HTTP endpoint** (`options.endpoint` or `OMFP_WHISPER_ENDPOINT`): uploads audio bytes as JSON
- *    to `POST {baseUrl}/v1/transcribe`, so both local MacBook sessions and remote Linux hosts (e.g. Dune over an SSH
- *    tunnel) run inference strictly on the MacBook's MLX GPU.
- * 2. **Shared/managed local MacBook server** (default on `darwin/arm64` when no external endpoint is set): lazily spawns
- *    one `whisper_mlx_server.py` loopback process with a random 256-bit bearer token stored in a `0600` file, keeping
- *    Whisper large-v3 warm across both browser dictation and workspace agent tool calls.
- * 3. **Direct local MacBook subprocess** (`execution: "subprocess"` on `darwin/arm64`): invokes `whisper_mlx_worker.py`
- *    once per call.
- * 4. **Non-MacBook without endpoint**: refuses to run locally and returns an actionable MacBook setup hint — never
- *    falls back to undocumented Codex or Claude voice endpoints.
+ * Supported local GPU backends:
+ * 1. **Apple Silicon MacBook (`darwin/arm64`)**: `mlx-whisper` (`mlx-community/whisper-large-v3-mlx`) + optional
+ *    parallel `pyannote/speaker-diarization-community-1` (`~/whisper-mlx` style).
+ * 2. **Linux GPU hosts (`cuda` / `rocm`, e.g. Alienware NVIDIA laptops)**: `faster-whisper` or `openai-whisper` on GPU
+ *    (`large-v3`, automatically mapped from the MLX model alias) + optional parallel pyannote diarization.
+ * 3. **Configured HTTP GPU server** (`options.endpoint` or `OMFP_WHISPER_ENDPOINT`): uploads audio bytes as JSON to
+ *    `POST {baseUrl}/v1/transcribe`.
+ * 4. **CPU-only or `local: false` hosts (such as Dune)**: strictly refuse local inference and delegate via
+ *    {@link VoicePeerPool} to peered GPU nodes — never falling back to CPU or undocumented provider endpoints.
  */
 
 import { randomBytes } from "node:crypto";
@@ -29,21 +27,26 @@ import {
   type TranscribeSegment,
   type VoiceEndpoint,
   type VoiceFormat,
+  type VoiceGpuBackend,
+  type VoiceGpuInfo,
   type VoiceOptions,
   type VoiceStatus,
   type VoiceTask,
+  type VoiceWorkerAttribution,
 } from "./types.ts";
 
 const WORKER_SCRIPT = fileURLToPath(new URL("./python/whisper_mlx_worker.py", import.meta.url));
 const SERVER_SCRIPT = fileURLToPath(new URL("./python/whisper_mlx_server.py", import.meta.url));
 const SERVER_START_TIMEOUT_MS = 20_000;
 const HEALTH_TIMEOUT_MS = 3_000;
+const GPU_PROBE_TIMEOUT_MS = 5_000;
+const GPU_PROBE_TTL_MS = 60_000;
 
 /** What a transcription request carries. */
 export interface BackendTranscribeRequest {
   /** Absolute path to a local audio file (used by `transcribe_audio`). */
   readonly filePath?: string;
-  /** Base64-encoded audio bytes (used by browser mic dictation). */
+  /** Base64-encoded audio bytes (used by browser mic dictation and peered jobs). */
   readonly audioBase64?: string;
   readonly mimeType?: string;
   readonly filename?: string;
@@ -56,13 +59,28 @@ export interface BackendTranscribeRequest {
   readonly model?: string;
 }
 
-/** Coordinates of a managed local MacBook server shared between the user host and workspace hosts. */
+/** Coordinates of a managed local GPU server shared between the user host and workspace hosts. */
 export interface SharedServerRecord {
   readonly url: string;
   readonly pid: number;
   readonly tokenFile: string;
   readonly model: string;
   readonly diarizationModel: string;
+}
+
+/** Live health telemetry returned by a `whisper_mlx_server.py` `GET /health` endpoint. */
+export interface HttpHealthSnapshot {
+  readonly ok: boolean;
+  readonly backend: VoiceGpuBackend | "remote";
+  readonly gpuAvailable: boolean;
+  readonly gpuName?: string;
+  readonly vramMb?: number;
+  readonly computeCapability?: string;
+  readonly diarizationReady?: boolean;
+  readonly activeJobs: number;
+  readonly queueDepth: number;
+  readonly busy: boolean;
+  readonly model?: string;
 }
 
 /** Injectable runtime environment for deterministic unit testing across platforms. */
@@ -79,6 +97,10 @@ export interface BackendRuntime {
   /** Optional custom script paths for tests. */
   readonly workerScript?: string;
   readonly serverScript?: string;
+  /** Optional synthetic GPU probe result for deterministic tests without physical GPUs. */
+  readonly gpu?: VoiceGpuInfo;
+  /** Optional synthetic diarization readiness for tests. */
+  readonly diarizationReady?: boolean;
 }
 
 /** Error with a stable code so RPC and tool handlers can map failures cleanly. */
@@ -97,6 +119,18 @@ export function isAppleSiliconMac(platform: string = process.platform, arch: str
   return platform === "darwin" && arch === "arm64";
 }
 
+/** Returns false when local GPU inference is explicitly disabled via options or `OMFP_WHISPER_LOCAL=0`. */
+export function isLocalExecutionAllowed(
+  options: Pick<VoiceOptions, "local"> = {},
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  if (options.local === false) return false;
+  if (options.local === true) return true;
+  const raw = env.OMFP_WHISPER_LOCAL?.trim().toLowerCase();
+  if (raw === "0" || raw === "false" || raw === "no" || raw === "off") return false;
+  return true;
+}
+
 /** Resolves the configured HTTP endpoint from options or environment (`OMFP_WHISPER_ENDPOINT`). */
 export function resolveEndpoint(
   endpointOption: VoiceOptions["endpoint"],
@@ -106,7 +140,12 @@ export function resolveEndpoint(
     const trimmed = endpointOption.trim().replace(/\/+$/, "");
     if (trimmed === "") return undefined;
     const apiKey = env.OMFP_WHISPER_API_KEY?.trim();
-    return apiKey ? { baseUrl: trimmed, apiKey } : { baseUrl: trimmed };
+    const tokenFile = env.OMFP_WHISPER_TOKEN_FILE?.trim();
+    return {
+      baseUrl: trimmed,
+      ...(apiKey ? { apiKey } : {}),
+      ...(tokenFile ? { tokenFile } : {}),
+    };
   }
   if (endpointOption !== undefined) {
     const trimmed = endpointOption.baseUrl.trim().replace(/\/+$/, "");
@@ -128,28 +167,29 @@ export function resolveEndpoint(
   };
 }
 
-/** Resolves the bearer token for an endpoint without exposing it in logs or errors. */
-function readEndpointToken(endpoint: VoiceEndpoint): string | undefined {
+/** Expands a leading `~/` against `home`. */
+export function expandHomePath(rawPath: string, home: string = homedir()): string {
+  if (rawPath === "~") return home;
+  if (rawPath.startsWith("~/")) return join(home, rawPath.slice(2));
+  return rawPath;
+}
+
+/** Resolves the bearer token for an HTTP endpoint without exposing it in logs or errors. */
+function readEndpointToken(endpoint: VoiceEndpoint, home: string): string | undefined {
   if (endpoint.tokenFile) {
+    const expanded = expandHomePath(endpoint.tokenFile, home);
     try {
-      const value = readFileSync(endpoint.tokenFile, "utf8").trim();
+      const value = readFileSync(expanded, "utf8").trim();
       if (value !== "") return value;
     } catch {
-      throw new VoiceBackendError("unauthorized", `Cannot read Whisper MLX token file at ${endpoint.tokenFile}.`);
+      throw new VoiceBackendError("unauthorized", `Cannot read Whisper token file at ${expanded}.`);
     }
   }
   const key = endpoint.apiKey?.trim();
   return key ? key : undefined;
 }
 
-/** Expands a leading `~/` against `home`. */
-function expandHome(rawPath: string, home: string): string {
-  if (rawPath === "~") return home;
-  if (rawPath.startsWith("~/")) return join(home, rawPath.slice(2));
-  return rawPath;
-}
-
-/** Finds an existing Python binary inside the user's `~/whisper-mlx` or configured venv on MacBook. */
+/** Finds an existing Python binary inside `~/whisper-mlx`, `~/whisper-gpu`, `/opt/omfp-whisper-gpu`, or configured venv. */
 export function findWhisperPython(
   options: VoiceOptions,
   env: Readonly<Record<string, string | undefined>> = process.env,
@@ -158,14 +198,16 @@ export function findWhisperPython(
 ): string | undefined {
   const explicit = options.python?.trim() || env.OMFP_WHISPER_PYTHON?.trim();
   if (explicit) {
-    const expanded = expandHome(explicit, home);
+    const expanded = expandHomePath(explicit, home);
     return existsSync(expanded) ? expanded : undefined;
   }
 
   const dirs: string[] = [];
   const configuredDir = options.whisperDir?.trim() || env.OMFP_WHISPER_DIR?.trim();
-  if (configuredDir) dirs.push(expandHome(configuredDir, home));
+  if (configuredDir) dirs.push(expandHomePath(configuredDir, home));
   dirs.push(join(home, "whisper-mlx"));
+  dirs.push(join(home, "whisper-gpu"));
+  dirs.push("/opt/omfp-whisper-gpu");
   if (sharedDir) dirs.push(join(sharedDir, "whisper-mlx"));
 
   for (const dir of dirs) {
@@ -186,14 +228,33 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-/** Validates and normalizes JSON returned by the Python worker or HTTP server. */
+function parseGpuBackend(raw: unknown): VoiceGpuBackend | "remote" {
+  if (raw === "mlx" || raw === "cuda" || raw === "rocm" || raw === "none" || raw === "remote") return raw;
+  return "remote";
+}
+
+function parseWorkerAttribution(raw: unknown): VoiceWorkerAttribution | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.name !== "string" || obj.name.trim() === "") return undefined;
+  const transport =
+    obj.transport === "local" || obj.transport === "omfp-peer" || obj.transport === "http" ? obj.transport : "http";
+  return {
+    name: obj.name,
+    transport,
+    backend: parseGpuBackend(obj.backend),
+    ...(typeof obj.gpuName === "string" && obj.gpuName !== "" ? { gpuName: obj.gpuName } : {}),
+  };
+}
+
+/** Validates and normalizes JSON returned by the Python worker, HTTP server, or OMFP peer. */
 export function parseTranscribeResult(raw: unknown): TranscribeResult {
   if (typeof raw !== "object" || raw === null) {
-    throw new VoiceBackendError("internal", "Whisper MLX returned a malformed response.");
+    throw new VoiceBackendError("internal", "Whisper worker returned a malformed response.");
   }
   const data = raw as Record<string, unknown>;
   if (typeof data.model !== "string" || typeof data.text !== "string" || typeof data.formatted !== "string") {
-    throw new VoiceBackendError("internal", "Whisper MLX response is missing required transcript fields.");
+    throw new VoiceBackendError("internal", "Whisper response is missing required transcript fields.");
   }
   const format: VoiceFormat =
     data.format === "timestamped" || data.format === "json" || data.format === "text" ? data.format : "text";
@@ -215,6 +276,7 @@ export function parseTranscribeResult(raw: unknown): TranscribeResult {
           ),
         ) as Record<string, string>)
       : undefined;
+  const worker = parseWorkerAttribution(data.worker);
   return {
     model: data.model,
     ...(typeof data.diarizationModel === "string" ? { diarizationModel: data.diarizationModel } : {}),
@@ -226,6 +288,7 @@ export function parseTranscribeResult(raw: unknown): TranscribeResult {
     durationSeconds: typeof data.durationSeconds === "number" ? data.durationSeconds : 0,
     ...(speakers !== undefined ? { speakers } : {}),
     segments,
+    ...(worker !== undefined ? { worker } : {}),
   };
 }
 
@@ -260,7 +323,14 @@ interface ManagedServer {
   readonly proc: ReturnType<typeof Bun.spawn>;
 }
 
-/** Runs Whisper MLX transcription & optional pyannote diarization on an Apple Silicon MacBook. */
+interface CachedProbe {
+  readonly python: string;
+  readonly checkedAt: number;
+  readonly gpu: VoiceGpuInfo;
+  readonly diarizationReady?: boolean;
+}
+
+/** Runs Whisper transcription & optional pyannote diarization on a local GPU or direct HTTP worker. */
 export class WhisperMlxBackend {
   readonly model: string;
   readonly diarizationModel: string;
@@ -269,6 +339,7 @@ export class WhisperMlxBackend {
   readonly timeoutMs: number;
   readonly execution: "server" | "subprocess";
   readonly endpoint: VoiceEndpoint | undefined;
+  readonly localAllowed: boolean;
 
   private readonly platformName: string;
   private readonly archName: string;
@@ -279,9 +350,13 @@ export class WhisperMlxBackend {
   private readonly manageLocalServer: boolean;
   private readonly workerScript: string;
   private readonly serverScript: string;
+  private readonly injectedGpu: VoiceGpuInfo | undefined;
+  private readonly injectedDiarizationReady: boolean | undefined;
 
   private managed: ManagedServer | undefined;
   private starting: Promise<SharedServerRecord> | undefined;
+  private probeCache: CachedProbe | undefined;
+  private activeLocalCalls = 0;
   private disposed = false;
 
   constructor(
@@ -297,6 +372,8 @@ export class WhisperMlxBackend {
     this.manageLocalServer = runtime.manageLocalServer ?? false;
     this.workerScript = runtime.workerScript ?? WORKER_SCRIPT;
     this.serverScript = runtime.serverScript ?? SERVER_SCRIPT;
+    this.injectedGpu = runtime.gpu;
+    this.injectedDiarizationReady = runtime.diarizationReady;
 
     this.model = options.model?.trim() || this.env.OMFP_WHISPER_MODEL?.trim() || DEFAULT_WHISPER_MODEL;
     this.diarizationModel =
@@ -309,6 +386,12 @@ export class WhisperMlxBackend {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_VOICE_TIMEOUT_MS;
     this.execution = options.execution ?? "server";
     this.endpoint = resolveEndpoint(options.endpoint, this.env);
+    this.localAllowed = isLocalExecutionAllowed(options, this.env);
+  }
+
+  /** Number of local transcriptions currently executing through this backend instance. */
+  get activeJobs(): number {
+    return this.activeLocalCalls;
   }
 
   private serverRecordPath(): string | undefined {
@@ -346,20 +429,143 @@ export class WhisperMlxBackend {
     return undefined;
   }
 
-  private async checkHealth(baseUrl: string, signal?: AbortSignal): Promise<boolean> {
+  /** Queries `GET /health` on any `whisper_mlx_server.py` HTTP worker and parses live GPU & load telemetry. */
+  async probeHttpHealth(baseUrl: string, signal?: AbortSignal): Promise<HttpHealthSnapshot | undefined> {
     try {
       const timeout = AbortSignal.timeout(HEALTH_TIMEOUT_MS);
       const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-      const response = await this.fetchImpl(`${baseUrl}/health`, { method: "GET", signal: combined });
-      if (!response.ok) return false;
-      const body = (await response.json()) as { ok?: unknown };
-      return body.ok === true;
+      const response = await this.fetchImpl(`${baseUrl.replace(/\/+$/, "")}/health`, {
+        method: "GET",
+        signal: combined,
+      });
+      if (!response.ok) return undefined;
+      const body = (await response.json()) as Record<string, unknown>;
+      if (body.ok !== true) return undefined;
+      const activeJobs = typeof body.activeJobs === "number" && body.activeJobs >= 0 ? body.activeJobs : 0;
+      const queueDepth = typeof body.queueDepth === "number" && body.queueDepth >= 0 ? body.queueDepth : 0;
+      const gpuAvailable = body.gpuAvailable === undefined ? true : body.gpuAvailable === true;
+      const backend: VoiceGpuBackend | "remote" =
+        typeof body.backend === "string"
+          ? parseGpuBackend(body.backend)
+          : body.platform === "darwin" && body.arch === "arm64"
+            ? "mlx"
+            : "remote";
+      return {
+        ok: true,
+        backend,
+        gpuAvailable,
+        ...(typeof body.gpuName === "string" && body.gpuName !== "" ? { gpuName: body.gpuName } : {}),
+        ...(typeof body.vramMb === "number" ? { vramMb: body.vramMb } : {}),
+        ...(typeof body.computeCapability === "string" && body.computeCapability !== ""
+          ? { computeCapability: body.computeCapability }
+          : {}),
+        ...(typeof body.diarizationReady === "boolean" ? { diarizationReady: body.diarizationReady } : {}),
+        activeJobs,
+        queueDepth,
+        busy: body.busy === true || activeJobs > 0 || queueDepth > 0,
+        ...(typeof body.model === "string" && body.model !== "" ? { model: body.model } : {}),
+      };
     } catch {
-      return false;
+      return undefined;
     }
   }
 
-  /** Reports whether this host can transcribe audio right now and where inference runs. */
+  /** Detects whether this host has a usable local GPU (Apple Silicon MLX, NVIDIA CUDA, or AMD ROCm). */
+  private async probeLocalGpu(
+    python: string,
+    signal?: AbortSignal,
+  ): Promise<{ gpu: VoiceGpuInfo; diarizationReady?: boolean }> {
+    if (this.injectedGpu !== undefined) {
+      return {
+        gpu: this.injectedGpu,
+        ...(this.injectedDiarizationReady !== undefined ? { diarizationReady: this.injectedDiarizationReady } : {}),
+      };
+    }
+
+    const now = Date.now();
+    if (this.probeCache && this.probeCache.python === python && now - this.probeCache.checkedAt < GPU_PROBE_TTL_MS) {
+      return {
+        gpu: this.probeCache.gpu,
+        ...(this.probeCache.diarizationReady !== undefined
+          ? { diarizationReady: this.probeCache.diarizationReady }
+          : {}),
+      };
+    }
+
+    // Apple Silicon MacBooks always provide MLX Metal GPU; still probe when using the real Python worker to pick up
+    // diarization readiness, falling back smoothly for stub scripts in unit tests.
+    const defaultMacGpu: VoiceGpuInfo = {
+      available: true,
+      backend: "mlx",
+      name: "Apple Silicon (MLX)",
+    };
+
+    try {
+      const timeout = AbortSignal.timeout(GPU_PROBE_TIMEOUT_MS);
+      const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const proc = Bun.spawn(
+        [python, this.workerScript, "--probe-gpu", "--hf-rageveil-path", this.hfTokenRageveilPath],
+        {
+          env: { ...this.env } as Record<string, string>,
+          signal: combined,
+          stdin: "ignore",
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      );
+      const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      if (code === 0 && stdout.trim() !== "") {
+        const parsed = JSON.parse(stdout.trim()) as {
+          gpu?: Record<string, unknown>;
+          diarizationReady?: unknown;
+        };
+        const rawGpu = parsed.gpu;
+        if (rawGpu && typeof rawGpu === "object") {
+          const rawBackend = rawGpu.backend;
+          const backend: VoiceGpuBackend =
+            rawBackend === "mlx" || rawBackend === "cuda" || rawBackend === "rocm" || rawBackend === "none"
+              ? rawBackend
+              : "none";
+          const gpu: VoiceGpuInfo = {
+            available: rawGpu.available === true && backend !== "none",
+            backend,
+            name: typeof rawGpu.name === "string" && rawGpu.name !== "" ? rawGpu.name : backend,
+            ...(typeof rawGpu.vramMb === "number" ? { vramMb: rawGpu.vramMb } : {}),
+            ...(typeof rawGpu.computeCapability === "string" && rawGpu.computeCapability !== ""
+              ? { computeCapability: rawGpu.computeCapability }
+              : {}),
+            ...(typeof rawGpu.reason === "string" && rawGpu.reason !== "" ? { reason: rawGpu.reason } : {}),
+          };
+          const diarizationReady = typeof parsed.diarizationReady === "boolean" ? parsed.diarizationReady : undefined;
+          this.probeCache = {
+            python,
+            checkedAt: now,
+            gpu,
+            ...(diarizationReady !== undefined ? { diarizationReady } : {}),
+          };
+          return { gpu, ...(diarizationReady !== undefined ? { diarizationReady } : {}) };
+        }
+      }
+    } catch {
+      // Fall through to platform fallback below.
+    }
+
+    if (isAppleSiliconMac(this.platformName, this.archName)) {
+      this.probeCache = { python, checkedAt: now, gpu: defaultMacGpu };
+      return { gpu: defaultMacGpu };
+    }
+
+    const noGpu: VoiceGpuInfo = {
+      available: false,
+      backend: "none",
+      name: "none",
+      reason: `No supported local GPU detected on ${this.platformName}/${this.archName}.`,
+    };
+    this.probeCache = { python, checkedAt: now, gpu: noGpu };
+    return { gpu: noGpu };
+  }
+
+  /** Reports whether this host can execute Whisper locally (or via its configured single endpoint). */
   async status(signal?: AbortSignal): Promise<VoiceStatus> {
     const base = {
       enabled: true as const,
@@ -370,38 +576,144 @@ export class WhisperMlxBackend {
     };
 
     if (this.endpoint !== undefined) {
-      const ready = await this.checkHealth(this.endpoint.baseUrl, signal);
+      const health = await this.probeHttpHealth(this.endpoint.baseUrl, signal);
+      const ready = Boolean(health?.ok && health.gpuAvailable);
       return {
         ...base,
         mode: "remote",
         ready,
+        localReady: false,
         endpoint: this.endpoint.baseUrl,
+        ...(health !== undefined
+          ? {
+              backend: health.backend,
+              gpu: {
+                available: health.gpuAvailable,
+                backend: health.backend === "remote" ? "none" : health.backend,
+                name: health.gpuName ?? health.backend,
+                ...(health.vramMb !== undefined ? { vramMb: health.vramMb } : {}),
+                ...(health.computeCapability !== undefined ? { computeCapability: health.computeCapability } : {}),
+              },
+              ...(health.diarizationReady !== undefined ? { diarizationReady: health.diarizationReady } : {}),
+              activeJobs: health.activeJobs,
+              queueDepth: health.queueDepth,
+              busy: health.busy,
+            }
+          : {}),
         ...(ready
           ? {}
           : {
-              reason: `Cannot reach MacBook Whisper MLX server at ${this.endpoint.baseUrl}. Start it on your MacBook (contrib/whisper-mlx/install-service) or verify your SSH tunnel.`,
+              reason: `Cannot reach GPU Whisper server at ${this.endpoint.baseUrl}. Start it on a GPU node (contrib/whisper-mlx/install-service) or verify your SSH tunnel.`,
             }),
       };
     }
 
-    if (!isAppleSiliconMac(this.platformName, this.archName)) {
+    return this.localStatus(signal);
+  }
+
+  /** Reports ONLY this node's own local GPU readiness & load (never consulting remote endpoints or peers). */
+  async localStatus(signal?: AbortSignal): Promise<VoiceStatus> {
+    const base = {
+      enabled: true as const,
+      platform: this.platformName,
+      arch: this.archName,
+      model: this.model,
+      diarizationModel: this.diarizationModel,
+    };
+
+    if (!this.localAllowed) {
+      const disabledReason =
+        "Local Whisper inference is disabled on this host (voice.local: false); delegating to GPU peers.";
+      const disabledGpu: VoiceGpuInfo = {
+        available: false,
+        backend: "none",
+        name: "disabled",
+        reason: disabledReason,
+      };
       return {
         ...base,
         mode: "unavailable",
         ready: false,
-        reason: `Whisper MLX runs on an Apple Silicon MacBook (darwin/arm64), not ${this.platformName}/${this.archName}. Set voice.endpoint (or OMFP_WHISPER_ENDPOINT) to your MacBook's Whisper MLX server.`,
+        localReady: false,
+        backend: "none",
+        gpu: disabledGpu,
+        activeJobs: 0,
+        queueDepth: 0,
+        busy: false,
+        reason: disabledReason,
       };
     }
 
     const python = findWhisperPython(this.options, this.env, this.homeDir, this.sharedDir);
     if (python === undefined) {
+      const isMac = isAppleSiliconMac(this.platformName, this.archName);
+      const reason = isMac
+        ? "No Whisper MLX Python venv found on this MacBook (checked ~/whisper-mlx/.venv). " +
+          "Run contrib/whisper-mlx/install or set voice.python / voice.whisperDir."
+        : `No local GPU Whisper Python venv found on ${this.platformName}/${this.archName}. ` +
+          "Whisper runs on an Apple Silicon MacBook (darwin/arm64) or CUDA/ROCm GPU peer; set voice.endpoint " +
+          "(or OMFP_WHISPER_ENDPOINT) or peer with a GPU host in buddy.json.";
       return {
         ...base,
         mode: "unavailable",
         ready: false,
-        reason:
-          "No Whisper MLX Python venv found on this MacBook (checked ~/whisper-mlx/.venv). " +
-          "Run contrib/whisper-mlx/install or set voice.python / voice.whisperDir.",
+        localReady: false,
+        backend: "none",
+        gpu: { available: false, backend: "none", name: "none", reason },
+        activeJobs: 0,
+        queueDepth: 0,
+        busy: false,
+        reason,
+      };
+    }
+
+    // If a managed local server is already warm, read live load + GPU health from it directly.
+    const managedRecord = this.managed?.record ?? this.readSharedServerRecord();
+    if (managedRecord !== undefined) {
+      const health = await this.probeHttpHealth(managedRecord.url, signal);
+      if (health?.ok && health.gpuAvailable) {
+        const gpuBackend: VoiceGpuBackend = health.backend === "remote" ? "mlx" : health.backend;
+        const activeJobs = Math.max(this.activeLocalCalls, health.activeJobs);
+        return {
+          ...base,
+          mode: this.execution === "subprocess" ? "local-subprocess" : "local-server",
+          ready: true,
+          localReady: true,
+          backend: gpuBackend,
+          gpu: {
+            available: true,
+            backend: gpuBackend,
+            name: health.gpuName ?? (gpuBackend === "mlx" ? "Apple Silicon (MLX)" : gpuBackend),
+            ...(health.vramMb !== undefined ? { vramMb: health.vramMb } : {}),
+            ...(health.computeCapability !== undefined ? { computeCapability: health.computeCapability } : {}),
+          },
+          ...(health.diarizationReady !== undefined ? { diarizationReady: health.diarizationReady } : {}),
+          activeJobs,
+          queueDepth: health.queueDepth,
+          busy: activeJobs > 0 || health.queueDepth > 0 || health.busy,
+          python,
+        };
+      }
+    }
+
+    const probed = await this.probeLocalGpu(python, signal);
+    if (!probed.gpu.available) {
+      const reason =
+        probed.gpu.reason ??
+        `Whisper requires a GPU (Apple Silicon MacBook MLX or CUDA/ROCm), not CPU-only ${this.platformName}/${this.archName}. ` +
+          "Set voice.endpoint (or OMFP_WHISPER_ENDPOINT) or peer with a GPU host in buddy.json.";
+      return {
+        ...base,
+        mode: "unavailable",
+        ready: false,
+        localReady: false,
+        backend: "none",
+        gpu: probed.gpu,
+        activeJobs: 0,
+        queueDepth: 0,
+        busy: false,
+        python,
+        reason,
       };
     }
 
@@ -409,55 +721,19 @@ export class WhisperMlxBackend {
       ...base,
       mode: this.execution === "subprocess" ? "local-subprocess" : "local-server",
       ready: true,
+      localReady: true,
+      backend: probed.gpu.backend,
+      gpu: probed.gpu,
+      ...(probed.diarizationReady !== undefined ? { diarizationReady: probed.diarizationReady } : {}),
+      activeJobs: this.activeLocalCalls,
+      queueDepth: 0,
+      busy: this.activeLocalCalls > 0,
       python,
     };
   }
 
-  /** Transcribes a local audio file or uploaded base64 audio bytes on the MacBook MLX backend. */
-  async transcribe(request: BackendTranscribeRequest, signal?: AbortSignal): Promise<TranscribeResult> {
-    if (this.disposed) {
-      throw new VoiceBackendError("unavailable", "Whisper MLX plugin was disposed.");
-    }
-    this.validateRequest(request);
-
-    if (this.endpoint !== undefined) {
-      return this.transcribeOverHttp(this.endpoint, request, { uploadLocalFile: true }, signal);
-    }
-
-    if (!isAppleSiliconMac(this.platformName, this.archName)) {
-      throw new VoiceBackendError(
-        "unavailable",
-        `Whisper MLX runs on an Apple Silicon MacBook (darwin/arm64), not ${this.platformName}/${this.archName}. ` +
-          "Enable it on your MacBook or configure voice.endpoint (or OMFP_WHISPER_ENDPOINT) to forward audio to your MacBook.",
-      );
-    }
-
-    if (this.execution === "server") {
-      // Reuse the user host's running local server if present; otherwise launch one if this host manages it.
-      const discovered = this.readSharedServerRecord();
-      if (discovered !== undefined && (await this.checkHealth(discovered.url, signal))) {
-        return this.transcribeOverHttp(
-          { baseUrl: discovered.url, tokenFile: discovered.tokenFile },
-          request,
-          { uploadLocalFile: false },
-          signal,
-        );
-      }
-      if (this.manageLocalServer) {
-        const record = await this.ensureManagedServer(signal);
-        return this.transcribeOverHttp(
-          { baseUrl: record.url, tokenFile: record.tokenFile },
-          request,
-          { uploadLocalFile: false },
-          signal,
-        );
-      }
-    }
-
-    return this.transcribeSubprocess(request, signal);
-  }
-
-  private validateRequest(request: BackendTranscribeRequest): void {
+  /** Validates request shape and file bounds before attempting local or remote dispatch. */
+  validateRequest(request: BackendTranscribeRequest): void {
     const hasFile = typeof request.filePath === "string" && request.filePath.trim() !== "";
     const hasBase64 = typeof request.audioBase64 === "string" && request.audioBase64.trim() !== "";
     if (!hasFile && !hasBase64) {
@@ -505,13 +781,96 @@ export class WhisperMlxBackend {
     }
   }
 
-  private async transcribeOverHttp(
+  /** Transcribes a local audio file or base64 audio bytes on this backend (configured endpoint or local GPU). */
+  async transcribe(request: BackendTranscribeRequest, signal?: AbortSignal): Promise<TranscribeResult> {
+    if (this.disposed) {
+      throw new VoiceBackendError("unavailable", "Whisper voice plugin was disposed.");
+    }
+    this.validateRequest(request);
+
+    if (this.endpoint !== undefined) {
+      return this.transcribeOverHttp(this.endpoint, request, { uploadLocalFile: true }, signal);
+    }
+
+    return this.transcribeLocalOnly(request, signal);
+  }
+
+  /** Strictly runs transcription on this host's own local GPU (never using remote endpoints). */
+  async transcribeLocalOnly(request: BackendTranscribeRequest, signal?: AbortSignal): Promise<TranscribeResult> {
+    if (this.disposed) {
+      throw new VoiceBackendError("unavailable", "Whisper voice plugin was disposed.");
+    }
+    this.validateRequest(request);
+
+    if (!this.localAllowed) {
+      throw new VoiceBackendError(
+        "unavailable",
+        "Local Whisper inference is disabled on this host (voice.local: false); route to a GPU peer instead.",
+      );
+    }
+
+    const python = findWhisperPython(this.options, this.env, this.homeDir, this.sharedDir);
+    if (python === undefined) {
+      throw new VoiceBackendError(
+        "unavailable",
+        isAppleSiliconMac(this.platformName, this.archName)
+          ? "No Whisper MLX Python venv found on this MacBook (checked ~/whisper-mlx/.venv). " +
+              "Run contrib/whisper-mlx/install or set voice.python / voice.whisperDir."
+          : `Whisper requires a local GPU venv (Apple Silicon MacBook MLX or CUDA/ROCm), none found on ${this.platformName}/${this.archName}. ` +
+              "Configure voice.endpoint (or OMFP_WHISPER_ENDPOINT) or peer with a GPU host in buddy.json.",
+      );
+    }
+
+    const probed = await this.probeLocalGpu(python, signal);
+    if (!probed.gpu.available) {
+      throw new VoiceBackendError(
+        "unavailable",
+        probed.gpu.reason ??
+          `No supported local GPU detected on ${this.platformName}/${this.archName}; refusing CPU-only Whisper execution.`,
+      );
+    }
+
+    this.activeLocalCalls++;
+    try {
+      if (this.execution === "server") {
+        // Reuse the user host's running local server if present; otherwise launch one if this host manages it.
+        const discovered = this.readSharedServerRecord();
+        if (discovered !== undefined) {
+          const health = await this.probeHttpHealth(discovered.url, signal);
+          if (health?.ok && health.gpuAvailable) {
+            return await this.transcribeOverHttp(
+              { baseUrl: discovered.url, tokenFile: discovered.tokenFile },
+              request,
+              { uploadLocalFile: false },
+              signal,
+            );
+          }
+        }
+        if (this.manageLocalServer) {
+          const record = await this.ensureManagedServer(python, signal);
+          return await this.transcribeOverHttp(
+            { baseUrl: record.url, tokenFile: record.tokenFile },
+            request,
+            { uploadLocalFile: false },
+            signal,
+          );
+        }
+      }
+
+      return await this.transcribeSubprocess(python, request, signal);
+    } finally {
+      this.activeLocalCalls = Math.max(0, this.activeLocalCalls - 1);
+    }
+  }
+
+  /** Sends a transcription request over HTTP to any `whisper_mlx_server.py` GPU worker (local or remote). */
+  async transcribeOverHttp(
     endpoint: VoiceEndpoint,
     request: BackendTranscribeRequest,
     options: { uploadLocalFile: boolean },
     signal?: AbortSignal,
   ): Promise<TranscribeResult> {
-    const token = readEndpointToken(endpoint);
+    const token = readEndpointToken(endpoint, this.homeDir);
     const body: Record<string, unknown> = {
       diarize: request.diarize ?? false,
       wordLevel: request.wordLevel ?? false,
@@ -543,9 +902,10 @@ export class WhisperMlxBackend {
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (token !== undefined) headers.Authorization = `Bearer ${token}`;
 
+    const baseUrl = endpoint.baseUrl.replace(/\/+$/, "");
     let response: Response;
     try {
-      response = await this.fetchImpl(`${endpoint.baseUrl}/v1/transcribe`, {
+      response = await this.fetchImpl(`${baseUrl}/v1/transcribe`, {
         method: "POST",
         headers,
         body: JSON.stringify(body),
@@ -556,27 +916,29 @@ export class WhisperMlxBackend {
         throw new VoiceBackendError("internal", "Transcription cancelled.");
       }
       const reason = error instanceof Error ? error.message : String(error);
-      throw new VoiceBackendError(
-        "unavailable",
-        `Could not reach MacBook Whisper MLX server at ${endpoint.baseUrl}: ${reason}`,
-      );
+      throw new VoiceBackendError("unavailable", `Could not reach GPU Whisper server at ${baseUrl}: ${reason}`);
     }
 
     const text = await response.text();
     if (!response.ok) {
       const parsed = parseErrorPayload(text);
       if (parsed) {
-        throw new VoiceBackendError(mapWorkerCode(parsed.code), parsed.message);
+        const mapped = mapWorkerCode(parsed.code);
+        const effective =
+          mapped === "internal" && (response.status === 502 || response.status === 503 || response.status === 504)
+            ? "unavailable"
+            : mapped;
+        throw new VoiceBackendError(effective, parsed.message);
       }
       if (response.status === 401 || response.status === 403) {
         throw new VoiceBackendError(
           "unauthorized",
-          `MacBook Whisper MLX server rejected credentials (HTTP ${response.status}).`,
+          `GPU Whisper server at ${baseUrl} rejected credentials (HTTP ${response.status}).`,
         );
       }
       throw new VoiceBackendError(
         response.status >= 500 ? "unavailable" : "bad_request",
-        `MacBook Whisper MLX server returned HTTP ${response.status}: ${text.slice(0, 300) || response.statusText}`,
+        `GPU Whisper server returned HTTP ${response.status}: ${text.slice(0, 300) || response.statusText}`,
       );
     }
 
@@ -584,33 +946,27 @@ export class WhisperMlxBackend {
     try {
       parsed = JSON.parse(text);
     } catch {
-      throw new VoiceBackendError("internal", "MacBook Whisper MLX server returned invalid JSON.");
+      throw new VoiceBackendError("internal", "GPU Whisper server returned invalid JSON.");
     }
     return parseTranscribeResult(parsed);
   }
 
-  private async ensureManagedServer(signal?: AbortSignal): Promise<SharedServerRecord> {
-    if (this.managed !== undefined && (await this.checkHealth(this.managed.record.url, signal))) {
-      return this.managed.record;
+  private async ensureManagedServer(python: string, signal?: AbortSignal): Promise<SharedServerRecord> {
+    if (this.managed !== undefined) {
+      const health = await this.probeHttpHealth(this.managed.record.url, signal);
+      if (health?.ok && health.gpuAvailable) {
+        return this.managed.record;
+      }
     }
-    this.starting ??= this.startManagedServer().finally(() => {
+    this.starting ??= this.startManagedServer(python).finally(() => {
       this.starting = undefined;
     });
     return this.starting;
   }
 
-  private async startManagedServer(): Promise<SharedServerRecord> {
-    const python = findWhisperPython(this.options, this.env, this.homeDir, this.sharedDir);
-    if (python === undefined) {
-      throw new VoiceBackendError(
-        "unavailable",
-        "No Whisper MLX Python venv found on this MacBook (checked ~/whisper-mlx/.venv). " +
-          "Run contrib/whisper-mlx/install or configure voice.python / voice.whisperDir.",
-      );
-    }
-
+  private async startManagedServer(python: string): Promise<SharedServerRecord> {
     if (!this.sharedDir) {
-      throw new VoiceBackendError("internal", "Managed Whisper MLX server requires a data directory.");
+      throw new VoiceBackendError("internal", "Managed Whisper GPU server requires a data directory.");
     }
     const sharedDir = this.sharedDir;
     mkdirSync(sharedDir, { recursive: true, mode: 0o700 });
@@ -645,7 +1001,7 @@ export class WhisperMlxBackend {
     const started = await this.readServerReadiness(proc, tokenFile);
     if (this.disposed) {
       proc.kill();
-      throw new VoiceBackendError("unavailable", "Whisper MLX plugin was disposed while starting.");
+      throw new VoiceBackendError("unavailable", "Whisper voice plugin was disposed while starting.");
     }
 
     const recordFile = join(sharedDir, "server.json");
@@ -672,7 +1028,7 @@ export class WhisperMlxBackend {
   ): Promise<SharedServerRecord> {
     const stdout = proc.stdout;
     if (!stdout || typeof stdout === "number") {
-      throw new VoiceBackendError("internal", "Managed Whisper MLX server did not expose stdout.");
+      throw new VoiceBackendError("internal", "Managed Whisper GPU server did not expose stdout.");
     }
     const reader = stdout.getReader();
     const decoder = new TextDecoder();
@@ -688,7 +1044,7 @@ export class WhisperMlxBackend {
         ]);
         if ("timeout" in chunk) {
           proc.kill();
-          throw new VoiceBackendError("unavailable", "Timed out waiting for local Whisper MLX server to start.");
+          throw new VoiceBackendError("unavailable", "Timed out waiting for local Whisper GPU server to start.");
         }
         if (chunk.done) break;
         buffer += decoder.decode(chunk.value, { stream: true });
@@ -712,7 +1068,7 @@ export class WhisperMlxBackend {
       if (error instanceof VoiceBackendError) throw error;
       throw new VoiceBackendError(
         "unavailable",
-        `Local Whisper MLX server failed to start: ${error instanceof Error ? error.message : String(error)}`,
+        `Local Whisper GPU server failed to start: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
       reader.releaseLock();
@@ -722,23 +1078,15 @@ export class WhisperMlxBackend {
     const parsedErr = parseErrorPayload(stderrText);
     throw new VoiceBackendError(
       parsedErr ? mapWorkerCode(parsedErr.code) : "unavailable",
-      parsedErr?.message ?? `Local Whisper MLX server exited before ready: ${stderrText.trim() || "no output"}`,
+      parsedErr?.message ?? `Local Whisper GPU server exited before ready: ${stderrText.trim() || "no output"}`,
     );
   }
 
   private async transcribeSubprocess(
+    python: string,
     request: BackendTranscribeRequest,
     signal?: AbortSignal,
   ): Promise<TranscribeResult> {
-    const python = findWhisperPython(this.options, this.env, this.homeDir, this.sharedDir);
-    if (python === undefined) {
-      throw new VoiceBackendError(
-        "unavailable",
-        "No Whisper MLX Python venv found on this MacBook (checked ~/whisper-mlx/.venv). " +
-          "Run contrib/whisper-mlx/install or set voice.python / voice.whisperDir.",
-      );
-    }
-
     const args = [
       python,
       this.workerScript,
@@ -793,7 +1141,7 @@ export class WhisperMlxBackend {
       }
       throw new VoiceBackendError(
         "internal",
-        `Whisper MLX worker exited with code ${code}: ${stderr.trim() || stdout.trim() || "no output"}`,
+        `Whisper GPU worker exited with code ${code}: ${stderr.trim() || stdout.trim() || "no output"}`,
       );
     }
 
@@ -801,12 +1149,12 @@ export class WhisperMlxBackend {
     try {
       parsed = JSON.parse(stdout.trim());
     } catch {
-      throw new VoiceBackendError("internal", "Whisper MLX worker returned invalid JSON output.");
+      throw new VoiceBackendError("internal", "Whisper GPU worker returned invalid JSON output.");
     }
     return parseTranscribeResult(parsed);
   }
 
-  /** Stops any managed local MacBook server process and removes its shared files. */
+  /** Stops any managed local GPU server process and removes its shared files. */
   async dispose(): Promise<void> {
     this.disposed = true;
     const active = this.managed;

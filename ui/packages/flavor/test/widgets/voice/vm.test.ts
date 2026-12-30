@@ -1,4 +1,4 @@
-/** Unit tests for the Whisper MLX voice dictation view model and screen wake lock (UI-2163..UI-2165). */
+/** Unit tests for the Whisper MLX voice dictation view model and screen wake lock (UI-2170..UI-2172). */
 
 import { describe, expect, test } from "bun:test";
 import {
@@ -11,14 +11,14 @@ import {
 import { holdScreenAwake } from "../../../src/voice/window/wake-lock.ts";
 
 describe("voice dictation view model", () => {
-  // spec: UI-2163
+  // spec: UI-2170
   test("checks secure context and MediaRecorder availability", () => {
     expect(voiceSupport({ secure: false, recorder: true })).toBe("insecure");
     expect(voiceSupport({ secure: true, recorder: false })).toBe("unsupported");
     expect(voiceSupport({ secure: true, recorder: true })).toBe("ready");
   });
 
-  // spec: UI-2163
+  // spec: UI-2170
   test("computes mic button state per target", () => {
     expect(voiceMicView("t1", IDLE_VOICE, "ready")).toEqual({ kind: "start" });
     expect(voiceMicView("t1", IDLE_VOICE, "insecure")).toEqual({ kind: "unavailable", reason: "insecure" });
@@ -31,7 +31,7 @@ describe("voice dictation view model", () => {
     expect(voiceMicView("t1", { kind: "transcribing", target: "t1" }, "ready")).toEqual({ kind: "busy" });
   });
 
-  // spec: UI-2164
+  // spec: UI-2171
   test("appends transcribed text cleanly to drafts and formats elapsed time", () => {
     expect(appendTranscript("", "  hello world  ")).toBe("hello world");
     expect(appendTranscript("Check this:", "hello world")).toBe("Check this: hello world");
@@ -45,7 +45,7 @@ describe("voice dictation view model", () => {
 });
 
 describe("dictation screen wake lock", () => {
-  // spec: UI-2165
+  // spec: UI-2172
   test("acquires wake lock while visible, re-acquires on visibility return, and releases on stop", async () => {
     let visible = true;
     const listeners = new Set<() => void>();
@@ -100,7 +100,7 @@ describe("dictation screen wake lock", () => {
     expect(listeners.size).toBe(0);
   });
 
-  // spec: UI-2165
+  // spec: UI-2172
   test("handles missing wakeLock API gracefully", () => {
     const stop = holdScreenAwake(undefined, { visible: () => true, onVisibility: () => () => {} });
     stop();

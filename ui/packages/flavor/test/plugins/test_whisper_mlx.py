@@ -34,6 +34,29 @@ class TestPlatformAndToken(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "unsupported_platform")
         self.assertIn("Apple Silicon MacBook", ctx.exception.message)
 
+    def test_gpu_model_alias_and_cuda_precision_selection(self) -> None:
+        self.assertEqual(
+            worker.resolve_model_for_backend("mlx-community/whisper-large-v3-mlx", "mlx"),
+            "mlx-community/whisper-large-v3-mlx",
+        )
+        self.assertEqual(
+            worker.resolve_model_for_backend("mlx-community/whisper-large-v3-mlx", "cuda"),
+            "large-v3",
+        )
+        self.assertEqual(
+            worker.resolve_model_for_backend("mlx-community/whisper-large-v3-mlx", "rocm"),
+            "large-v3",
+        )
+        # Older Pascal/Maxwell GPU or low-VRAM laptop GPU -> int8_float16 to fit full large-v3 cleanly
+        self.assertEqual(worker.select_cuda_compute_type(8192, "6.1"), "int8_float16")
+        self.assertEqual(worker.select_cuda_compute_type(4096, "7.5"), "int8_float16")
+        # Turing/Ampere+ with >= 6 GB VRAM -> float16
+        self.assertEqual(worker.select_cuda_compute_type(8192, "7.5"), "float16")
+        # CPU-only host rejected by require_gpu
+        with self.assertRaises(worker.PlatformError) as err:
+            worker.require_gpu(worker.GpuInfo(available=False, backend="none", name="CPU-only"))
+        self.assertEqual(err.exception.code, "unsupported_platform")
+
     def test_hf_token_resolution_order_and_zero_leak(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -223,11 +246,15 @@ class TestHttpServer(unittest.TestCase):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            # GET /health works without bearer auth.
+            # GET /health works without bearer auth and includes GPU & queue telemetry.
             with urlopen(f"http://127.0.0.1:{port}/health") as resp:
                 health = json.loads(resp.read().decode("utf-8"))
                 self.assertTrue(health["ok"])
-                self.assertEqual(health["model"], worker.DEFAULT_WHISPER_MODEL)
+                self.assertIn("backend", health)
+                self.assertIn("gpuAvailable", health)
+                self.assertIn("activeJobs", health)
+                self.assertIn("queueDepth", health)
+                self.assertEqual(health["activeJobs"], 0)
 
             # POST /v1/transcribe rejects missing bearer token.
             req_unauth = Request(

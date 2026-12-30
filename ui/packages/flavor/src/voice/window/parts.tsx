@@ -1,5 +1,5 @@
 /**
- * Opt-in Whisper MLX voice dictation composer part (UI-2163..UI-2165): adds the composer mic button,
+ * Opt-in Whisper MLX voice dictation composer part (UI-2170..UI-2172): adds the composer mic button,
  * the compact recording/transcribing/error status panel, and the `:dictate` command.
  */
 

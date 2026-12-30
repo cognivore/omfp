@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
-"""Local Apple Silicon speech-to-text and speaker diarization worker (~/whisper-mlx style).
+"""Local GPU speech-to-text and speaker diarization worker (~/whisper-mlx style + CUDA/ROCm).
 
-Uses the latest full Whisper Large v3 MLX model (`mlx-community/whisper-large-v3-mlx`)
-for speech-to-text and pyannote (`pyannote/speaker-diarization-community-1`) for
-optional speaker diarization, running both in parallel on Apple Silicon Macs.
+Supports heterogeneous GPU fleets without ever falling back to CPU-only hosts like Dune:
+  - Apple Silicon MacBook (darwin/arm64): `mlx_whisper` (`mlx-community/whisper-large-v3-mlx`)
+    + parallel `pyannote/speaker-diarization-community-1` on MPS/CPU.
+  - Linux NVIDIA CUDA (e.g. older Turing/Pascal laptop GPUs): `faster-whisper` (`large-v3` with
+    VRAM/compute-aware `float16` or `int8_float16`) or `openai-whisper` on CUDA + parallel
+    `pyannote/speaker-diarization-community-1` (CUDA on >= 7.5 GB VRAM, CPU in parallel on
+    smaller GPUs with automatic OOM fallback).
+  - Linux AMD ROCm: PyTorch GPU `openai-whisper` (`large-v3`) + parallel pyannote.
 
 HuggingFace tokens for gated pyannote models are resolved at runtime from:
   1. `HF_TOKEN` environment variable
@@ -17,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import Future, ThreadPoolExecutor
+from dataclasses import asdict, dataclass
 import hashlib
 import json
 import os
@@ -26,16 +32,29 @@ import subprocess
 import sys
 import tempfile
 import threading
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Literal, Mapping
 
 # --- Constants ---
 
 DEFAULT_WHISPER_MODEL = "mlx-community/whisper-large-v3-mlx"
+DEFAULT_CUDA_WHISPER_MODEL = "large-v3"
 DEFAULT_PYANNOTE_MODEL = "pyannote/speaker-diarization-community-1"
 DEFAULT_HF_RAGEVEIL_PATH = "huggingface.co/doma@doma.dev/Big_Token_Doma"
 
+# Map MLX repo IDs to the equivalent full OpenAI Whisper checkpoint for CUDA/ROCm peers.
+MLX_TO_CUDA_MODEL_ALIASES: dict[str, str] = {
+    "mlx-community/whisper-large-v3-mlx": "large-v3",
+    "mlx-community/whisper-large-v3-asr-fp16": "large-v3",
+    "mlx-community/whisper-large-v3-turbo": "large-v3-turbo",
+    "mlx-community/whisper-medium-mlx": "medium",
+    "mlx-community/whisper-small-mlx": "small",
+    "mlx-community/whisper-base-mlx": "base",
+    "mlx-community/whisper-tiny-mlx": "tiny",
+}
+
 VALID_FORMATS = ("text", "timestamped", "json")
 VALID_TASKS = ("transcribe", "translate")
+GpuBackend = Literal["mlx", "cuda", "rocm", "none"]
 
 MIME_EXTENSIONS: dict[str, str] = {
     "audio/webm": ".webm",
@@ -117,7 +136,25 @@ class InvalidInputError(WhisperWorkerError):
         super().__init__("bad_request", message)
 
 
-# --- Platform Guard ---
+# --- GPU Detection & Backend Selection ---
+
+
+@dataclass(frozen=True)
+class GpuInfo:
+    available: bool
+    backend: GpuBackend
+    name: str
+    vram_mb: int | None = None
+    compute_capability: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "available": self.available,
+            "backend": self.backend,
+            "name": self.name,
+            **({"vramMb": self.vram_mb} if self.vram_mb is not None else {}),
+            **({"computeCapability": self.compute_capability} if self.compute_capability is not None else {}),
+        }
 
 
 def is_apple_silicon(
@@ -129,6 +166,135 @@ def is_apple_silicon(
     return sys_name == "darwin" and mach in ("arm64", "aarch64")
 
 
+def _macos_apple_silicon_info() -> GpuInfo:
+    name = "Apple Silicon GPU (MLX)"
+    vram_mb: int | None = None
+    try:
+        brand = subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if brand.returncode == 0 and brand.stdout.strip():
+            name = f"{brand.stdout.strip()} (MLX)"
+    except OSError:
+        pass
+    try:
+        mem = subprocess.run(
+            ["sysctl", "-n", "hw.memsize"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if mem.returncode == 0 and mem.stdout.strip().isdigit():
+            vram_mb = int(mem.stdout.strip()) // (1024 * 1024)
+    except OSError:
+        pass
+    return GpuInfo(available=True, backend="mlx", name=name, vram_mb=vram_mb)
+
+
+def _probe_nvidia_smi() -> GpuInfo | None:
+    try:
+        proc = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.total,compute_cap",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
+        return None
+    if proc.returncode != 0:
+        return None
+    for line in proc.stdout.splitlines():
+        parts = [p.strip() for p in line.split(",")]
+        if len(parts) >= 2 and parts[0]:
+            vram = int(float(parts[1])) if parts[1].replace(".", "", 1).isdigit() else None
+            cc = parts[2] if len(parts) >= 3 and parts[2] else None
+            return GpuInfo(available=True, backend="cuda", name=parts[0], vram_mb=vram, compute_capability=cc)
+    return None
+
+
+def detect_gpu(
+    system_name: str | None = None,
+    machine_name: str | None = None,
+) -> GpuInfo:
+    """Detect a supported local GPU (Apple Silicon MLX, NVIDIA CUDA, or AMD ROCm)."""
+    if is_apple_silicon(system_name, machine_name):
+        return _macos_apple_silicon_info()
+
+    sys_name = (system_name if system_name is not None else platform.system()).lower()
+    if sys_name != "linux":
+        return GpuInfo(available=False, backend="none", name=f"CPU-only ({sys_name})")
+
+    # Probe PyTorch CUDA / ROCm first (covers both NVIDIA CUDA and AMD ROCm).
+    try:
+        import torch  # type: ignore[import-not-found]
+
+        if torch.cuda.is_available() and torch.cuda.device_count() > 0:
+            props = torch.cuda.get_device_properties(0)
+            vram_mb = int(props.total_memory // (1024 * 1024))
+            is_rocm = bool(getattr(torch.version, "hip", None))
+            cc = f"{props.major}.{props.minor}" if not is_rocm else None
+            return GpuInfo(
+                available=True,
+                backend="rocm" if is_rocm else "cuda",
+                name=str(props.name),
+                vram_mb=vram_mb,
+                compute_capability=cc,
+            )
+    except Exception:
+        pass
+
+    # Fallback: CTranslate2 CUDA + nvidia-smi (when faster-whisper is installed without full CUDA torch).
+    try:
+        import ctranslate2  # type: ignore[import-not-found]
+
+        if ctranslate2.get_cuda_device_count() > 0:
+            smi = _probe_nvidia_smi()
+            if smi is not None:
+                return smi
+            return GpuInfo(available=True, backend="cuda", name="NVIDIA CUDA GPU")
+    except Exception:
+        pass
+
+    return GpuInfo(available=False, backend="none", name="No supported GPU detected")
+
+
+def select_cuda_compute_type(vram_mb: int | None, compute_capability: str | None) -> str:
+    """Pick the best faster-whisper CTranslate2 compute type for older and newer NVIDIA GPUs."""
+    major = 0
+    if compute_capability:
+        try:
+            major = int(compute_capability.split(".", 1)[0])
+        except ValueError:
+            major = 0
+    # Older Pascal/Maxwell cards (cc < 7.0) or smaller <= 6 GB laptop GPUs benefit from int8_float16
+    # so full Whisper large-v3 (1.55B params) fits cleanly in ~2.5 GB VRAM.
+    if major > 0 and major < 7:
+        return "int8_float16"
+    if vram_mb is not None and vram_mb < 6_000:
+        return "int8_float16"
+    return "float16"
+
+
+def resolve_model_for_backend(model: str, backend: GpuBackend) -> str:
+    """Translate MLX repo IDs to equivalent Whisper checkpoints on CUDA/ROCm peers."""
+    cleaned = model.strip()
+    if backend == "mlx":
+        return cleaned or DEFAULT_WHISPER_MODEL
+    if not cleaned:
+        return DEFAULT_CUDA_WHISPER_MODEL
+    return MLX_TO_CUDA_MODEL_ALIASES.get(cleaned, cleaned)
+
+
 def require_apple_silicon(
     system_name: str | None = None,
     machine_name: str | None = None,
@@ -138,9 +304,18 @@ def require_apple_silicon(
         mach = machine_name if machine_name is not None else platform.machine()
         raise PlatformError(
             f"Whisper MLX requires an Apple Silicon MacBook (darwin/arm64), not {sys_name}/{mach}. "
-            "Run the Whisper MLX server on your MacBook and point voice.endpoint "
-            "(or OMFP_WHISPER_ENDPOINT) at it."
+            "Run the Whisper MLX server on your MacBook or a CUDA GPU peer and point voice peers/endpoint at it."
         )
+
+
+def require_gpu(gpu: GpuInfo | None = None) -> GpuInfo:
+    info = gpu if gpu is not None else detect_gpu()
+    if not info.available or info.backend == "none":
+        raise PlatformError(
+            f"Local Whisper requires a supported GPU (Apple Silicon MLX, NVIDIA CUDA, or AMD ROCm); "
+            f"this host reports: {info.name}. Delegate transcription to peered GPU nodes instead."
+        )
+    return info
 
 
 # --- HuggingFace Token Resolution ---
@@ -172,6 +347,15 @@ def resolve_hf_token(
     env_token = environ.get("HF_TOKEN", "").strip()
     if env_token:
         return env_token
+
+    token_file_env = environ.get("OMFP_WHISPER_HF_TOKEN_FILE", "").strip()
+    if token_file_env:
+        try:
+            content = Path(token_file_env).read_text(encoding="utf-8").strip()
+            if content:
+                return content
+        except OSError:
+            pass
 
     entry_path = (
         (rageveil_path or "").strip()
@@ -208,11 +392,33 @@ def resolve_hf_token(
 
     raise MissingHfTokenError(
         "HuggingFace token required for pyannote speaker diarization. "
-        f"Store it in rageveil at '{entry_path}' (run on MacBook where your rageveil vault is unlocked), "
-        "set HF_TOKEN in the Whisper MLX server environment, or run `huggingface-cli login`. "
+        f"Store it in rageveil at '{entry_path}' (on a host where your rageveil vault is unlocked), "
+        "set HF_TOKEN / OMFP_WHISPER_HF_TOKEN_FILE in the GPU worker environment, or run `huggingface-cli login`. "
         f"Also accept model terms at https://huggingface.co/{DEFAULT_PYANNOTE_MODEL} "
         "and https://huggingface.co/pyannote/segmentation-3.0."
     )
+
+
+def check_diarization_ready(
+    rageveil_path: str | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+    home: Path | None = None,
+    rageveil_runner: Callable[[str], tuple[int, str, str]] | None = None,
+) -> bool:
+    """Check whether pyannote is installed and a HuggingFace token is resolvable (never prints token)."""
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("pyannote") is None:
+            return False
+    except Exception:
+        return False
+    try:
+        resolve_hf_token(rageveil_path, env=env, home=home, rageveil_runner=rageveil_runner)
+        return True
+    except MissingHfTokenError:
+        return False
 
 
 # --- Speaker Naming ---
@@ -263,7 +469,7 @@ def load_audio_as_waveform(audio_path: str, sample_rate: int = 16000) -> dict[st
     except ImportError as exc:
         raise DependencyError(
             f"Missing Python dependency for speaker diarization: {exc}. "
-            "Install pyannote-audio, torch, and numpy in your MacBook whisper-mlx venv."
+            "Install pyannote-audio, torch, and numpy in your GPU worker venv."
         ) from exc
 
     cmd = [
@@ -285,7 +491,7 @@ def load_audio_as_waveform(audio_path: str, sample_rate: int = 16000) -> dict[st
     try:
         result = subprocess.run(cmd, capture_output=True, check=False)
     except FileNotFoundError as exc:
-        raise DependencyError("ffmpeg is not installed or not on PATH on the MacBook.") from exc
+        raise DependencyError("ffmpeg is not installed or not on PATH on this GPU worker.") from exc
 
     if result.returncode != 0:
         detail = result.stderr.decode("utf-8", errors="replace").strip() or f"exit {result.returncode}"
@@ -427,7 +633,7 @@ def format_transcript(
 
 
 class WhisperMlxEngine:
-    """Runs Whisper MLX transcription and optional parallel pyannote speaker diarization."""
+    """Runs Whisper GPU transcription (MLX, CUDA, or ROCm) and optional parallel pyannote diarization."""
 
     def __init__(
         self,
@@ -438,7 +644,9 @@ class WhisperMlxEngine:
         transcribe_fn: Callable[..., dict[str, Any]] | None = None,
         diarize_fn: Callable[..., list[tuple[float, float, str]]] | None = None,
         token_resolver: Callable[[str | None], str] | None = None,
-        enforce_apple_silicon: bool = True,
+        enforce_gpu: bool | None = None,
+        enforce_apple_silicon: bool | None = None,
+        gpu_info: GpuInfo | None = None,
     ) -> None:
         self.default_model = default_model
         self.default_diarization_model = default_diarization_model
@@ -446,16 +654,31 @@ class WhisperMlxEngine:
         self._transcribe_fn = transcribe_fn
         self._diarize_fn = diarize_fn
         self._token_resolver = token_resolver
-        self._enforce_apple_silicon = enforce_apple_silicon
+        if enforce_gpu is not None:
+            self._enforce_gpu = enforce_gpu
+        elif enforce_apple_silicon is not None:
+            self._enforce_gpu = enforce_apple_silicon
+        else:
+            self._enforce_gpu = True
+        self._gpu_info = gpu_info
         self._pyannote_lock = threading.Lock()
+        self._whisper_lock = threading.Lock()
         self._pyannote_pipelines: dict[str, Any] = {}
+        self._faster_whisper_models: dict[tuple[str, str], Any] = {}
+        self._torch_whisper_models: dict[str, Any] = {}
         self.whisper_loaded_models: set[str] = set()
+
+    @property
+    def gpu(self) -> GpuInfo:
+        if self._gpu_info is None:
+            self._gpu_info = detect_gpu()
+        return self._gpu_info
 
     @property
     def pyannote_loaded_models(self) -> list[str]:
         return sorted(self._pyannote_pipelines.keys())
 
-    def _run_whisper(
+    def _run_whisper_mlx(
         self,
         audio_path: str,
         *,
@@ -464,20 +687,6 @@ class WhisperMlxEngine:
         language: str | None,
         task: str,
     ) -> dict[str, Any]:
-        if self._transcribe_fn is not None:
-            result = self._transcribe_fn(
-                audio_path,
-                model=model,
-                word_level=word_level,
-                language=language,
-                task=task,
-            )
-            self.whisper_loaded_models.add(model)
-            return result
-
-        if self._enforce_apple_silicon:
-            require_apple_silicon()
-
         try:
             import mlx_whisper  # type: ignore[import-not-found]
         except ImportError as exc:
@@ -486,7 +695,7 @@ class WhisperMlxEngine:
                 "Install it on your Apple Silicon MacBook (e.g. `pip install mlx-whisper` in ~/whisper-mlx/.venv)."
             ) from exc
 
-        print(f"  [whisper] Transcribing with {model}...", file=sys.stderr, flush=True)
+        print(f"  [whisper:mlx] Transcribing with {model}...", file=sys.stderr, flush=True)
         kwargs: dict[str, Any] = {
             "path_or_hf_repo": model,
             "condition_on_previous_text": False,
@@ -501,7 +710,181 @@ class WhisperMlxEngine:
         self.whisper_loaded_models.add(model)
         return dict(result)
 
-    def _get_pyannote_pipeline(self, model_id: str, hf_token: str) -> Any:
+    def _run_whisper_cuda(
+        self,
+        audio_path: str,
+        *,
+        model: str,
+        word_level: bool,
+        language: str | None,
+        task: str,
+        gpu: GpuInfo,
+    ) -> dict[str, Any]:
+        # Prefer faster-whisper (CTranslate2 CUDA) — fits full large-v3 in ~2.5-3.2 GB VRAM on old GPUs.
+        try:
+            from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+
+            compute_type = select_cuda_compute_type(gpu.vram_mb, gpu.compute_capability)
+            cache_key = (model, compute_type)
+            with self._whisper_lock:
+                fw_model = self._faster_whisper_models.get(cache_key)
+                if fw_model is None:
+                    print(
+                        f"  [whisper:cuda] Loading faster-whisper {model} ({compute_type}) on {gpu.name}...",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    fw_model = WhisperModel(model, device="cuda", compute_type=compute_type)
+                    self._faster_whisper_models[cache_key] = fw_model
+
+            print(f"  [whisper:cuda] Transcribing with {model}...", file=sys.stderr, flush=True)
+            seg_iter, info = fw_model.transcribe(
+                audio_path,
+                language=language,
+                task=task,
+                condition_on_previous_text=False,
+                hallucination_silence_threshold=1.0,
+                word_timestamps=word_level,
+                vad_filter=True,
+            )
+            segments: list[dict[str, Any]] = []
+            text_parts: list[str] = []
+            for seg in seg_iter:
+                item: dict[str, Any] = {
+                    "start": float(seg.start),
+                    "end": float(seg.end),
+                    "text": str(seg.text),
+                }
+                if word_level and getattr(seg, "words", None):
+                    item["words"] = [
+                        {"start": float(w.start), "end": float(w.end), "word": str(w.word)} for w in seg.words
+                    ]
+                segments.append(item)
+                if seg.text.strip():
+                    text_parts.append(seg.text.strip())
+            self.whisper_loaded_models.add(model)
+            return {
+                "language": getattr(info, "language", None) or language,
+                "text": " ".join(text_parts),
+                "segments": segments,
+            }
+        except ImportError:
+            pass
+
+        return self._run_whisper_torch_gpu(
+            audio_path,
+            model=model,
+            word_level=word_level,
+            language=language,
+            task=task,
+            gpu=gpu,
+        )
+
+    def _run_whisper_torch_gpu(
+        self,
+        audio_path: str,
+        *,
+        model: str,
+        word_level: bool,
+        language: str | None,
+        task: str,
+        gpu: GpuInfo,
+    ) -> dict[str, Any]:
+        try:
+            import whisper  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise DependencyError(
+                f"Neither faster-whisper nor openai-whisper is installed on this {gpu.backend.upper()} GPU worker. "
+                "Install `faster-whisper` (recommended for NVIDIA CUDA) or `openai-whisper`."
+            ) from exc
+
+        with self._whisper_lock:
+            loaded = self._torch_whisper_models.get(model)
+            if loaded is None:
+                print(
+                    f"  [whisper:{gpu.backend}] Loading openai-whisper {model} on {gpu.name}...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                loaded = whisper.load_model(model, device="cuda")
+                self._torch_whisper_models[model] = loaded
+
+        kwargs: dict[str, Any] = {
+            "condition_on_previous_text": False,
+            "word_timestamps": word_level,
+            "task": task,
+            "fp16": True,
+            "verbose": False,
+        }
+        if language:
+            kwargs["language"] = language
+        result = loaded.transcribe(audio_path, **kwargs)
+        self.whisper_loaded_models.add(model)
+        return dict(result)
+
+    def _run_whisper(
+        self,
+        audio_path: str,
+        *,
+        model: str,
+        word_level: bool,
+        language: str | None,
+        task: str,
+        gpu: GpuInfo,
+    ) -> dict[str, Any]:
+        if self._transcribe_fn is not None:
+            result = self._transcribe_fn(
+                audio_path,
+                model=model,
+                word_level=word_level,
+                language=language,
+                task=task,
+            )
+            self.whisper_loaded_models.add(model)
+            return result
+
+        resolved_model = resolve_model_for_backend(model, gpu.backend)
+        if gpu.backend == "mlx":
+            return self._run_whisper_mlx(
+                audio_path,
+                model=resolved_model,
+                word_level=word_level,
+                language=language,
+                task=task,
+            )
+        if gpu.backend == "cuda":
+            return self._run_whisper_cuda(
+                audio_path,
+                model=resolved_model,
+                word_level=word_level,
+                language=language,
+                task=task,
+                gpu=gpu,
+            )
+        if gpu.backend == "rocm":
+            return self._run_whisper_torch_gpu(
+                audio_path,
+                model=resolved_model,
+                word_level=word_level,
+                language=language,
+                task=task,
+                gpu=gpu,
+            )
+        raise PlatformError(f"Unsupported local GPU backend: {gpu.backend}")
+
+    def _choose_pyannote_device(self, gpu: GpuInfo) -> str:
+        import torch  # type: ignore[import-not-found]
+
+        if gpu.backend == "mlx":
+            return "mps" if torch.backends.mps.is_available() else "cpu"
+        # On older < 7.5 GB VRAM CUDA/ROCm laptop GPUs, keep pyannote on CPU so it runs in parallel
+        # with Whisper large-v3 on the GPU without triggering CUDA OOM.
+        if gpu.backend in ("cuda", "rocm") and torch.cuda.is_available():
+            if gpu.vram_mb is None or gpu.vram_mb >= 7_500:
+                return "cuda"
+        return "cpu"
+
+    def _get_pyannote_pipeline(self, model_id: str, hf_token: str, gpu: GpuInfo) -> Any:
         with self._pyannote_lock:
             cached = self._pyannote_pipelines.get(model_id)
             if cached is not None:
@@ -512,14 +895,13 @@ class WhisperMlxEngine:
             except ImportError as exc:
                 raise DependencyError(
                     "pyannote-audio is not installed in the configured Python environment. "
-                    "Install it on your Apple Silicon MacBook (`pip install pyannote-audio`)."
+                    "Install it on your GPU worker (`pip install pyannote-audio`)."
                 ) from exc
 
-            print(f"  [diarize] Loading pyannote pipeline {model_id}...", file=sys.stderr, flush=True)
+            device_name = self._choose_pyannote_device(gpu)
+            print(f"  [diarize] Loading pyannote pipeline {model_id} on {device_name}...", file=sys.stderr, flush=True)
             pipeline = Pipeline.from_pretrained(model_id, token=hf_token)
-            device = torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")
-            pipeline.to(device)
-            print(f"  [diarize] Using device: {device}", file=sys.stderr, flush=True)
+            pipeline.to(torch.device(device_name))
             self._pyannote_pipelines[model_id] = pipeline
             return pipeline
 
@@ -530,6 +912,7 @@ class WhisperMlxEngine:
         diarization_model: str,
         hf_token: str,
         num_speakers: int | None,
+        gpu: GpuInfo,
     ) -> list[tuple[float, float, str]]:
         if self._diarize_fn is not None:
             return self._diarize_fn(
@@ -539,14 +922,25 @@ class WhisperMlxEngine:
                 num_speakers=num_speakers,
             )
 
-        if self._enforce_apple_silicon:
-            require_apple_silicon()
-
         print("  [diarize] Loading audio via ffmpeg...", file=sys.stderr, flush=True)
         audio_data = load_audio_as_waveform(audio_path)
-        pipeline = self._get_pyannote_pipeline(diarization_model, hf_token)
+        pipeline = self._get_pyannote_pipeline(diarization_model, hf_token, gpu)
         print("  [diarize] Running speaker diarization...", file=sys.stderr, flush=True)
-        output = pipeline(audio_data, num_speakers=num_speakers)
+        try:
+            output = pipeline(audio_data, num_speakers=num_speakers)
+        except RuntimeError as exc:
+            # Graceful fallback for older GPUs that OOM when Whisper and pyannote share VRAM.
+            if "out of memory" in str(exc).lower():
+                import torch  # type: ignore[import-not-found]
+
+                print("  [diarize] GPU OOM detected; retrying pyannote on CPU...", file=sys.stderr, flush=True)
+                pipeline.to(torch.device("cpu"))
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                output = pipeline(audio_data, num_speakers=num_speakers)
+            else:
+                raise
+
         diarization = getattr(output, "speaker_diarization", output)
 
         turns: list[tuple[float, float, str]] = []
@@ -587,12 +981,18 @@ class WhisperMlxEngine:
         if not audio.is_file():
             raise InvalidInputError(f"Audio path is not a regular file: {audio_path}")
 
-        whisper_model = (model or "").strip() or self.default_model
+        gpu = self.gpu
+        if self._enforce_gpu and self._transcribe_fn is None:
+            gpu = require_gpu(gpu)
+
+        requested_model = (model or "").strip() or self.default_model
+        effective_model = (
+            requested_model
+            if self._transcribe_fn is not None
+            else resolve_model_for_backend(requested_model, gpu.backend)
+        )
         pyannote_model = (diarization_model or "").strip() or self.default_diarization_model
         lang = (language or "").strip() or None
-
-        if self._enforce_apple_silicon and self._transcribe_fn is None:
-            require_apple_silicon()
 
         speaker_turns: list[tuple[float, float, str]] = []
         if diarize:
@@ -609,14 +1009,16 @@ class WhisperMlxEngine:
                     diarization_model=pyannote_model,
                     hf_token=hf_token,
                     num_speakers=num_speakers,
+                    gpu=gpu,
                 )
                 whisper_future: Future[dict[str, Any]] = pool.submit(
                     self._run_whisper,
                     str(audio),
-                    model=whisper_model,
+                    model=requested_model,
                     word_level=word_level,
                     language=lang,
                     task=task,
+                    gpu=gpu,
                 )
 
                 try:
@@ -637,10 +1039,11 @@ class WhisperMlxEngine:
         else:
             whisper_result = self._run_whisper(
                 str(audio),
-                model=whisper_model,
+                model=requested_model,
                 word_level=word_level,
                 language=lang,
                 task=task,
+                gpu=gpu,
             )
 
         raw_segments = list(whisper_result.get("segments") or [])
@@ -667,12 +1070,13 @@ class WhisperMlxEngine:
         detected_language = whisper_result.get("language") or lang
 
         payload: dict[str, Any] = {
-            "model": whisper_model,
+            "model": effective_model,
             "diarized": diarize,
             "format": fmt,
             "text": plain_text,
             "segments": segments,
             "durationSeconds": duration_seconds,
+            "gpu": asdict(gpu) if False else gpu.to_dict(),
         }
         if detected_language:
             payload["language"] = str(detected_language)
@@ -694,12 +1098,13 @@ class WhisperMlxEngine:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Transcribe audio with Whisper MLX (large-v3) and optional pyannote diarization.",
+        description="Transcribe audio with Whisper (large-v3 on MLX/CUDA/ROCm GPU) and optional pyannote diarization.",
     )
     parser.add_argument("audio", nargs="?", help="Path to audio file (or use --stdin-mime to read bytes on stdin)")
+    parser.add_argument("--probe-gpu", action="store_true", help="Print detected GPU info and diarization readiness as JSON and exit")
     parser.add_argument("--stdin-mime", default=None, help="Read raw audio bytes from stdin with this MIME type")
     parser.add_argument("--filename", default=None, help="Optional original filename when reading from stdin")
-    parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help=f"MLX Whisper model (default: {DEFAULT_WHISPER_MODEL})")
+    parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help=f"Whisper model (default: {DEFAULT_WHISPER_MODEL})")
     parser.add_argument("--diarize", action="store_true", help="Enable pyannote speaker diarization in parallel")
     parser.add_argument(
         "--diarization-model",
@@ -722,6 +1127,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
+
+    if args.probe_gpu:
+        gpu = detect_gpu()
+        print(
+            json.dumps(
+                {
+                    **gpu.to_dict(),
+                    "platform": platform.system().lower(),
+                    "arch": platform.machine().lower(),
+                    "model": resolve_model_for_backend(args.model, gpu.backend),
+                    "diarizationModel": args.diarization_model,
+                    "diarizationReady": check_diarization_ready(args.hf_rageveil_path),
+                }
+            )
+        )
+        return 0
 
     temp_file: Path | None = None
     try:

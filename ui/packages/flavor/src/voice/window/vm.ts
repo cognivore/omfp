@@ -1,4 +1,4 @@
-/** Pure view-model helpers for Whisper MLX browser dictation (UI-2163..UI-2165). */
+/** Pure view-model helpers for Whisper MLX browser dictation (UI-2170..UI-2172). */
 
 /** Whether this browser window can record audio from the microphone. */
 export type VoiceSupport = "ready" | "insecure" | "unsupported";

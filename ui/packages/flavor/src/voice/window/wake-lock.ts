@@ -1,5 +1,5 @@
 /**
- * Screen wake lock while the browser holds the microphone for dictation (UI-2165): keeps a phone's screen on
+ * Screen wake lock while the browser holds the microphone for dictation (UI-2172): keeps a phone's screen on
  * while recording so the capture does not stop prematurely. Re-requests when the page becomes visible again and
  * releases cleanly when recording stops.
  */

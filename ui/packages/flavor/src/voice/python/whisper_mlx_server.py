@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Persistent loopback HTTP server for Whisper MLX + pyannote on Apple Silicon MacBooks.
+"""Persistent loopback HTTP server for GPU Whisper (MLX/CUDA/ROCm) + pyannote diarization.
 
-Zero external web dependencies (pure Python stdlib `http.server.ThreadingHTTPServer`) so it
-runs directly inside an existing `~/whisper-mlx/.venv` or a minimal MLX venv.
+Pure Python stdlib (`http.server.ThreadingHTTPServer`) with zero extra web dependencies so it
+runs directly inside `~/whisper-mlx/.venv` on MacBook or a CUDA venv on Linux GPU peers
+(`electabuzz`, `togepi`, etc.).
 
 Endpoints:
-  GET  /health         - liveness, platform/arch, model names, loaded status
+  GET  /health         - liveness, GPU backend/name/VRAM, models, diarization readiness, queue depth
   POST /v1/transcribe  - transcribe a local file (`path`) or uploaded audio (`audioBase64`)
 """
 
@@ -27,7 +28,6 @@ import tempfile
 import threading
 from typing import Any
 
-# Ensure sibling import works whether invoked by path or as module.
 _HERE = str(Path(__file__).resolve().parent)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
@@ -43,9 +43,11 @@ from whisper_mlx_worker import (  # noqa: E402
     PlatformError,
     WhisperMlxEngine,
     WhisperWorkerError,
+    check_diarization_ready,
     extension_for_audio,
     is_apple_silicon,
-    require_apple_silicon,
+    require_gpu,
+    resolve_model_for_backend,
 )
 
 DEFAULT_HOST = "127.0.0.1"
@@ -92,21 +94,30 @@ class WhisperHttpServer(ThreadingHTTPServer):
         engine: WhisperMlxEngine,
         bearer_token: str | None = None,
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
+        diarization_ready: bool | None = None,
     ) -> None:
         self.engine = engine
         self.bearer_token = bearer_token
         self.max_body_bytes = max_body_bytes
         self.inference_lock = threading.Lock()
+        self._state_lock = threading.Lock()
         self.busy = False
+        self.active_jobs = 0
+        self.queue_depth = 0
+        self._diarization_ready = diarization_ready
         super().__init__(server_address, _WhisperRequestHandler)
+
+    def diarization_ready(self) -> bool:
+        if self._diarization_ready is not None:
+            return self._diarization_ready
+        return check_diarization_ready(self.engine.hf_rageveil_path)
 
 
 class _WhisperRequestHandler(BaseHTTPRequestHandler):
     server: WhisperHttpServer
 
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
-        # Keep stdout clean for machine-readable readiness JSON.
-        sys.stderr.write(f"[whisper-mlx-server] {format % args}\n")
+        sys.stderr.write(f"[whisper-gpu-server] {format % args}\n")
         sys.stderr.flush()
 
     def _write_json(self, status: int, payload: dict[str, Any]) -> None:
@@ -134,6 +145,12 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
             self._write_json(int(HTTPStatus.NOT_FOUND), {"error": {"code": "not_found", "message": "Unknown route"}})
             return
 
+        gpu = self.server.engine.gpu
+        with self.server._state_lock:
+            busy = self.server.busy
+            active_jobs = self.server.active_jobs
+            queue_depth = self.server.queue_depth
+
         self._write_json(
             int(HTTPStatus.OK),
             {
@@ -141,11 +158,19 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
                 "platform": platform.system().lower(),
                 "arch": platform.machine().lower(),
                 "appleSilicon": is_apple_silicon(),
-                "model": self.server.engine.default_model,
+                "backend": gpu.backend,
+                "gpuAvailable": gpu.available,
+                "gpuName": gpu.name,
+                **({"vramMb": gpu.vram_mb} if gpu.vram_mb is not None else {}),
+                **({"computeCapability": gpu.compute_capability} if gpu.compute_capability is not None else {}),
+                "model": resolve_model_for_backend(self.server.engine.default_model, gpu.backend),
                 "diarizationModel": self.server.engine.default_diarization_model,
+                "diarizationReady": self.server.diarization_ready(),
                 "whisperLoadedModels": sorted(self.server.engine.whisper_loaded_models),
                 "pyannoteLoadedModels": self.server.engine.pyannote_loaded_models,
-                "busy": self.server.busy,
+                "busy": busy,
+                "activeJobs": active_jobs,
+                "queueDepth": queue_depth,
             },
         )
 
@@ -267,24 +292,38 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
             if hf_rageveil_path is not None and not isinstance(hf_rageveil_path, str):
                 raise InvalidInputError("hfTokenRageveilPath must be a string.")
 
-            with self.server.inference_lock:
-                self.server.busy = True
-                try:
-                    result = self.server.engine.transcribe(
-                        resolved_path,
-                        diarize=diarize,
-                        num_speakers=raw_num,
-                        word_level=word_level,
-                        fmt=fmt,
-                        language=language,
-                        task=task,
-                        model=model,
-                        diarization_model=diarization_model,
-                        hf_rageveil_path=hf_rageveil_path,
-                        seed_name=seed_name,
-                    )
-                finally:
-                    self.server.busy = False
+            with self.server._state_lock:
+                self.server.queue_depth += 1
+            try:
+                with self.server.inference_lock:
+                    with self.server._state_lock:
+                        self.server.queue_depth = max(0, self.server.queue_depth - 1)
+                        self.server.active_jobs += 1
+                        self.server.busy = True
+                    try:
+                        result = self.server.engine.transcribe(
+                            resolved_path,
+                            diarize=diarize,
+                            num_speakers=raw_num,
+                            word_level=word_level,
+                            fmt=fmt,
+                            language=language,
+                            task=task,
+                            model=model,
+                            diarization_model=diarization_model,
+                            hf_rageveil_path=hf_rageveil_path,
+                            seed_name=seed_name,
+                        )
+                    finally:
+                        with self.server._state_lock:
+                            self.server.active_jobs = max(0, self.server.active_jobs - 1)
+                            self.server.busy = self.server.active_jobs > 0
+            except Exception:
+                # If an error happened before acquiring the lock, undo queue_depth.
+                with self.server._state_lock:
+                    if not self.server.busy and self.server.queue_depth > 0:
+                        self.server.queue_depth -= 1
+                raise
 
             if temp_file is not None:
                 try:
@@ -311,11 +350,11 @@ class _WhisperRequestHandler(BaseHTTPRequestHandler):
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run the persistent loopback Whisper MLX + pyannote HTTP server on Apple Silicon.",
+        description="Run the persistent loopback Whisper GPU (MLX/CUDA/ROCm) + pyannote HTTP server.",
     )
     parser.add_argument("--host", default=DEFAULT_HOST, help=f"Bind address (default: {DEFAULT_HOST})")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"Bind port; 0 for ephemeral (default: {DEFAULT_PORT})")
-    parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help=f"Default Whisper MLX model (default: {DEFAULT_WHISPER_MODEL})")
+    parser.add_argument("--model", default=DEFAULT_WHISPER_MODEL, help=f"Default Whisper model (default: {DEFAULT_WHISPER_MODEL})")
     parser.add_argument(
         "--diarization-model",
         default=DEFAULT_PYANNOTE_MODEL,
@@ -340,8 +379,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--allow-non-apple-silicon",
+        "--allow-no-gpu",
+        dest="allow_no_gpu",
         action="store_true",
-        help="Allow starting without Apple Silicon check (tests only).",
+        help="Allow starting without GPU check (tests only).",
     )
     return parser
 
@@ -350,9 +391,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
-    if not args.allow_non_apple_silicon:
+    if not args.allow_no_gpu:
         try:
-            require_apple_silicon()
+            require_gpu()
         except PlatformError as exc:
             print(json.dumps({"error": {"code": exc.code, "message": exc.message}}), file=sys.stderr)
             return 1
@@ -362,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
         default_model=args.model,
         default_diarization_model=args.diarization_model,
         hf_rageveil_path=args.hf_rageveil_path,
-        enforce_apple_silicon=not args.allow_non_apple_silicon,
+        enforce_gpu=not args.allow_no_gpu,
     )
     server = WhisperHttpServer(
         (args.host, args.port),
@@ -378,7 +419,7 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _shutdown)
     signal.signal(signal.SIGINT, _shutdown)
 
-    # Emit one readiness line on stdout so managed parents can discover ephemeral ports.
+    gpu = engine.gpu
     print(
         json.dumps(
             {
@@ -387,7 +428,9 @@ def main(argv: list[str] | None = None) -> int:
                 "host": host,
                 "port": port,
                 "pid": os.getpid(),
-                "model": args.model,
+                "backend": gpu.backend,
+                "gpuName": gpu.name,
+                "model": resolve_model_for_backend(args.model, gpu.backend),
                 "diarizationModel": args.diarization_model,
             }
         ),

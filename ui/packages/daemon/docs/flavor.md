@@ -46,7 +46,7 @@ ctx.plugin(flavor, {
 | `readers` | File readers for agents' `read` (omfp://docs/readers), each `false` or its options: `archive` (zip, tar, tar.gz, tar.zst), `sqlite` (read-only), `json` (JSON and JSON Lines through `jq`), `pdf` (text by page), `notebook` (`.ipynb`). | `archive`: `zip`, `tar` (extensions), `maxMemberBytes` (8 MiB), `timeoutMs` (30 s); `sqlite`: `extensions`, `rows` (100), `maxCellChars` (500), `timeoutMs` (10 s); `json`: `jq` (command), `json`, `jsonl` (extensions), `maxOutputBytes` (4 MiB), `timeoutMs` (30 s); `pdf`: `extensions`, `maxBytes` (64 MiB), `maxPages` (100), `timeoutMs` (60 s); `notebook`: `extensions`, `maxBytes` (32 MiB), `maxOutputChars` (2000) |
 | `activity` | The log of what agents did through omfp (`omfp:activity`), as the workspace method `activity.list` (`workspace.call`). | `keep` (entries kept, 10000) |
 | `predict` | The composer's word completion from the user's sent prompts, as the workspace methods `prompts.predict_word` and `prompts.predict_word_feedback`. | `learnChars` (characters learned per request, 64000) |
-| `voice` | **Opt-in** (off by default): local Apple Silicon MacBook Whisper MLX speech-to-text (`mlx-community/whisper-large-v3-mlx`) and parallel pyannote speaker diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style). Adds the `transcribe_audio` workspace agent tool (usable by Pi, Claude, Codex, Antigravity) and optional composer mic dictation (`:dictate`). Set `voice: true` or `{ ... }` to opt in. | `model` (`mlx-community/whisper-large-v3-mlx`), `diarizationModel` (`pyannote/speaker-diarization-community-1`), `hfTokenRageveilPath` (`huggingface.co/doma@doma.dev/Big_Token_Doma`), `endpoint` (`http://127.0.0.1:7469` or `{ baseUrl, apiKey?, tokenFile? }`; default `OMFP_WHISPER_ENDPOINT`), `python`, `whisperDir` (`~/whisper-mlx`), `execution` (`"server"` \| `"subprocess"`), `maxAudioBytes` (256 MiB), `timeoutMs` (10 min), `composer` (`true`), `tool` (`true`) |
+| `voice` | **Opt-in** (off by default): GPU-pooled Whisper Large v3 speech-to-text (`mlx-community/whisper-large-v3-mlx` on Apple Silicon MLX, `large-v3` on CUDA/ROCm GPU peers) and parallel pyannote speaker diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style). Pools load across OMFP buddy peers (`buddy.json`) and HTTP GPU workers (`voice-peers.json`, `OMFP_WHISPER_ENDPOINTS`). Adds the `transcribe_audio` workspace agent tool (usable by Pi, Claude, Codex, Antigravity) and optional composer mic dictation (`:dictate`). Set `voice: true` or `{ ... }` (e.g. `{ local: false }` on CPU-only Dune) to opt in. | `local` (`"auto"` \| `boolean`), `selfName`, `model` (`mlx-community/whisper-large-v3-mlx`), `diarizationModel` (`pyannote/speaker-diarization-community-1`), `hfTokenRageveilPath` (`huggingface.co/doma@doma.dev/Big_Token_Doma`), `endpoint` (`OMFP_WHISPER_ENDPOINT`), `buddyConfigPath` (`~/.config/omfp/buddy.json`), `peers`, `peersFile` (`~/.config/omfp/voice-peers.json`), `python`, `whisperDir` (`~/whisper-mlx`), `execution` (`"server"` \| `"subprocess"`), `maxAudioBytes` (256 MiB), `timeoutMs` (10 min), `chunkBytes` (1.5 MiB), `composer` (`true`), `tool` (`true`) |
 | `browser` | Built-in Vimperator-style multi-buffer browser (`omfp:browser` and `browser` view) with daemon-wide SQLite buffer & bookmark persistence, full-text `buf` Command-K search across every view, `:buffers`/`:bnew`/`:bd`, `Space B`, isolated Page Assist (`omfp.browser.pageAssist`), and pluggable `omfp.browserAugmenter` support. | `homeUrl` (initial URL, default `https://github.com`), `view` (layout or `false`), `title` (`"Browser"`) |
 
 Your own declarations after `ctx.plugin(flavor)` win: `ctx.settings({ ui: { theme: "nord" } })`, `ctx.keys.bind(…)` of
@@ -67,18 +67,24 @@ The `layout` part provides the `omfp:views` and `omfp:areas` widget modules for 
 of `widgets`. A slot set to `false` draws nothing. An init that uses one of these references without the flavor
 can load `layoutPlugin` or declare its own widget under that name. The core still provides the threads column.
 
-Whisper MLX voice recognition is **opt-in** and runs the model strictly on an Apple Silicon MacBook (`darwin/arm64`) —
-never piggybacking undocumented Codex or Claude voice endpoints. To opt in from `~/.config/omfp/init.ts`:
+Whisper voice recognition is **opt-in** and runs strictly on GPU nodes (Apple Silicon MLX MacBooks and CUDA/ROCm
+GPU peers) — never piggybacking undocumented Codex or Claude voice endpoints and never running CPU-only inference. To
+opt in from `~/.config/omfp/init.ts`:
 
 ```ts
+// GPU host (MacBook MLX or CUDA/ROCm node): uses local GPU and pools with peers from buddy.json / voice-peers.json
 ctx.plugin(flavor, { voice: true });
+
+// CPU-only server (e.g. Dune): never runs locally; delegates and pools load across peered GPU nodes
+ctx.plugin(flavor, { voice: { local: false } });
 ```
 
-On a non-MacBook host (such as Linux), point `voice.endpoint` (or `OMFP_WHISPER_ENDPOINT`) at your MacBook's persistent
-Whisper MLX HTTP server (`contrib/whisper-mlx/install-service`), e.g. over an SSH reverse tunnel. When opted in, the
-composer offers a mic button and `:dictate` command that transcribes speech into the current draft, and every workspace
-agent gets the `transcribe_audio` tool for speech-to-text and speaker diarization (`diarize: true` reads the HuggingFace
-token at runtime from `HF_TOKEN`, `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or HuggingFace cache).
+OMFP automatically discovers peered GPU daemons from `~/.config/omfp/buddy.json` and extra HTTP GPU workers from
+`~/.config/omfp/voice-peers.json` or `OMFP_WHISPER_ENDPOINTS`, load-balancing concurrent requests by live GPU load and
+routing `diarize: true` toward `diarizationReady` GPUs (which read the HuggingFace token at runtime from `HF_TOKEN`,
+`OMFP_WHISPER_HF_TOKEN_FILE`, `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or HuggingFace cache). When
+opted in, the composer offers a mic button and `:dictate` command that transcribes speech into the current draft, and
+every workspace agent gets the `transcribe_audio` tool for speech-to-text and speaker diarization.
 
 ## Changing a flavor widget
 

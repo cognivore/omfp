@@ -1,7 +1,8 @@
 /**
- * Window-side dictation controller (UI-2163..UI-2165): coordinates microphone recording, sends captured audio to
- * `voice.transcribe` (`user.call`), and inserts the resulting Whisper MLX transcript into the target composer's
- * draft (`draftKey(threadId)` or `DRAFT_MESSAGE`).
+ * Window-side dictation controller (UI-2170..UI-2172): coordinates microphone recording, streams captured audio via
+ * async chunked `voice.job_*` RPCs (`user.call`, keeping every call well under the 10-second user-host deadline),
+ * and inserts the resulting Whisper transcript into the target composer's draft (`draftKey(threadId)` or
+ * `DRAFT_MESSAGE`).
  */
 
 import {
@@ -14,10 +15,19 @@ import {
   type OmfpHost,
   reportError,
 } from "omfp/sdk";
-import type { TranscribeResult } from "../types.ts";
+import type { TranscribeResult, VoiceJobSnapshot } from "../types.ts";
 import type { VoiceMedia, VoiceRecording } from "./media.ts";
 import { text } from "./strings.ts";
 import { appendTranscript, IDLE_VOICE, type VoiceState, type VoiceSupport, type VoiceTarget } from "./vm.ts";
+
+/** Base64 character threshold (~1.5 MiB raw bytes, aligned to multiples of 4) above which audio is chunked. */
+const BASE64_CHUNK_CHARS = 2 * 1024 * 1024;
+const JOB_POLL_WAIT_MS = 3_000;
+
+function isMethodNotFound(error: unknown): boolean {
+  const msg = daemonMessage(error) ?? errorMessage(error);
+  return /method not found|unknown method|not_found/i.test(msg);
+}
 
 /** Manages one dictation session at a time inside an OMFP window. */
 export class VoiceClient {
@@ -25,6 +35,7 @@ export class VoiceClient {
   readonly #media: VoiceMedia;
   #state: VoiceState = IDLE_VOICE;
   #recording: VoiceRecording | undefined;
+  #activeJobId: string | undefined;
   #generation = 0;
   readonly #listeners = new Set<() => void>();
 
@@ -97,7 +108,7 @@ export class VoiceClient {
     }
   }
 
-  /** Stops the active recording, sends it to the MacBook Whisper MLX backend, and appends the text to the draft. */
+  /** Stops the active recording, sends it to the pooled GPU Whisper backend, and appends text to the draft. */
   async stopAndTranscribe(): Promise<void> {
     if (this.#state.kind !== "recording" || this.#recording === undefined) return;
     const { target } = this.#state;
@@ -113,11 +124,7 @@ export class VoiceClient {
         this.#set({ kind: "error", target, message: text.emptySpeech });
         return;
       }
-      const result = (await callUser(this.#host, "voice.transcribe", {
-        audioBase64: clip.audioBase64,
-        mimeType: clip.mimeType,
-        format: "text",
-      })) as TranscribeResult;
+      const result = await this.#transcribeClip(clip.audioBase64, clip.mimeType, gen);
       if (this.#generation !== gen) return;
 
       const spoken = (result.text || result.formatted || "").trim();
@@ -134,7 +141,74 @@ export class VoiceClient {
       const message = text.transcribeFailed(reason);
       if (target === "draft") reportError(this.#host, message);
       this.#set({ kind: "error", target, message });
+    } finally {
+      if (this.#generation === gen) {
+        this.#activeJobId = undefined;
+      }
     }
+  }
+
+  async #transcribeClip(audioBase64: string, mimeType: string, gen: number): Promise<TranscribeResult> {
+    let snapshot: VoiceJobSnapshot;
+    try {
+      if (audioBase64.length <= BASE64_CHUNK_CHARS) {
+        snapshot = (await callUser(this.#host, "voice.job_start", {
+          audioBase64,
+          mimeType,
+          format: "text",
+        })) as VoiceJobSnapshot;
+      } else {
+        snapshot = (await callUser(this.#host, "voice.job_start", {
+          chunked: true,
+          mimeType,
+          format: "text",
+        })) as VoiceJobSnapshot;
+        this.#activeJobId = snapshot.jobId;
+        let seq = 0;
+        for (let offset = 0; offset < audioBase64.length; offset += BASE64_CHUNK_CHARS) {
+          if (this.#generation !== gen) {
+            throw new Error("cancelled");
+          }
+          const end = Math.min(audioBase64.length, offset + BASE64_CHUNK_CHARS);
+          snapshot = (await callUser(this.#host, "voice.job_chunk", {
+            jobId: snapshot.jobId,
+            seq,
+            dataBase64: audioBase64.slice(offset, end),
+            eof: end >= audioBase64.length,
+          })) as VoiceJobSnapshot;
+          seq++;
+        }
+      }
+    } catch (error) {
+      if (isMethodNotFound(error)) {
+        // Rolling-upgrade fallback for daemons exposing only legacy `voice.transcribe`.
+        return (await callUser(this.#host, "voice.transcribe", {
+          audioBase64,
+          mimeType,
+          format: "text",
+        })) as TranscribeResult;
+      }
+      throw error;
+    }
+
+    this.#activeJobId = snapshot.jobId;
+    while (snapshot.state === "uploading" || snapshot.state === "queued" || snapshot.state === "running") {
+      if (this.#generation !== gen) {
+        throw new Error("cancelled");
+      }
+      snapshot = (await callUser(this.#host, "voice.job_poll", {
+        jobId: snapshot.jobId,
+        waitMs: JOB_POLL_WAIT_MS,
+      })) as VoiceJobSnapshot;
+    }
+
+    if (snapshot.state === "failed") {
+      throw new Error(snapshot.error?.message ?? "transcription failed");
+    }
+    if (snapshot.state === "cancelled" || !snapshot.result) {
+      throw new Error("transcription cancelled");
+    }
+    return snapshot.result;
   }
 
   /** Cancels any active recording or pending transcription and returns to idle. */
@@ -143,6 +217,11 @@ export class VoiceClient {
     if (this.#recording !== undefined) {
       this.#recording.cancel();
       this.#recording = undefined;
+    }
+    const jobId = this.#activeJobId;
+    this.#activeJobId = undefined;
+    if (jobId !== undefined) {
+      void callUser(this.#host, "voice.job_cancel", { jobId }).catch(() => {});
     }
     this.#set(IDLE_VOICE);
   }

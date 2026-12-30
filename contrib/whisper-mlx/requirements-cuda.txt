@@ -1,0 +1,8 @@
+# Linux NVIDIA CUDA GPU worker requirements (for NixOS/Linux GPU peers such as electabuzz and togepi)
+# Uses faster-whisper (CTranslate2) with automatic int8_float16 precision on older/low-VRAM GPUs (Pascal/Turing)
+# and optional parallel pyannote speaker diarization.
+faster-whisper>=1.1.0
+pyannote-audio>=4.0.0
+huggingface-hub>=0.25.0
+numpy>=1.26.0
+torch>=2.4.0

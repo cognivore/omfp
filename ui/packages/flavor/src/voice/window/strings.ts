@@ -1,10 +1,10 @@
-/** User-facing texts for opt-in Whisper MLX voice dictation (UI-2163..UI-2165). */
+/** User-facing texts for opt-in GPU-pooled Whisper voice dictation (UI-2170..UI-2172). */
 export const text = {
-  start: "Dictate with Whisper MLX",
+  start: "Dictate with Whisper",
   stop: "Stop and transcribe",
   cancel: "Cancel dictation",
   dismiss: "Dismiss",
-  panel: "Voice dictation (Whisper MLX)",
+  panel: "Voice dictation (Whisper GPU)",
   level: "Microphone level",
   status: {
     recording: "recording",
@@ -24,7 +24,7 @@ export const text = {
   microphone: (reason: string) => `voice dictation could not open the microphone: ${reason}`,
   transcribeFailed: (reason: string) => `whisper transcription failed: ${reason}`,
   emptySpeech: "No speech detected in recording.",
-  dictateCommand: "Start or stop Whisper MLX voice dictation into the composer",
+  dictateCommand: "Start or stop Whisper voice dictation into the composer",
   dictateDescription:
-    "Records from the microphone and transcribes with the opt-in MacBook Whisper MLX model into the current draft.",
+    "Records from the microphone and transcribes across the opt-in Whisper GPU pool into the current draft.",
 };
