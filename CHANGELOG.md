@@ -17,6 +17,11 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Move chats between workspaces, whichever agent runs them. Claude Code, Codex and Antigravity threads used to be pinned
+  to one workspace; they now keep their conversation and continue in the other folder, if their profile allows it. Use
+  `:move`, **Move…** in a chat's `⋯` menu, a thread's context menu, or drag it in the left column.
+- Agents can organise chats from inside one: `thread_list`, `thread_rename` and `thread_move` work in every agent with
+  OMFP tools. Ask a chat to rename or move itself, and it moves when its turn ends.
 - Opt-in GPU-pooled Whisper Large v3 speech-to-text (`mlx-community/whisper-large-v3-mlx` on Apple Silicon MLX,
   `large-v3` on CUDA/ROCm GPU peers with automatic precision & low-VRAM handling) and parallel pyannote speaker
   diarization (`pyannote/speaker-diarization-community-1`, `~/whisper-mlx` style with runtime Rageveil / secret-file
@@ -187,6 +192,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- A Pi thread moved to another workspace keeps its conversation instead of starting with an empty one.
 - Right-clicking highlighted text in a chat and choosing **Copy** copies just the selection, even if the reply
   changes while the menu is open.
 - Long Codex, Claude Code and Antigravity turns can keep working past 4,096 tool calls. Codex also stays connected

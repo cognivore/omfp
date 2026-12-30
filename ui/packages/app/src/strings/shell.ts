@@ -392,6 +392,16 @@ export const shell = {
     bound: (account: string) => `This chat stays on ${account}.`,
     otherAccount: "Other account…",
   },
+  /** Moving a thread to another workspace (UI-2173). */
+  move: {
+    title: (thread: string) => `Move \u201c${thread}\u201d to…`,
+    message: "The conversation stays. From its next message on, the agent works in the new workspace’s folder.",
+    workspaces: "Workspaces",
+    cancel: "Cancel",
+    button: "Move…",
+    moved: (thread: string, workspace: string) => `Moved ${thread} to ${workspace}`,
+    unknown: (workspace: string) => `There is no other workspace “${workspace}”`,
+  },
   deleteWorkspace: {
     title: (name: string) => `Delete workspace \u201c${name}\u201d?`,
     message: (path: string) =>
@@ -768,6 +778,7 @@ export const shell = {
     copyPath: "Copy path",
     archive: "Archive",
     unarchive: "Unarchive",
+    move: "Move to workspace…",
     openWindow: "Open in a new window",
     copyConversation: "Copy conversation",
     export: "Export",
@@ -1210,6 +1221,9 @@ export const shell = {
     deleteDescription:
       "Immediately removes the thread's history without confirmation; its workspace is kept. Use Archive to keep the conversation.",
     rename: "Rename the thread (:rename <title>, or in place without one)",
+    move: "Move thread to another workspace (:move <workspace>, or choose one)",
+    moveDescription:
+      "Moves the selected thread with its conversation to the top of another workspace, whose folder its agent works in from then on. A working thread moves once it is idle: wait for its turn, or stop it.",
     tag: "Tag thread (:tag <tag>…)",
     tagDescription: "Adds tags to the selected thread. Find tagged threads with #tag in the search.",
     untag: "Remove tags from thread (:untag <tag>…)",

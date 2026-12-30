@@ -79,7 +79,7 @@ import { PaletteWindow } from "./commands-sheet.tsx";
 import { Connectors } from "./connectors.tsx";
 import { ContextMenuLayer } from "./context-menu.tsx";
 import { Describe } from "./describe.tsx";
-import { CloseThreadDialog, DeleteWorkspaceDialog, ResetViewsDialog } from "./dialogs.tsx";
+import { CloseThreadDialog, DeleteWorkspaceDialog, MoveThreadDialog, ResetViewsDialog } from "./dialogs.tsx";
 import type { Door } from "./door.ts";
 import { FilePickerLine } from "./file-picker.tsx";
 import { FloatingFile } from "./floating-file.tsx";
@@ -524,6 +524,7 @@ export function Frame({
               <Connectors />
               <StatusLiveRegion />
               <DeleteWorkspaceDialog />
+              <MoveThreadDialog />
               <ResetViewsDialog />
               <CloseThreadDialog />
               <GuestMediaDialog />

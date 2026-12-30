@@ -92,3 +92,14 @@ test("inspection and preview are reads but a saved overlay change needs approval
   }
   expect(asked("overlay_edit", { change })).toContain(JSON.stringify(change));
 });
+
+// spec: AGT-558
+test("listing threads and renaming one's own never ask; moving or renaming another does, saying which", () => {
+  for (const mode of ["always-ask", "always-ask-cached", "write"] as const) {
+    expect(modeAsks(mode, "thread_list", {})).toBe(false);
+    expect(modeAsks(mode, "thread_rename", { title: "x" })).toBe(false);
+    expect(modeAsks(mode, "thread_rename", { title: "x", threadId: "t2" })).toBe(true);
+    expect(modeAsks(mode, "thread_move", { workspace: "beta" })).toBe(true);
+  }
+  expect(asked("thread_move", { workspace: "beta" })).toContain("beta");
+});

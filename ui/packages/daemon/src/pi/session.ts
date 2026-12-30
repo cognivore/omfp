@@ -26,7 +26,9 @@ import {
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
+import { isObject } from "@omfp/core";
 import type { ModelChoice, ThreadReady } from "../contracts.ts";
+import { newestSessionFile } from "../features/search.ts";
 import { oomCommandPrefix } from "../oom.ts";
 import { withToolSpans } from "../telemetry/agent.ts";
 import { isBuiltinModelProvider } from "../workspace/model-providers.ts";
@@ -112,7 +114,7 @@ export async function createThreadSession(
       : { appendSystemPromptOverride: (base: string[]) => [...base, init.agent?.prompt ?? ""] }),
   });
   await resourceLoader.reload();
-  const sessionManager = SessionManager.continueRecent(init.cwd, init.sessionDir);
+  const sessionManager = await continueSession(init.cwd, init.sessionDir);
   const sessionFile = sessionManager.getSessionFile();
   if (sessionFile === undefined) throw new Error(`no session file in ${init.sessionDir}`);
   // pi writes a new session's file with its first message, so an existing file is a resumed session.
@@ -128,6 +130,29 @@ export async function createThreadSession(
     tools: [...(allowed ?? init.agent?.tools ?? [...SEARCH_TOOLS, ...(codemode ? [CODEMODE_TOOL] : [])])],
   });
   return { session, ready: { sessionId: session.sessionId, sessionFile, resumed } };
+}
+
+/**
+ * The thread's session, going on in `cwd`. Pi looks for the newest session begun in `cwd`, so after a move to another
+ * workspace it would start an empty one. The directory holds this thread's sessions only: without one of `cwd` its
+ * newest one goes on there (DMN-2127).
+ */
+async function continueSession(cwd: string, sessionDir: string): Promise<SessionManager> {
+  const found = SessionManager.continueRecent(cwd, sessionDir);
+  if (existsSync(found.getSessionFile() ?? "")) return found;
+  const newest = await newestSessionFile(sessionDir);
+  return newest !== undefined && (await beginsSession(newest)) ? SessionManager.open(newest, sessionDir, cwd) : found;
+}
+
+/** Whether `file` starts with a session's header, as pi requires of one it resumes. */
+async function beginsSession(file: string): Promise<boolean> {
+  const [line = ""] = (await Bun.file(file).slice(0, 65_536).text()).split("\n", 1);
+  try {
+    const header: unknown = JSON.parse(line);
+    return isObject(header) && header.type === "session";
+  } catch {
+    return false;
+  }
 }
 
 /**

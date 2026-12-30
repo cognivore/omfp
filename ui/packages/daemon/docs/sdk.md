@@ -92,7 +92,7 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 
 | Export | What it does |
 | --- | --- |
-| `useThreadActions()` | `select`, `rename`, `archive`, `stop`, `restart`, `retry(threadId)` and `autoRetry(threadId, enabled)` (a turn the provider stopped), `sendDraft(accepted?)`, `createDraft(created?)` (allows an empty draft), `compact(threadId, instructions?)`, … |
+| `useThreadActions()` | `select`, `rename`, `move(threadId, workspaceId)`, `archive`, `stop`, `restart`, `retry(threadId)` and `autoRetry(threadId, enabled)` (a turn the provider stopped), `sendDraft(accepted?)`, `createDraft(created?)` (allows an empty draft), `compact(threadId, instructions?)`, … |
 | `useOpenFile()` | `openFile(path, { line?, diff? })`: opens a file in a tab of the `main` slot (else a panel); a bare or partial name finds the file. |
 | `useMissingFile(path, missing, { line?, diff? })` | While `missing`, finds the file `path` names and opens it or lets the user pick. |
 | `useFileTabs(workspaceId)` | `{ tabs, widgets, active, select(id), close(path), closeTab(id) }`: this window's tabs of the `main` slot. |

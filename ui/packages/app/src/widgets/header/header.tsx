@@ -1,7 +1,7 @@
 /**
  * `omfp:header`, the selected thread's header (UI-030, UI-202): one row with the title (rename in place), the process
  * state, `N in background` while background work runs (UI-274), a tools mark for a thread with a tool list (UI-1241) and
- * a `⋯` popover holding the rest: rename, stop/restart, archive/unarchive/immediate delete (UI-026), context usage,
+ * a `⋯` popover holding the rest: rename, move to another workspace (UI-2173), stop/restart, archive/unarchive/immediate delete (UI-026), context usage,
  * session cost and the account's limits (UI-2153). A draft thread (UI-023) shows its placeholder title. Account, model
  * and effort stand in the message box (UI-2052).
  * Saved access opens a linked chat for review, never a permission change in place (UI-1769, UI-1770).
@@ -249,6 +249,7 @@ function More({
   trigger?: ReactNode;
 }): ReactNode {
   const [, setRenaming] = useWindowState(RENAMING_THREAD);
+  const { commands } = useHost();
   const { open, dialog } = continuation;
   if (dialog) return dialog;
   const menu = (
@@ -277,6 +278,19 @@ function More({
               >
                 {text.rename}
               </Button>
+              {commands.resolve("thread.move", [], [threadId]) !== undefined && (
+                <Button
+                  size="sm"
+                  icon={<Icon name="folder-open" />}
+                  data-testid="move-thread"
+                  onPress={() => {
+                    close();
+                    commands.run("thread.move", [threadId]);
+                  }}
+                >
+                  {strings.shell.move.button}
+                </Button>
+              )}
               {!summary.swarmId && <ProcessAction threadId={threadId} view={view} onDone={close} />}
             </div>
             <Lifecycle threadId={threadId} archived={view.archived} onDone={close} />

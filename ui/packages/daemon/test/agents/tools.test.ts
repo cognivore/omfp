@@ -2,14 +2,19 @@
 // client as the user's window that answers what the agent waits for.
 
 import { afterEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { messageAnchor, threadLinkUrl } from "@omfp/core";
 import { until } from "../kernel/support.ts";
 import { type Agents, agents, answer, callRaw, callTool, callTools, newThread, prompt, stateOf } from "./support.ts";
 
 const running: Agents[] = [];
+const folders: string[] = [];
 
 afterEach(async () => {
   for (const a of running.splice(0)) await a.cleanup();
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
 });
 
 /** Makes the test's client a window: one that reported its state, as the app's windows do (DMN-1360). */
@@ -554,4 +559,42 @@ test("Pi previews, saves, inspects and steps back a layer by name without supply
   const back = await callTool(a, id, "overlay_edit", inverse);
   expect(back.isError).toBe(false);
   expect((await inspect()).document).toEqual(first.document);
+}, 30000);
+
+// spec: AGT-557, DMN-2126, DMN-2127
+test("Pi lists, renames and moves threads by named tools; its own moves once its turn settled", async () => {
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "omfp-move-")));
+  folders.push(parent);
+  const elsewhere = join(parent, "elsewhere");
+  mkdirSync(elsewhere);
+  const a = await started({}, { workspaces: [elsewhere] });
+  const thread = await newThread(a);
+  const other = await a.client.call("threads.create", { workspace: { id: a.workspaceId }, title: "Other" });
+  const there =
+    (await a.client.call("workspaces.list", {})).workspaces.find(({ path }) => path === elsewhere)?.id ?? "";
+  const resident = await a.client.call("threads.create", { workspace: { id: there }, title: "Resident" });
+  const call = (name: string, args: Record<string, unknown>) => callTool(a, thread, name, args as never);
+  const placeOf = async (id: string) => {
+    const found = (await a.client.call("threads.list", {})).threads.find((one) => one.id === id);
+    return [found?.title, found?.workspaceId, found?.position];
+  };
+  const listed = JSON.parse((await call("thread_list", { workspace: "Elsewhere" })).text);
+  expect(listed).toMatchObject({
+    thread,
+    workspaces: [{ id: there, name: "elsewhere", threads: [{ id: resident.id, title: "Resident" }] }],
+  });
+  expect((await call("thread_rename", { threadId: other.id, title: "Renamed" })).isError).toBe(false);
+  expect(JSON.parse((await call("thread_move", { threadId: other.id, workspace: there })).text).moves).toBe("done");
+  expect(await placeOf(other.id)).toEqual(["Renamed", there, 0]);
+  expect((await call("thread_move", { workspace: "Nowhere" })).text).toContain("The workspaces are");
+  const moved = await call("thread_move", { workspace: "Elsewhere" });
+  expect(JSON.parse(moved.text).moves).toBe("when this turn ends");
+  await until(a.client, "the thread's own move", (m) => m.index.threads.get(thread)?.workspaceId === there);
+  expect((await placeOf(thread))[2]).toBe(0);
+  // The same session goes on in the new folder, with everything said before (DMN-2127).
+  const { session, transcript } = stateOf(a, thread);
+  const pwd = await call("bash", { command: "pwd" });
+  expect(pwd.text.trim()).toBe(elsewhere);
+  expect(stateOf(a, thread).session?.session_id).toBe(session?.session_id as string);
+  expect(stateOf(a, thread).transcript.length).toBeGreaterThan(transcript.length);
 }, 30000);

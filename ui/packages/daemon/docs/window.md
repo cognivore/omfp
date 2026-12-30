@@ -95,6 +95,7 @@ modules add items (omfp://docs/keys).
 | `:reload-init` | Run the init files again. Editing them does nothing until then. |
 | `:open <path>[:<line>]`, `:copy-path` | Open a file next to the chat; copy a path. |
 | `:new`, `:workspace`, `:rename`, `:archive`, `:delete`, `:fork` | Threads and workspaces. |
+| `:move [<workspace>]` | Move the thread to another workspace, or choose one (agents: `thread_move`). |
 | `:stop`, `:stop!`, `:restart`, `:compact [focus]` | Stop the thread's pi (with its background commands; `!` also its spawned threads); restart it; compact its context. |
 | `:tag <tag>…`, `:untag <tag>…` | Tag the thread or remove tags. `#tag` in the palette or the thread filter finds tagged threads. |
 | `:approvals [yolo\|write\|always-ask\|always-ask-cached]` | The thread's approval mode (only a window may loosen it). |

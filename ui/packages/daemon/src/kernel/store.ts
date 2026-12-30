@@ -30,7 +30,10 @@ export interface WorkspaceRow {
 
 /** A stored thread. */
 export interface ThreadRow {
-  readonly harness?: Binding;
+  /** Its account's grant for its workspace's folder; a move to another workspace replaces it (DMN-2125). */
+  harness?: Binding;
+  /** The revision its native journal was created under, once a move replaced `harness` (DMN-2125). */
+  journal?: string;
   readonly swarmId?: string;
   id: string;
   workspaceId: string;
@@ -141,19 +144,29 @@ const RECENT_ORDER_MIGRATIONS = [
    WHERE removed_at IS NULL AND position IS NOT NULL`,
 ];
 
+/**
+ * Native threads moved to another workspace (DMN-2125): the revision their journal was created under. A table of its
+ * own, so that the omfp before, which an undo brings back, still opens the store.
+ */
+const MOVED_MIGRATIONS = [
+  "CREATE TABLE IF NOT EXISTS moved_threads (thread_id TEXT PRIMARY KEY, journal TEXT NOT NULL)",
+];
+
 const THREAD_COLUMNS = `id, workspace_id AS workspaceId, title, title_source AS titleSource, client,
   created_by AS createdBy, created_at AS createdAt, updated_at AS updatedAt, position, archived_at AS archivedAt,
   interrupted_at AS interruptedAt, forked_from AS forkedFrom, parent_thread_id AS parentThreadId,
-  read_only AS readOnly, depth, tools, ephemeral, harness, swarm_id AS swarmId`;
+  read_only AS readOnly, depth, tools, ephemeral, harness, swarm_id AS swarmId,
+  (SELECT journal FROM moved_threads WHERE thread_id = agent_threads.id) AS journal`;
 
 /** A thread as SQLite returns it: `createdBy`, `forkedFrom` and `tools` are JSON text, `readOnly` and `ephemeral` 0
  * or 1. */
 type StoredThread = Omit<
   ThreadRow,
-  "createdBy" | "forkedFrom" | "readOnly" | "tools" | "ephemeral" | "harness" | "swarmId"
+  "createdBy" | "forkedFrom" | "readOnly" | "tools" | "ephemeral" | "harness" | "journal" | "swarmId"
 > & {
   swarmId: string | null;
   harness: string | null;
+  journal: string | null;
   createdBy: string;
   forkedFrom: string | null;
   readOnly: number;
@@ -204,6 +217,7 @@ export class Store {
     this.#db.run("PRAGMA journal_mode = WAL");
     this.#db.run("CREATE TABLE IF NOT EXISTS feature_migrations (feature TEXT PRIMARY KEY, applied INTEGER NOT NULL)");
     this.migrate("kernel", KERNEL_MIGRATIONS);
+    this.migrate("moved_threads", MOVED_MIGRATIONS);
     if (this.#db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspaces'").get() !== null) {
       this.migrate("recent_order", RECENT_ORDER_MIGRATIONS);
     }
@@ -271,10 +285,11 @@ export class Store {
     return this.#db
       .query<StoredThread, []>(`SELECT ${THREAD_COLUMNS} FROM agent_threads ORDER BY created_at, id`)
       .all()
-      .map(({ harness, swarmId, ...row }) => ({
+      .map(({ harness, journal, swarmId, ...row }) => ({
         ...(swarmId === null ? {} : { swarmId: ProfileName(swarmId) }),
         ...row,
         ...(harness === null ? {} : { harness: readBinding(harness) }),
+        ...(journal === null ? {} : { journal }),
         createdBy: stored("creator", row.createdBy, CreatedBy),
         forkedFrom: row.forkedFrom === null ? null : stored("fork origin", row.forkedFrom, ForkOrigin),
         readOnly: row.readOnly !== 0,
@@ -283,7 +298,7 @@ export class Store {
       }));
   }
 
-  insertThread(row: ThreadRow): void {
+  insertThread({ journal: _, ...row }: ThreadRow): void {
     this.#db
       .query(
         `INSERT INTO agent_threads (id, workspace_id, title, title_source, client, created_by, created_at, updated_at,
@@ -323,8 +338,25 @@ export class Store {
       });
   }
 
+  /** Writes a thread that changed workspace, with its account's grant there and its journal's owner (DMN-2125). */
+  moveThread(row: ThreadRow): void {
+    this.#db.transaction(() => {
+      this.updateThread(row);
+      if (row.harness === undefined || row.journal === undefined) return;
+      this.#db
+        .query("UPDATE agent_threads SET harness = $harness WHERE id = $id")
+        .run({ id: row.id, harness: JSON.stringify(row.harness) });
+      this.#db
+        .query("INSERT OR REPLACE INTO moved_threads (thread_id, journal) VALUES ($id, $journal)")
+        .run({ id: row.id, journal: row.journal });
+    })();
+  }
+
   deleteThread(id: string): void {
-    this.#db.query("DELETE FROM agent_threads WHERE id = $id").run({ id });
+    this.#db.transaction(() => {
+      this.#db.query("DELETE FROM agent_threads WHERE id = $id").run({ id });
+      this.#db.query("DELETE FROM moved_threads WHERE thread_id = $id").run({ id });
+    })();
   }
 
   close(): void {

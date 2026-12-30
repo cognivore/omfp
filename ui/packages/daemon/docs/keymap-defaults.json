@@ -1083,6 +1083,14 @@
       ]
     },
     {
+      "id": "thread.move",
+      "title": "Move thread to another workspace (:move <workspace>, or choose one)",
+      "aliases": [
+        "move"
+      ],
+      "description": "Moves the selected thread with its conversation to the top of another workspace, whose folder its agent works in from then on. A working thread moves once it is idle: wait for its turn, or stop it."
+    },
+    {
       "id": "thread.new",
       "title": "New thread in the current workspace",
       "aliases": [

@@ -35,7 +35,10 @@ export interface Harness<Init extends AgentScope = AgentScope> {
 export interface Harnesses {
   readonly agentDir: string | undefined;
   readonly standby: HostStandby | undefined;
-  select(row: { readonly id: string; readonly harness?: Binding }, localChatProject: string | undefined): Harness;
+  select(
+    row: { readonly id: string; readonly harness?: Binding; readonly journal?: string },
+    localChatProject: string | undefined,
+  ): Harness;
 }
 
 /** The tools of a thread limited to `limit` too (a parent's list for its child): those of `tools` also in `limit`. */

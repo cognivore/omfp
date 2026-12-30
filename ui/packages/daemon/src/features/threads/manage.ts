@@ -4,7 +4,8 @@
  * `daemon.deleteArchivedAfter` it is deleted, DMN-1061), `threads.delete` (its sessions go too; both take its finished
  * children along, AGT-424),
  * `threads.reorder` (within its workspace, DMN-282, or into another one while its agent is idle, DMN-1069: its host
- * stops and starts there next time; places are 0, 1, … in every workspace) and `threads.fork` (DMN-1072). An agent
+ * stops and starts there next time; places are 0, 1, … in every workspace; an agent moving its own thread is answered
+ * first, and the thread moves once its turn settled, DMN-2126) and `threads.fork` (DMN-1072). An agent
  * archiving or deleting its own thread is answered first: its host ends once its turn settled (DMN-1078).
  */
 
@@ -15,6 +16,7 @@ import type { ApprovalMode, Empty, ThreadList, ThreadSummary } from "@omfp/proto
 import type { CallContext, KernelContext } from "../../kernel/context.ts";
 import { Params, ProtocolError } from "../../kernel/errors.ts";
 import type { ThreadRuntime } from "../../kernel/threads.ts";
+import { movedBinding } from "../../native/profiles.ts";
 import { RpcFailure } from "../../rpc.ts";
 import { open, readRun } from "../../swarm/book.ts";
 import { approvalMode, isApprovalMode, rememberApprovalMode } from "../approvals.ts";
@@ -90,9 +92,32 @@ export function installManagement(k: KernelContext): void {
       .catch((error: unknown) => k.log(`cannot delete thread ${thread.id}: ${String(error)}`));
     return {};
   });
-  k.methods.define("threads.reorder", (raw): Empty => {
+  /** The moves agents asked for their own threads, until their turns settle: the last one of a thread counts. */
+  const awaited = new Map<string, Place>();
+  k.methods.define("threads.reorder", (raw, call): Empty => {
     const params = new Params("threads.reorder", raw);
-    reorder(k, params.string("threadId"), params.optionalString("workspaceId"), params.optionalString("beforeId"));
+    const threadId = params.string("threadId");
+    const place = { workspaceId: params.optionalString("workspaceId"), beforeId: params.optionalString("beforeId") };
+    const thread = k.threads.require(threadId);
+    const { workspaceId = thread.row.workspaceId } = place;
+    if (callingThread(call) !== threadId || workspaceId === thread.row.workspaceId || thread.state.settled) {
+      reorder(k, threadId, place);
+      awaited.delete(threadId);
+      return {};
+    }
+    // The agent moves its own thread: everything but its running turn is checked now, so that it hears a refusal.
+    destination(k, thread, place);
+    if (agentJobsOf(k)?.pending(threadId) === true || runningChildren(k, threadId).length > 0) throw working(threadId);
+    awaited.set(threadId, place);
+    void moveOnceSettled(k, thread, () => awaited.get(threadId) === place)
+      .then((free) => {
+        if (!free) return;
+        awaited.delete(threadId);
+        // The thread it was to go before may have left meanwhile.
+        const gone = place.beforeId !== undefined && k.threads.get(place.beforeId)?.row.workspaceId !== workspaceId;
+        reorder(k, threadId, gone ? { workspaceId } : place);
+      })
+      .catch((error: unknown) => k.log(`cannot move thread ${threadId}: ${String(error)}`));
     return {};
   });
   if (k.options.pi !== false) k.methods.define("threads.fork", (raw, call) => fork(k, raw, call));
@@ -239,45 +264,80 @@ function renumber(k: KernelContext, threads: readonly ThreadRuntime[]): void {
   });
 }
 
-/** Moves `threadId` just before `beforeId` (last without it), into `workspaceId` when given (DMN-282). */
-function reorder(k: KernelContext, threadId: string, workspaceId?: string, beforeId?: string): void {
-  if (beforeId === threadId) throw new RpcFailure("bad_request", "a thread cannot go before itself");
-  const thread = k.threads.require(threadId);
-  const from = thread.row.workspaceId;
-  const to = workspaceId ?? from;
+/** Where a thread goes: into `workspaceId` (its own without one), just before `beforeId` (last without one). */
+interface Place {
+  readonly workspaceId?: string | undefined;
+  readonly beforeId?: string | undefined;
+}
+
+/**
+ * What moving `thread` to `place` takes, checked but for the work under way: the target workspace, its order with the
+ * thread in place, and for a native thread its account's grant there (DMN-2125).
+ */
+function destination(k: KernelContext, thread: ThreadRuntime, { workspaceId, beforeId }: Place) {
+  if (beforeId === thread.id) throw new RpcFailure("bad_request", "a thread cannot go before itself");
+  const from = thread.workspace;
+  const to = k.workspaces.require(workspaceId ?? from.id);
   if (from !== to) thread.requireIndependent();
-  if (from !== to && thread.row.harness)
-    throw new RpcFailure(
-      "unsupported",
-      "A native session is pinned to one workspace. Nothing moved. Start a new thread in the other workspace.",
-    );
-  k.workspaces.require(to);
-  const order = siblings(k, to).filter((sibling) => sibling.id !== threadId);
-  let at = order.length;
-  if (beforeId !== undefined) {
-    at = order.findIndex((sibling) => sibling.id === beforeId);
-    if (at < 0) throw new RpcFailure("not_found", `no thread \`${beforeId}\` in workspace \`${to}\``);
-  }
+  const { harness } = thread.row;
+  const grant = from !== to && harness ? movedBinding(k.paths.configDir, from.path, to.path, harness) : undefined;
+  const order = siblings(k, to.id).filter((sibling) => sibling !== thread);
+  const at = beforeId === undefined ? order.length : order.findIndex((sibling) => sibling.id === beforeId);
+  if (at < 0) throw new RpcFailure("not_found", `no thread \`${beforeId}\` in workspace \`${to.id}\``);
   order.splice(at, 0, thread);
+  return { from, to, grant, order, at };
+}
+
+/**
+ * Whether a move would cut something: it stops the thread's host, and its agent must not lose a turn, a dialog, or
+ * work its host still runs for it, a subagent still running would wake it in the other folder, and a host call in
+ * flight (a user's shell command, a compaction) would be cut too (DMN-1069).
+ */
+function busy(k: KernelContext, thread: ThreadRuntime): boolean {
+  return (
+    hasPendingWork(k, thread) ||
+    thread.state.interactions.length > 0 ||
+    thread.calls > 0 ||
+    runningChildren(k, thread.id).length > 0
+  );
+}
+
+function working(threadId: string): RpcFailure {
+  return new RpcFailure(
+    "conflict",
+    `thread ${threadId} is working, waiting on a dialog or an operation, or running jobs or subagents: it cannot move now`,
+  );
+}
+
+/** Moves the thread to `place`: within its workspace, or into another one while it is idle (DMN-282, DMN-1069). */
+function reorder(k: KernelContext, threadId: string, place: Place): void {
+  const thread = k.threads.require(threadId);
+  const { from, to, grant, order, at } = destination(k, thread, place);
   if (to !== from) {
-    // The move stops its host: its agent must not lose a turn, a dialog, or work its host still runs for it, and a
-    // subagent still running would wake it in the other folder (DMN-1069).
-    // A host call in flight (a user's shell command, a compaction) would be cut too.
-    if (
-      hasPendingWork(k, thread) ||
-      thread.state.interactions.length > 0 ||
-      thread.calls > 0 ||
-      runningChildren(k, thread.id).length > 0
-    ) {
-      throw new RpcFailure(
-        "conflict",
-        `thread ${threadId} is working, waiting on a dialog or an operation, or running jobs or subagents: it cannot move now`,
-      );
-    }
-    k.threads.move(threadId, to, at);
-    renumber(k, siblings(k, from));
+    if (busy(k, thread)) throw working(threadId);
+    k.threads.move(threadId, to.id, at, grant);
+    renumber(k, siblings(k, from.id));
   }
   renumber(k, order);
+}
+
+/**
+ * Resolves once `thread` can move: its turn settled and nothing else runs, however many turns that takes (a message
+ * queued meanwhile starts another one). `false` when the move is no longer `wanted` or the thread is gone.
+ */
+async function moveOnceSettled(k: KernelContext, thread: ThreadRuntime, wanted: () => boolean): Promise<boolean> {
+  for (;;) {
+    await thread.settledTurn();
+    await thread.callsDone();
+    if (!wanted() || k.threads.get(thread.id) !== thread) return false;
+    if (!busy(k, thread)) return true;
+    await new Promise<void>((resolve) => {
+      const stop = k.threads.onThreadEvent(thread.id, () => {
+        stop();
+        resolve();
+      });
+    });
+  }
 }
 
 /** The title a fork starts with (DMN-1072): its source's, marked as a fork. */

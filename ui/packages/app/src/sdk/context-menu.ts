@@ -87,6 +87,7 @@ const DEFAULT_ITEMS: Readonly<Record<ContextTargetKind, readonly ContextMenuItem
   thread: [
     { command: "thread.archive", title: text.archive },
     { command: "thread.unarchive", title: text.unarchive },
+    { command: "thread.move", title: text.move },
     { command: "thread.openWindow", title: text.openWindow },
     { command: "thread.copyLink" },
     { command: "thread.copyReference", title: strings.shell.conversation.copyReference },

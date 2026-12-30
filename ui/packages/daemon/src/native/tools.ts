@@ -27,7 +27,7 @@ export const tools = [
   {
     name: "omfp_catalog",
     description:
-      "Read the current activation and workspace tools. For a shared omfp://thread/… URI, use session_read through omfp_call with the exact reference, including any #message=… suffix. Use palette_list and palette_edit for commands and shortcuts. For persistent panels, grouped edits and history, call overlay_inspect, overlay_preview and overlay_edit through omfp_call. Read again after any plugin edit or stale activation.",
+      "Read the current activation and workspace tools. For a shared omfp://thread/… URI, use session_read through omfp_call with the exact reference, including any #message=… suffix. Use palette_list and palette_edit for commands and shortcuts. For persistent panels, grouped edits and history, call overlay_inspect, overlay_preview and overlay_edit through omfp_call. To rename this chat or move it to another workspace, call thread_rename or thread_move (thread_list shows the workspaces). Read again after any plugin edit or stale activation.",
     inputSchema: catalog,
   },
   {

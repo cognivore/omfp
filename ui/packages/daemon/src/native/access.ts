@@ -15,6 +15,7 @@ import {
   isCustomizationTool,
 } from "../agent/customizations.ts";
 import { callTask, taskTools } from "../agent/tasks.ts";
+import { isThreadTool, runThreadTool, threadTools } from "../agent/thread-tools.ts";
 import { serve } from "../capability.ts";
 import { type ToolCall, type ToolRun, WorkspaceMethods } from "../contracts.ts";
 import type { ThreadRuntime } from "../kernel/threads.ts";
@@ -130,7 +131,9 @@ export class ToolAccess {
       const value = await ws.callHost(WorkspaceMethods.toolCatalog, null, undefined, guard);
       guard();
       const menu = catalog(value);
-      const builtins = permit ? [...customizationTools, ...taskTools] : [...customizationTools, sessionTool];
+      const builtins = permit
+        ? [...customizationTools, ...taskTools]
+        : [...customizationTools, sessionTool, ...threadTools.map(({ label: _, ...tool }) => tool)];
       return JSON.stringify({
         activation: menu.activation,
         ...(permit && { pool: permit.pool }),
@@ -183,7 +186,14 @@ export class ToolAccess {
       }
     }
     const { name, args } = tool.input;
-    if (session || isCustomizationTool(name) || (thread.row.swarmId && taskTools.some((t) => t.name === name))) {
+    // A swarm owns its threads and their names: its agents get the task tools instead.
+    const organises = !thread.row.swarmId && isThreadTool(name);
+    if (
+      session ||
+      organises ||
+      isCustomizationTool(name) ||
+      (thread.row.swarmId && taskTools.some((t) => t.name === name))
+    ) {
       const checkActivation = async () => {
         const menu = catalog(await ws.callHost(WorkspaceMethods.toolCatalog, null, undefined, guard));
         guard();
@@ -213,6 +223,13 @@ export class ToolAccess {
         await checkActivation();
         checkSource();
         return sessionPage(source.state.transcript, session);
+      }
+      if (organises) {
+        const result = await runThreadTool(name, args, thread.id, (method, params) => {
+          guard();
+          return this.invokeCustomization({ method, params });
+        });
+        return JSON.stringify(result);
       }
       if (isCustomizationTool(name)) {
         const result = await this.invokeCustomization(customizationRequest(name, args, ws.id));

@@ -17,6 +17,8 @@ import type { FindSession } from "./session-read.ts";
 export interface NativeInit extends AgentScope {
   readonly binding: Binding;
   readonly prior?: Binding;
+  /** The revision that owns the journal: the one the thread started under (DMN-2125). */
+  readonly journal: string;
   readonly project: string;
   readonly worker?: WorkerLease;
   readonly configDir: string | undefined;
@@ -32,11 +34,13 @@ export function nativeHarness(
   invokeCustomization: InvokeCustomization,
   findSession: FindSession,
   storedChoice?: () => StoredModelChoice | null,
+  /** The revision the journal was created under, when the thread moved to another workspace since (DMN-2125). */
+  journal = saved.revision,
 ): Harness<NativeInit> {
   const connected = localChatProject === undefined ? undefined : connectedChat(configDir, localChatProject, saved);
   const binding = connected ?? saved;
   const prior = connected && saved;
-  const owner = (sessionDir: string) => ({ threadId, sessionDir, revision: saved.revision });
+  const owner = (sessionDir: string) => ({ threadId, sessionDir, revision: journal });
   return {
     identity: binding.identity,
     entry: new URL("../hosts/native.ts", import.meta.url),
@@ -52,12 +56,12 @@ export function nativeHarness(
     }),
     create: (dir) => createJournal(owner(dir)),
     async history(dir) {
-      using journal = openJournal(owner(dir));
-      return journal.history();
+      using opened = openJournal(owner(dir));
+      return opened.history();
     },
     resumeHistory(dir, sessionId) {
-      using journal = openJournal(owner(dir));
-      return journal.resumeHistory(sessionId);
+      using opened = openJournal(owner(dir));
+      return opened.resumeHistory(sessionId);
     },
     prepare: () => (scope, thread) => {
       const project = thread.workspace.path;
@@ -68,6 +72,7 @@ export function nativeHarness(
         ...scope,
         configDir,
         binding,
+        journal,
         project,
         ...(prior && { prior }),
         ...(worker && { worker }),

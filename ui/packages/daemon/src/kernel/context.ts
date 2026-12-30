@@ -262,9 +262,10 @@ export interface ThreadRegistry {
   promote(id: string): void;
   /**
    * Moves the thread to another workspace at `position`: its host stops (its next start runs there), its topic and
-   * session stay; stored and published with both workspaces. Siblings' places are the caller's (`update`).
+   * session stay; stored and published with both workspaces. Siblings' places are the caller's (`update`). A native
+   * thread needs `harness`, its account's grant for the other folder (DMN-2125).
    */
-  move(id: string, workspaceId: string, position: number): ThreadRuntime;
+  move(id: string, workspaceId: string, position: number, harness?: ThreadRow["harness"]): ThreadRuntime;
   /**
    * Calls `listener` with every event pushed to any thread's topic; returns the function that stops it. For features
    * that watch every thread; a follower of one thread uses `onThreadEvent`, which costs nothing for the others.

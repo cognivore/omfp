@@ -1,9 +1,10 @@
 /**
- * The frame's dialogs: the workspace delete confirmation (UI-020), the views reset confirmation (UI-1104), the
+ * The frame's dialogs: the workspace delete confirmation (UI-020), the choice of a thread's new workspace
+ * (UI-2173), the views reset confirmation (UI-1104), the
  * question about a closed thread's running commands (UI-744) and the token screen (UI-002).
  */
 
-import { Button, Checkbox, ConfirmDialog, Dialog, TextField } from "@omfp/kit";
+import { Button, Checkbox, ConfirmDialog, Dialog, Menu, MenuItem, TextField } from "@omfp/kit";
 import type { CloseJobs, RunInfo, ThreadSummary, Workspace } from "@omfp/protocol";
 import { type FormEvent, type ReactNode, useMemo, useState } from "react";
 import { keyLabel } from "../keymap/keymap.ts";
@@ -12,11 +13,13 @@ import {
   closeThread,
   DELETE_WORKSPACE,
   formatDuration,
+  MOVING_THREAD,
   RESET_VIEWS,
   removeWorkspace,
   reportError,
   reportSuccess,
   useHost,
+  useThreadActions,
   useThreadSummary,
   useThreads,
   useWindowState,
@@ -251,6 +254,60 @@ function DeleteWorkspaceForm({
         </Button>
       </div>
     </>
+  );
+}
+
+/** Where a thread moves to (UI-2173): the other workspaces in their order. Choosing one moves it; Escape and Cancel do
+ * not. */
+export function MoveThreadDialog(): ReactNode {
+  const [threadId, setThreadId] = useWindowState(MOVING_THREAD);
+  const thread = useThreadSummary(threadId);
+  const workspaces = useWorkspaces();
+  const actions = useThreadActions();
+  const text = strings.shell.move;
+  const others = [...workspaces.values()]
+    .filter(({ id }) => id !== thread?.workspaceId)
+    .sort((a, b) => a.position - b.position);
+  return (
+    <Dialog
+      isOpen={thread !== undefined}
+      onOpenChange={(open) => {
+        if (!open) {
+          setThreadId(undefined);
+        }
+      }}
+      title={thread === undefined ? "" : text.title(displayTitle(thread))}
+      data-testid="move-thread-dialog"
+    >
+      {({ close }) =>
+        thread === undefined ? null : (
+          <>
+            <div className="omfp-dialog__message">
+              <p>{text.message}</p>
+            </div>
+            <Menu
+              aria-label={text.workspaces}
+              autoFocus="first"
+              onAction={(key) => {
+                close();
+                void actions.move(thread.id, String(key));
+              }}
+            >
+              {others.map(({ id, name }) => (
+                <MenuItem key={id} id={id} textValue={name} data-testid="move-to-workspace">
+                  {name}
+                </MenuItem>
+              ))}
+            </Menu>
+            <div className="omfp-dialog__actions">
+              <Button variant="quiet" onPress={close} kbd={keyLabel("Escape")} data-testid="cancel-move-thread">
+                {text.cancel}
+              </Button>
+            </div>
+          </>
+        )
+      }
+    </Dialog>
   );
 }
 

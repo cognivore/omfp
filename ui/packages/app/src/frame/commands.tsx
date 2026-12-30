@@ -2,7 +2,7 @@
  * The global commands of the frame (UI-095), shared by the keymap and the `:` line: a draft thread in the current
  * workspace and thread actions on the selected thread (UI-021, UI-023, UI-026, UI-030; copying and exporting its
  * conversation, UI-790, UI-791; compacting its context, UI-910) — archiving, unarchiving, copying and exporting take a
- * thread id as their argument instead, as a thread's context menu passes it (UI-316) —, a rescan of the current
+ * thread id as their argument instead (moving to another workspace too, UI-2173), as a thread's context menu passes it (UI-316) —, a rescan of the current
  * workspace (DMN-932), opening and copying a file's path (UI-116, UI-316), colour scheme (UI-091, window-local),
  * density and `:set` (daemon settings, UI-094, UI-097), the
  * view switch (UI-1110), the next and previous view (UI-302) and `:view-reset` (UI-1103, UI-1104), adding a widget to
@@ -22,6 +22,7 @@ import {
   FOCUS_COMPOSER,
   type JobActions,
   jobActions,
+  MOVING_THREAD,
   type OpenFileOptions,
   openFile,
   RENAMING_THREAD,
@@ -359,6 +360,42 @@ export function GlobalCommands({ viewIds, currentView, widgets, addWidget }: Glo
       onSelected((threadId) =>
         args.length > 0 ? actions.rename(threadId, args.join(" ")) : host.window.set(RENAMING_THREAD, threadId),
       )(),
+  });
+  // `:move [<workspace>]` (UI-2173): a thread's context menu passes that thread's id; without a workspace it asks.
+  const elsewhere = (thread: { readonly workspaceId: string } | undefined) =>
+    thread === undefined
+      ? []
+      : [...host.frames.getSnapshot().index.workspaces.values()]
+          .filter(({ id }) => id !== thread.workspaceId)
+          .sort((a, b) => a.position - b.position);
+  /** The thread a lone argument names, else the selected one, which the arguments give a workspace. */
+  const moving = (args: readonly string[] = []) => {
+    const named = args.length === 1 ? targetSummary(args) : undefined;
+    return { thread: named ?? summary(), workspace: named === undefined ? args.join(" ") : "" };
+  };
+  useCommand({
+    id: "thread.move",
+    title: titles.move,
+    description: titles.moveDescription,
+    aliases: ["move"],
+    enabled: (args) => {
+      const { thread } = moving(args);
+      return !standalone && !thread?.swarmId && elsewhere(thread).length > 0;
+    },
+    args: (before) => (before.length === 0 ? elsewhere(summary()).map(({ name }) => name) : []),
+    optionalArgs: true,
+    run: (args) => {
+      const { thread, workspace } = moving(args);
+      if (thread === undefined) return;
+      if (workspace === "") {
+        host.window.set(MOVING_THREAD, thread.id);
+        return;
+      }
+      const wanted = workspace.toLowerCase();
+      const target = elsewhere(thread).find(({ id, name }) => id === workspace || name.toLowerCase() === wanted);
+      if (target === undefined) reportError(host, strings.shell.move.unknown(workspace));
+      else void actions.move(thread.id, target.id);
+    },
   });
   // `:tag <tag>…` and `:untag <tag>…` (UI-2080): without a tag they open the `:` line to type one.
   const canTag = () => supports(host, "threads.tag") && summary() !== undefined;

@@ -36,7 +36,7 @@ serveHost<NativeInit>(async (endpoint, init) => {
   const { kind, access, tools } = binding.identity;
   const resources = new NativeResources();
   try {
-    const journal = openJournal({ threadId, sessionDir, revision: (init.prior ?? binding).revision });
+    const journal = openJournal({ threadId, sessionDir, revision: init.journal });
     resources.defer("journal", () => journal[Symbol.dispose]());
     const kernel = asking(ThreadDelivery, (method, params) => endpoint.call(method, params));
     let pending = 0;

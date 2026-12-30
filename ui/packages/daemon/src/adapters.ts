@@ -14,7 +14,7 @@ export function adapters(k: KernelContext, deadlineMs: number): Harnesses {
   return {
     agentDir,
     standby: pi.standby,
-    select: ({ id, harness }, localChatProject) =>
+    select: ({ id, harness, journal }, localChatProject) =>
       harness
         ? nativeHarness(
             id,
@@ -29,6 +29,7 @@ export function adapters(k: KernelContext, deadlineMs: number): Harnesses {
               }),
             (source) => k.threads.get(source),
             () => storedChoice(k, id),
+            journal,
           )
         : pi,
   };

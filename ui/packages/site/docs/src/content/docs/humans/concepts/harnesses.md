@@ -387,6 +387,11 @@ Search for `>swarm` to review recent runs or `>full yolo` to check the access op
 Use `@` to find conversations, `#tag` for tagged conversations and quotes to keep words together. The arrow
 keys move the selection. Enter opens it. Escape returns to your draft.
 
+To move the open conversation to another workspace, choose **Move thread** in the palette, enter `:move <workspace>`,
+or use **Move…** in the chat's `⋯` menu. The history stays, and the agent works in the new workspace's folder from its
+next message. The account's profile in `harnesses.json` must allow both folders. You can also just ask: agents with OMFP
+tools can rename and move their own chat, or another idle one. A chat moving itself goes once its turn ends.
+
 To tag the open conversation, choose **Tag thread** in the palette or enter `:tag favourite work`. `:untag work`
 takes a tag off again. Search for `#favourite` to list what you tagged, `#favourite budget` to narrow it down, or
 `#` alone for everything with a tag. A search without `#` ignores tags. The filter above the thread list works the

@@ -133,6 +133,8 @@ export class ThreadRuntime {
   /** The conversation was released and nothing was pushed since. */
   #released = false;
   #workspace: WorkspaceRuntime;
+  /** Replaced by a move to another workspace, whose folder is part of a native account's grant (DMN-2125). */
+  #harness: Harness;
   /** Whether each live subscription watches the thread (PRT-025, PRT-222). */
   readonly #watchers = new Set<{ watching: boolean }>();
   #lastUsed: number;
@@ -157,6 +159,7 @@ export class ThreadRuntime {
     readonly row: ThreadRow,
     private readonly context: ThreadContext,
   ) {
+    this.#harness = context.harness;
     this.#offer = row.swarmId ? managed(context.harness.initial) : context.harness.initial;
     this.#log = new EventLog(`thread/${row.id}`, secret(12), emptyThreadState(), reduce, THREAD_CAPACITY);
     this.#images = new ThreadImages(`${context.imageBase}/${row.id}`);
@@ -252,7 +255,7 @@ export class ThreadRuntime {
 
   /** Only on initial creation. An existing row must never recreate missing history. */
   initialize() {
-    this.context.harness.create?.(this.sessionDir);
+    this.#harness.create?.(this.sessionDir);
   }
 
   /** The thread's own session directory. */
@@ -268,7 +271,7 @@ export class ThreadRuntime {
     if (this.#log.state.session !== null) return Promise.resolve();
     if (this.#hydration === undefined) {
       this.#hydrating = true;
-      this.#hydration = this.context.harness
+      this.#hydration = this.#harness
         .history(this.sessionDir)
         .then(
           (history) => {
@@ -294,11 +297,12 @@ export class ThreadRuntime {
   /**
    * Moves the thread to `workspace` (the kernel's `threads.move`): its host stops, and its next start runs in the new
    * workspace's folder; its topic log and session stay. Keep the supervisor so a new worker waits for the old
-   * one's drain (DMN-1785). The init function and port handlers read the workspace at each launch.
+   * one's drain (DMN-1785). The init function and port handlers read the workspace and the harness at each launch.
    */
-  rebind(workspace: WorkspaceRuntime): void {
+  rebind(workspace: WorkspaceRuntime, harness: Harness): void {
     this.stop();
     this.#workspace = workspace;
+    this.#harness = harness;
     this.row.workspaceId = workspace.id;
   }
 
@@ -323,7 +327,7 @@ export class ThreadRuntime {
     return {
       id: this.id,
       ...(this.row.swarmId && { swarmId: this.row.swarmId }),
-      ...(this.row.harness && { harness: this.context.harness.identity ?? this.row.harness.identity }),
+      ...(this.row.harness && { harness: this.#harness.identity ?? this.row.harness.identity }),
       ...(this.#offer === complete ? {} : { agentMethods: this.#offer.methods }),
       title: this.row.title,
       titleSource: this.row.titleSource,
@@ -365,7 +369,7 @@ export class ThreadRuntime {
   /** Applies one event to the thread's topic, its images by reference (DMN-1697); listeners get it as it came. */
   push(event: ThreadEvent): void {
     if (event.kind === "process" || activity(event)?.type === "agent_start") this.#continuing = undefined;
-    this.context.harness.tools?.observe?.(event);
+    this.#harness.tools?.observe?.(event);
     this.#log.push(this.#images.externalize(event));
     this.#images.retain(this.#log, event.kind);
     this.#released = false;
@@ -489,7 +493,7 @@ export class ThreadRuntime {
   }
 
   answerTool(answer: Parameters<typeof this.conversation.answer>[0]) {
-    return this.context.harness.tools?.answer?.(answer) ?? false;
+    return this.#harness.tools?.answer?.(answer) ?? false;
   }
   readonly agent = asking(Operations, (name, value, deadline) => this.call(name, value, deadline));
 
@@ -497,7 +501,7 @@ export class ThreadRuntime {
   async call(method: string, params: unknown, deadlineMs?: number): Promise<unknown> {
     if (method === Conversation.say.name) this.requireSender();
     if (method === Conversation.stop.name) this.requireIndependent();
-    this.context.harness.initial.require(method);
+    this.#harness.initial.require(method);
     if (!this.row.swarmId && !liveOnly.has(method)) return this.#callHost("start", method, params, deadlineMs);
     if (this.#host?.state !== "running") throw new RpcFailure("conflict", `thread ${this.id} is not running`);
     return this.#callHost(this.#host, method, params, deadlineMs);
@@ -595,7 +599,7 @@ export class ThreadRuntime {
   }
 
   #createHost(): Host {
-    const harness = this.context.harness;
+    const harness = this.#harness;
     const prepare = harness.prepare();
     const sessionDir = this.sessionDir;
     mkdirSync(sessionDir, { recursive: true });
@@ -607,7 +611,8 @@ export class ThreadRuntime {
     const init = async () => {
       await this.context.readyForHost();
       if (!this.authorized) throw this.#reserved();
-      return prepare(
+      // After a move the grant of the new folder decides (DMN-2125).
+      return (this.#harness === harness ? prepare : this.#harness.prepare())(
         {
           threadId: this.id,
           workspaceId: this.row.workspaceId,
@@ -638,8 +643,8 @@ export class ThreadRuntime {
           endpoint.onNotice(ThreadNotices.event, (payload) => {
             const event = readNotice(payload);
             this.push(
-              event.kind === "history" && event.session.resumed && harness.resumeHistory
-                ? harness.resumeHistory(sessionDir, event.session.session_id)
+              event.kind === "history" && event.session.resumed && this.#harness.resumeHistory
+                ? this.#harness.resumeHistory(sessionDir, event.session.session_id)
                 : event,
             );
           });
@@ -652,10 +657,10 @@ export class ThreadRuntime {
             this.#continuing = new Continuation(payload);
           });
           endpoint.onNotice(ThreadNotices.limits, (payload) => this.noteLimits(payload));
-          harness.tools?.attach(endpoint, this);
+          this.#harness.tools?.attach(endpoint, this);
         },
         accept: (value) => {
-          const available = offered(value, harness.initial);
+          const available = offered(value, this.#harness.initial);
           this.#offer = this.row.swarmId ? managed(available) : available;
         },
         started: () => {

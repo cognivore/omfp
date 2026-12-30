@@ -41,6 +41,7 @@ const READ_ONLY_TOOLS: Record<string, true> = {
   task: true,
   task_wait: true,
   omfp_thread_wait: true,
+  thread_list: true,
   ask: true,
   omfp_card: true,
 };
@@ -63,6 +64,7 @@ export function asked(tool: string, input: Record<string, unknown>): string {
     return `Save a revision of this workspace’s commands and panels? ${JSON.stringify(input.change ?? {})}`;
   if (tool === "palette_edit")
     return `Change this workspace’s command palette and shortcuts? ${JSON.stringify(input.change ?? {})}`;
+  if (tool === "thread_move" || tool === "thread_rename") return `${tool}: ${JSON.stringify(input)}`;
   const detail =
     "command" in input && typeof input.command === "string"
       ? input.command
@@ -93,6 +95,8 @@ export function modeAsks(mode: ApprovalDecision["mode"], tool: string, input: un
   if (mode === "yolo") return false;
   // A card that brings its own code runs it in the user's window: that is no reading (DMN-1718).
   if (Object.hasOwn(READ_ONLY_TOOLS, tool)) return tool === "omfp_card" && isObject(input) && input.code !== undefined;
+  // Its own title, as with `agents.set_title`; another thread's is a change.
+  if (tool === "thread_rename" && isObject(input) && input.threadId === undefined) return false;
   const method = calledMethod(tool, input);
   if (
     method !== undefined &&

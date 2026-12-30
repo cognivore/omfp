@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { decode } from "@omfp/core";
+import { isThreadTool } from "../agent/thread-tools.ts";
 import { readRequest, request } from "../capability.ts";
 import { secret } from "../kernel/ids.ts";
 import { RpcFailure } from "../rpc.ts";
@@ -23,6 +24,9 @@ function failure(error: unknown, call?: Invocation) {
     (code === "unauthorized" || code === "not_found")
   )
     return "No session text was returned. Use the exact reference shared in this turn and check that the account can access both workspaces.";
+  // These act on the user's chats: their refusals say what to do and name nothing the agent cannot list.
+  if (call?.name === "omfp_call" && isThreadTool(call.input.name) && error instanceof RpcFailure && code !== "internal")
+    return error.message;
   switch (code) {
     case "conflict":
       return "The workspace or turn changed. Check the last result and read omfp_catalog before continuing.";

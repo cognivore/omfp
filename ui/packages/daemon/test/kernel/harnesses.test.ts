@@ -1522,3 +1522,85 @@ test("archived profiles disappear from new threads, handoffs and swarms while ol
     removeDir(t);
   }
 }, 25000);
+
+// spec: DMN-2125, DMN-2126, AGT-557, AGT-558
+test.each(["claude", "codex", "antigravity"] as const)(
+  "%s renames and moves its own thread mid-turn, then resumes the same session in the other folder",
+  async (kind) => {
+    const f = configured();
+    const [alpha, beta] = [join(f.paths.dir, "alpha"), join(f.paths.dir, "beta")];
+    const profile = { ...f[kind], tools: "omfp" };
+    f.write([{ ...profile, workspaces: [alpha, beta] }]);
+    let t = await f.launch();
+    let c = client(t.daemon);
+    try {
+      const [from, to] = (await c.call("workspaces.list", {})).workspaces;
+      if (!from || !to) throw new Error("The move needs two workspaces.");
+      const offer = (await c.call("harnesses.list", { workspaceId: from.id })).profiles[0]?.offer ?? "";
+      const create = (workspaceId: string, offered: string, prompt: string) =>
+        c.call("harnesses.create", { workspaceId, offer: offered, access: "full", prompt });
+      const calls = [
+        ["thread_rename", { title: "  Better name " }],
+        ["thread_rename", { title: "  " }],
+        ["thread_move", { workspace: "nowhere" }],
+        ["thread_move", { workspace: to.name.toUpperCase() }],
+        ["thread_list", {}],
+      ];
+      const { id: threadId } = await create(from.id, offer, `tool:organise ${JSON.stringify({ calls })}`);
+      const settled = (length: number) =>
+        until(c, `${length} messages`, (m) => {
+          const state = m.thread(threadId)?.state;
+          return !!state?.settled && state.transcript.length === length;
+        });
+      c.subscribe(INDEX_TOPIC);
+      c.subscribe(threadTopic(threadId));
+      await settled(2);
+      const before = c.model.thread(threadId)?.state;
+      const said = JSON.stringify(before?.transcript.at(-1));
+      expect(said).toContain("Better name");
+      expect(said).toContain("The title is blank");
+      expect(said).toContain("There is no workspace");
+      expect(said).toContain("when this turn ends");
+      // The turn that asked saw the thread where it still was.
+      await until(c, "the move", (m) => m.index.threads.get(threadId)?.workspaceId === to.id);
+      expect(c.model.index.threads.get(threadId)).toMatchObject({ title: "Better name", titleSource: "set" });
+
+      await c.call("thread.prompt", { threadId, text: "follow" });
+      await until(c, "a reply after the move", (m) => {
+        const state = m.thread(threadId)?.state;
+        return !!state?.settled && state.transcript.length > 2;
+      });
+      const after = c.model.thread(threadId)?.state;
+      expect(after?.session?.session_id).toBe(before?.session?.session_id as string);
+      expect(after?.transcript.slice(0, 2)).toMatchObject(before?.transcript.map(({ message }) => ({ message })) ?? []);
+
+      // Both the grant and the journal's owner survive a restart, and a second move.
+      c.close();
+      await t.stop();
+      t = await f.launch();
+      c = client(t.daemon);
+      c.subscribe(threadTopic(threadId));
+      const length = after?.transcript.length ?? 0;
+      await until(c, "cold history", (m) => m.thread(threadId)?.state.transcript.length === length);
+      await c.call("threads.reorder", { threadId, workspaceId: from.id });
+      await c.call("thread.prompt", { threadId, text: "back" });
+      await until(c, "a reply back home", (m) => {
+        const state = m.thread(threadId)?.state;
+        return !!state?.settled && state.transcript.length > length;
+      });
+      expect(c.model.thread(threadId)?.state.session?.session_id).toBe(before?.session?.session_id as string);
+
+      // An account the other workspace does not have cannot follow, nor one changed since.
+      f.write([profile]);
+      await expect(c.call("threads.reorder", { threadId, workspaceId: to.id })).rejects.toThrow(/not enabled/);
+      f.write([{ ...profile, account: "other", workspaces: [alpha, beta] }]);
+      await expect(c.call("threads.reorder", { threadId, workspaceId: to.id })).rejects.toThrow(/changed since/);
+      expect((await c.call("threads.list", {})).threads.find(({ id }) => id === threadId)?.workspaceId).toBe(from.id);
+    } finally {
+      c.close();
+      await t.stop();
+      removeDir(t);
+    }
+  },
+  30000,
+);

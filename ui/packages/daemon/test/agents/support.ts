@@ -33,11 +33,11 @@ export type Files = Record<string, string>;
 
 /**
  * Starts a daemon on a new workspace folder holding `files`, serving a web bundle of `webFiles` when given, with the
- * user's init file `userInit` when given.
+ * user's init file `userInit` when given and further `workspaces` (folders) when given.
  */
 export async function agents(
   files: Files = {},
-  options: { webFiles?: Files; userInit?: string } = {},
+  options: { webFiles?: Files; userInit?: string; workspaces?: readonly string[] } = {},
 ): Promise<Agents> {
   const folder = realpathSync(mkdtempSync(join(tmpdir(), "omfp-agents-")));
   const write = (root: string, written: Files) => {
@@ -54,7 +54,7 @@ export async function agents(
   const configDir = options.userInit === undefined ? undefined : join(folder, ".config");
   if (configDir !== undefined) write(configDir, { "init.ts": options.userInit ?? "" });
   const test = await testDaemon({
-    workspaces: [folder],
+    workspaces: [folder, ...(options.workspaces ?? [])],
     threadHost: new URL("../../src/hosts/thread.ts", import.meta.url),
     workspaceHost: new URL("../../src/hosts/workspace.ts", import.meta.url),
     model: MODEL,

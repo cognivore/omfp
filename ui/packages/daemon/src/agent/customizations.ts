@@ -149,7 +149,8 @@ type Operation =
   | { readonly method: "overlay.edit" | "overlay.preview"; readonly params: OverlayProposal }
   | { readonly method: "palette.list"; readonly params: PaletteListParams }
   | { readonly method: "palette.edit"; readonly params: PaletteEditParams };
-export type InvokeCustomization = (request: Operation) => Promise<unknown>;
+/** Calls a protocol method as the thread's agent: a palette or overlay operation, or one of the thread tools'. */
+export type InvokeCustomization = (request: { readonly method: string; readonly params: unknown }) => Promise<unknown>;
 
 export function customizationRequest(name: CustomizationTool, args: unknown, workspaceId: string): Operation {
   if (isObject(args) && !Object.hasOwn(args, "workspaceId")) {

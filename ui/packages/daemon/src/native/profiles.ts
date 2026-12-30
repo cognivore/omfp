@@ -288,6 +288,27 @@ export function boundProfile(
   return;
 }
 
+/**
+ * The grant of the account `saved` names for the project `to`, where its thread moves (DMN-2125). A revision includes
+ * the folder, so the thread needs that folder's own one. A thread that could no longer run in `from` cannot get a
+ * working grant by moving.
+ */
+export function movedBinding(configDir: string | undefined, from: string, to: string, saved: Binding): Binding {
+  if (!boundProfile(loadProfiles(configDir, from), saved.revision, saved.identity))
+    throw new RpcFailure(
+      "conflict",
+      "This thread's account or its settings changed since the thread started, so it cannot resume. Nothing moved. Restore the original profile first.",
+    );
+  for (const { binding, nativeChat } of loadProfiles(configDir, to)) {
+    for (const grant of [binding, nativeChat])
+      if (grant && isDeepStrictEqual(grant.identity, saved.identity)) return grant;
+  }
+  throw new RpcFailure(
+    "conflict",
+    `The account ${saved.identity.id} is not enabled for the other workspace. Nothing moved. Add its folder to that profile in harnesses.json, then move the thread again.`,
+  );
+}
+
 /** Pick the visible grant on restore. Never depend on this observation for authorization. */
 export function connectedChat(configDir: string | undefined, cwd: string, saved: Binding) {
   if (saved.identity.tools !== "native") return;

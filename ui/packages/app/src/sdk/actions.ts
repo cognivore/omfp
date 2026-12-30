@@ -89,6 +89,9 @@ export interface ThreadActions {
   /** Immediately deletes the thread and its history, keeping its workspace (UI-026). */
   remove(threadId: string): Promise<void>;
   rename(threadId: string, title: string): Promise<void>;
+  /** Moves the thread to the top of `workspaceId` with its conversation, then says so (UI-2173); a refusal (the thread
+   * is working, its account is not enabled there) is reported. */
+  move(threadId: string, workspaceId: string): Promise<void>;
   stop(threadId: string): Promise<void>;
   restart(threadId: string): Promise<void>;
   /** Continues the turn a daemon restart interrupted (`thread.resume`, UI-933); a refusal or a failed start is
@@ -862,6 +865,17 @@ export function threadActions(host: OmfpHost): ThreadActions {
     unarchive: (threadId) => attempt(() => client.call("threads.unarchive", { threadId })),
     remove: (threadId) => closeThread(host, "threads.delete", threadId),
     rename: (threadId, title) => attempt(() => client.call("threads.update", { threadId, title })),
+    move: (threadId, workspaceId) =>
+      attempt(async () => {
+        const { threads, workspaces } = host.frames.getSnapshot().index;
+        const [first] = [...threads.values()]
+          .filter((thread) => thread.workspaceId === workspaceId && thread.id !== threadId)
+          .sort((a, b) => a.position - b.position);
+        await client.call("threads.reorder", { threadId, workspaceId, ...(first && { beforeId: first.id }) });
+        const thread = threads.get(threadId);
+        const title = thread === undefined ? threadId : displayTitle(thread);
+        reportSuccess(host, strings.shell.move.moved(title, workspaces.get(workspaceId)?.name ?? workspaceId));
+      }),
     stop: (threadId) => attempt(() => client.call("thread.stop", { threadId })),
     restart: (threadId) => attempt(() => client.call("thread.restart", { threadId })),
     resume: (threadId) => attempt(() => client.call("thread.resume", { threadId })),

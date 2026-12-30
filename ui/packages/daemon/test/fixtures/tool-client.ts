@@ -46,6 +46,19 @@ export async function connectTools(config: unknown) {
           return "accepted stale catalog";
         return read({ reference });
       }
+      // `organise {"calls":[[name, args], …]}`: the thread tools' results, one per line.
+      if (text.startsWith("organise ")) {
+        const { calls } = decode.struct({ calls: decode.arrayOf(decode.arrayOf(decode.json)) })(
+          JSON.parse(text.slice("organise ".length)),
+        );
+        const results: string[] = [];
+        for (const [name, args] of calls) {
+          const result = await rpc.ask("tools/call", { name: "omfp_call", arguments: { activation, name, args } });
+          const first = Array.isArray(result.content) ? result.content[0] : undefined;
+          results.push(isObject(first) && typeof first.text === "string" ? first.text : "missing");
+        }
+        return results.join("\n");
+      }
       if (text === "overlay") {
         const catalog = decode.struct({ tools: decode.arrayOf(decode.struct({ name: decode.str })) })(
           JSON.parse(await call("omfp_catalog", {})),

@@ -8,6 +8,7 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { customizationRequest, customizationTools } from "../../../agent/customizations.ts";
+import { runThreadTool, threadTools } from "../../../agent/thread-tools.ts";
 import {
   ACTS_ON_OWN_WORKSPACE,
   CALL_TOOL,
@@ -49,6 +50,16 @@ export function registerOmfpTools(pi: ExtensionAPI, host: ThreadHostContext): vo
         const { method, params } = customizationRequest(tool.name, args, host.init.workspaceId);
         const result = await callKernel(host, method, params);
         return textResult(JSON.stringify(result), { method });
+      },
+    });
+  for (const tool of threadTools)
+    pi.registerTool<(typeof tool)["parameters"]>({
+      ...tool,
+      async execute(_id, args) {
+        const result = await runThreadTool(tool.name, args, host.init.threadId, (method, params) =>
+          callKernel(host, method, params),
+        );
+        return textResult(JSON.stringify(result), result);
       },
     });
   pi.registerTool({

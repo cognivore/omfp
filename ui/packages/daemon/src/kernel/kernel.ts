@@ -580,13 +580,21 @@ export class Kernel implements KernelContext {
           this.index.upsertWorkspace(this.workspaces.dto(workspace));
         }
       },
-      move: (id, workspaceId, position) => {
+      move: (id, workspaceId, position, harness) => {
         const thread = this.threads.require(id);
         const target = this.workspaces.require(workspaceId);
         const source = thread.workspace;
-        thread.rebind(target);
-        thread.row.position = position;
-        this.#store.updateThread(thread.row);
+        const { row } = thread;
+        const grant =
+          harness === undefined || row.harness === undefined
+            ? {}
+            : { harness, journal: row.journal ?? row.harness.revision };
+        const moved = { ...row, ...grant, workspaceId, position };
+        // What can fail comes first: a refused move leaves the thread as it was.
+        const adapter = this.#agents.select(moved, target.path);
+        this.#store.moveThread(moved);
+        Object.assign(row, grant, { position });
+        thread.rebind(target, adapter);
         this.index.upsertThread(thread.summary());
         this.index.upsertWorkspace(this.workspaces.dto(source));
         if (target !== source) this.index.upsertWorkspace(this.workspaces.dto(target));

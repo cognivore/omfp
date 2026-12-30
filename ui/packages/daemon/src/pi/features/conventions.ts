@@ -40,6 +40,8 @@ function workspaceNote(context: AgentContext): string {
     "",
     "- `local://<name>` (with read, write and edit) is this thread's shared artifacts folder: plans, notes, reports to",
     "  hand subagents or keep for later; your subagents share it.",
+    "- When the user asks to rename or move a chat, use thread_rename or thread_move (this thread by default;",
+    "  thread_list shows the workspaces and their threads).",
     "- `omfp://docs` indexes omfp's docs for agents, one short page per topic (read it with read; open only the",
     "  topics you need).",
   ].join("\n");

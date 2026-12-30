@@ -95,6 +95,7 @@ const topics = new Map([
   ["side.toggle", "side panel canvas hide show toggle collapse split"],
   ["threads.collapse", "threads sidebar left column hide show toggle collapse"],
   ["threads.backlog", "queue backlog lagging slow falling behind enqueued messages rate pace"],
+  ["thread.move", "move chat thread to workspace project folder transfer relocate"],
   ["thread.tag", "tag label favourite favorite star bookmark mark chat"],
   ["thread.openWindow", "open chat new window tab side by side split second"],
   ["thread.untag", "untag remove tag label unfavourite unfavorite unstar"],
