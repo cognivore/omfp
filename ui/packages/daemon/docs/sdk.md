@@ -4,6 +4,7 @@ Hooks over the daemon for widgets and window modules. Types come with the module
 omfp://protocol/methods.
 
 AI-assisted updates to draft state by OpenAI Codex (GPT-6). Reasoning effort unavailable.
+AI-assisted update to `insertAtCaret` by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.
 
 ## The widget and its state
 
@@ -102,7 +103,8 @@ AI-assisted section by OpenAI Codex (GPT-6). Reasoning effort unavailable.
 | `useAnnounce()` | `announce(message)` for screen readers. |
 | `useConversationActions()` | `copy(threadId)`, `copyMessage(view)` and `export(threadId)` use Markdown. `copyText(message)` copies just the author’s text. `copyReference(threadId)` copies an OMFP reference. `copyLink(threadId)` and `copyMessageLink(threadId, index, message)` copy web links. Pass the saved message from the current transcript. |
 | `CopyButton` | An icon button that confirms a successful copy in place. Pass the `confirm` callback from `copy` as the last argument to `copyText`, `copyLink` or `copyMessageLink`. |
-| `ChatComposer` | The shared interactive composer element used by `omfp:composer` and custom/peer chats: live `KEYMAP_BINDINGS` (send, queue, newline, `Esc`, `i`, `Ctrl-c`/`u`, readline keys), modifier-held `Steer`/`Queue` preview, paste chips, attachments and touch/phone layout over a `Draft`. |
+| `ChatComposer` | The shared interactive composer element used by `omfp:composer` and custom/peer chats: live `KEYMAP_BINDINGS` (send, queue, newline, `Esc`, `i`, `Ctrl-c`/`u`, readline keys), modifier-held `Steer`/`Queue` preview, paste chips, attachments and touch/phone layout over a `Draft`. Pass `slot`, the window key the draft is kept in, so that dictation finds its caret. |
+| `insertAtCaret(host, slot, text)` | Puts `text` into the draft in `slot` (`draftKey(id)`, `DRAFT_MESSAGE`) at the caret of the `ChatComposer` with that `slot`, or over its selection, spaced from the words beside it. A composer in view takes the focus and undo takes the text back. One that is gone, hidden or read-only gets it through the draft, where its caret was left. |
 | `SendStatus` | Live status row above a composer (`waiting`, `sent`, `notice`, `reminder`). |
 | `AbortButton` | Responsive danger abort control (icon button when `short`, labelled button otherwise). |
 | `useUrlActions()` | `{ open(url), copy(url) }`. |

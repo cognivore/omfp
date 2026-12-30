@@ -10,7 +10,7 @@ import type { Subprocess } from "bun";
 const ELEMENT = "element-6066-11e4-a52e-4f735466cecf";
 
 /** WebDriver's code points of special keys (`sendKeys`). */
-export const Keys = { enter: "\uE007", escape: "\uE00C", arrowUp: "\uE013" } as const;
+export const Keys = { enter: "\uE007", escape: "\uE00C", arrowLeft: "\uE012", arrowUp: "\uE013" } as const;
 
 /** An element reference of a session. */
 export interface ElementRef {

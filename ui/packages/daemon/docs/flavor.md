@@ -88,7 +88,7 @@ installed, or when its recount of a crowded recording finds more than 8 speakers
 read (from `HF_TOKEN`, `OMFP_WHISPER_HF_TOKEN_FILE`, `rageveil show huggingface.co/doma@doma.dev/Big_Token_Doma`, or
 the HuggingFace cache). The local GPU server loads models on demand and unloads them after `idleUnloadSeconds` without
 a request, so an idle host holds no GPU or unified memory for voice. When opted in, the composer offers a mic button
-and `:dictate` command that transcribes speech into the current draft, and every workspace agent gets the
+and `:dictate` command that transcribes speech into the current draft at its caret, and every workspace agent gets the
 `transcribe_audio` tool, which attributes transcripts to speakers by default.
 
 ## Changing a flavor widget

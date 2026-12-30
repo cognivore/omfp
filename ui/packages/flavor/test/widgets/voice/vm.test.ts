@@ -1,13 +1,7 @@
 /** Unit tests for the Whisper MLX voice dictation view model and screen wake lock (UI-2170..UI-2172). */
 
 import { describe, expect, test } from "bun:test";
-import {
-  appendTranscript,
-  formatElapsed,
-  IDLE_VOICE,
-  voiceMicView,
-  voiceSupport,
-} from "../../../src/voice/window/vm.ts";
+import { formatElapsed, IDLE_VOICE, voiceMicView, voiceSupport } from "../../../src/voice/window/vm.ts";
 import { holdScreenAwake } from "../../../src/voice/window/wake-lock.ts";
 
 describe("voice dictation view model", () => {
@@ -32,12 +26,7 @@ describe("voice dictation view model", () => {
   });
 
   // spec: UI-2171
-  test("appends transcribed text cleanly to drafts and formats elapsed time", () => {
-    expect(appendTranscript("", "  hello world  ")).toBe("hello world");
-    expect(appendTranscript("Check this:", "hello world")).toBe("Check this: hello world");
-    expect(appendTranscript("Line one\n", "line two")).toBe("Line one\nline two");
-    expect(appendTranscript("Existing", "   ")).toBe("Existing");
-
+  test("formats elapsed time", () => {
     expect(formatElapsed(0)).toBe("0:00");
     expect(formatElapsed(4_900)).toBe("0:04");
     expect(formatElapsed(65_000)).toBe("1:05");

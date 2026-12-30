@@ -42,15 +42,6 @@ export function voiceMicView(target: VoiceTarget, state: VoiceState, support: Vo
   return { kind: "start" };
 }
 
-/** Appends a freshly transcribed snippet cleanly to an existing draft string. */
-export function appendTranscript(existing: string, transcript: string): string {
-  const spoken = transcript.trim();
-  if (spoken === "") return existing;
-  if (existing === "") return spoken;
-  const separator = /\s$/.test(existing) ? "" : " ";
-  return `${existing}${separator}${spoken}`;
-}
-
 /** Formats elapsed recording milliseconds as `M:SS`. */
 export function formatElapsed(ms: number): string {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000));

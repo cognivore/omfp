@@ -1,4 +1,4 @@
-/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2171). */
+/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2171, UI-2175). */
 
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
@@ -19,8 +19,12 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
   const client = new FakeClient();
   const base = testHost(client);
   client.connected();
-  client.index({ threads: [thread("t1", "Voice dictation", "w1")], workspaces: [workspace("w1")] });
+  client.index({
+    threads: [thread("t1", "Voice dictation", "w1"), thread("t2", "Another chat", "w1")],
+    workspaces: [workspace("w1")],
+  });
   client.thread("t1", []);
+  client.thread("t2", []);
   base.host.window.set(SELECTED_THREAD, "t1");
   base.flush();
 
@@ -95,8 +99,43 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
   };
 }
 
-// spec: UI-2170, UI-2171
-test("records audio, transcribes via async voice.job_start + voice.job_poll, and appends text into the thread draft", async () => {
+const CLIP: RecordedAudio = { audioBase64: Buffer.from("clip").toString("base64"), mimeType: "audio/webm" };
+
+function said(text: string): NonNullable<VoiceJobSnapshot["result"]> {
+  return {
+    model: DEFAULT_WHISPER_MODEL,
+    diarized: false,
+    format: "text",
+    text,
+    formatted: text,
+    durationSeconds: 1,
+    segments: [{ start: 0, end: 1, text }],
+  };
+}
+
+const press = (testId: string) =>
+  act(async () => {
+    screen.getByTestId(testId).focus();
+    fireEvent.click(screen.getByTestId(testId));
+  });
+
+/** The caret, or the selection up to `end`, put into the composer's field as a click there does. */
+function caretAt(start: number, end = start): void {
+  act(() => {
+    const input = screen.getByTestId("composer-input") as HTMLTextAreaElement;
+    input.focus();
+    input.setSelectionRange(start, end);
+  });
+}
+
+/** What has the focus and where its caret is. */
+function focus(): readonly unknown[] {
+  const active = document.activeElement as HTMLTextAreaElement | null;
+  return [active?.getAttribute("data-testid"), active?.selectionStart, active?.selectionEnd];
+}
+
+// spec: UI-2170, UI-2171, UI-2175
+test("records audio, transcribes via async voice.job_start + voice.job_poll, and puts the text into the thread draft", async () => {
   const f = setup({
     clip: { audioBase64: Buffer.from("opus-clip").toString("base64"), mimeType: "audio/webm;codecs=opus" },
   });
@@ -252,6 +291,70 @@ test("dictates into a new draft thread and registers the :dictate command", asyn
       segments: [{ start: 0, end: 1.4, text: "Draft dictated on MacBook" }],
     });
     expect(f.base.host.window.get(DRAFT_MESSAGE).text).toBe("Draft dictated on MacBook");
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2175
+test("a transcript goes in at the caret of the chat's composer, and the next one after it", async () => {
+  const f = setup({ clip: CLIP });
+  try {
+    const { window } = f.base.host;
+    act(() => window.set(draftKey("t1"), { text: "Please check the tests", images: [], pastes: [] }));
+    caretAt("Please ".length);
+    await press("voice-mic");
+    await press("voice-stop");
+    await f.resolveTranscribe(said("carefully"));
+    expect(window.get(draftKey("t1")).text).toBe("Please carefully check the tests");
+    expect(focus()).toEqual(["composer-input", "Please carefully".length, "Please carefully".length]);
+
+    f.resetTranscribe();
+    await press("voice-mic");
+    await press("voice-stop");
+    await f.resolveTranscribe(said("and slowly"));
+    expect(window.get(draftKey("t1")).text).toBe("Please carefully and slowly check the tests");
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2175
+test("a chat left while Whisper works gets its transcript where its caret was", async () => {
+  const f = setup({ clip: CLIP });
+  try {
+    const { window } = f.base.host;
+    act(() => window.set(draftKey("t1"), { text: "Please check the tests", images: [], pastes: [] }));
+    caretAt("Please ".length);
+    await press("voice-mic");
+    await press("voice-stop");
+    act(() => window.set(SELECTED_THREAD, "t2"));
+    await f.resolveTranscribe(said("carefully"));
+    expect([window.get(draftKey("t1")).text, window.get(draftKey("t2")).text]).toEqual([
+      "Please carefully check the tests",
+      "",
+    ]);
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2175
+test("a transcript goes in at the caret of a new chat's message", async () => {
+  const f = setup({ clip: CLIP });
+  try {
+    const { window } = f.base.host;
+    act(() => {
+      window.set(SELECTED_THREAD, undefined);
+      window.set(DRAFT_THREAD, { workspaceId: "w1" });
+      window.set(DRAFT_MESSAGE, { text: "Please check the tests", images: [], pastes: [] });
+    });
+    caretAt("Please check ".length, "Please check the".length);
+    await press("voice-mic");
+    await press("voice-mic");
+    await f.resolveTranscribe(said("all"));
+    expect(window.get(DRAFT_MESSAGE).text).toBe("Please check all tests");
+    expect(focus()).toEqual(["composer-input", "Please check all".length, "Please check all".length]);
   } finally {
     f.dispose();
   }

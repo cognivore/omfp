@@ -141,9 +141,8 @@ export function applyEdit(draft: Draft, next: string, caret = next.length): Edit
   return splice(draft, prefix, previous.length - suffix, next.slice(prefix, next.length - suffix));
 }
 
-/** `inserted` in place of `[start, end)` of the draft's text, widened over every token it cuts; an insertion inside
- * a token goes after it. Pastes whose token went are dropped. */
-function splice(draft: Draft, from: number, to: number, inserted: string): Edited {
+/** `[from, to)` of the draft's text widened over every token it cuts; a caret inside a token goes after it. */
+export function aroundTokens(draft: Draft, from: number, to: number): { readonly start: number; readonly end: number } {
   let start = from;
   let end = to;
   for (const span of tokenSpans(draft.text, draft.pastes)) {
@@ -157,6 +156,13 @@ function splice(draft: Draft, from: number, to: number, inserted: string): Edite
       end = Math.max(end, span.end);
     }
   }
+  return { start, end };
+}
+
+/** `inserted` in place of `[from, to)` of the draft's text, {@link aroundTokens}. Pastes whose token went are
+ * dropped. */
+function splice(draft: Draft, from: number, to: number, inserted: string): Edited {
+  const { start, end } = aroundTokens(draft, from, to);
   const text = draft.text.slice(0, start) + inserted + draft.text.slice(end);
   return { draft: { ...draft, text, pastes: keptPastes(text, draft.pastes) }, caret: start + inserted.length };
 }

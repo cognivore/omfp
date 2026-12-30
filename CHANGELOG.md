@@ -16,6 +16,7 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 *AI-assisted context menu notes by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
 *AI-assisted speaker diarization notes by Claude (claude-fable-5-2). Reasoning effort max.*
 *AI-assisted hidden chat fix note by Claude (Fable 5.2, `claude-fable-5-2`). Reasoning effort 80.*
+*AI-assisted dictation fix note by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 
 ### Added
 
@@ -210,6 +211,10 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Fixed
 
+- Dictated text goes in at the caret of the message box, or over the selected text, instead of at the end of the
+  message, and undo takes it back. You can open another chat while Whisper works: the words still go where you left the
+  caret. Widgets with a message box of their own get the same with `insertAtCaret` and the `slot` of `ChatComposer`
+  (`omfp/sdk`).
 - A Pi thread moved to another workspace keeps its conversation instead of starting with an empty one.
 - A long chat read far above its end no longer turns into `Widget omfp:chat failed` (React error #185) when it is
   hidden, as on a phone by switching to **Side** after a change of view or tab. Messages out of sight keep the

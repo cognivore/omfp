@@ -2,7 +2,7 @@
  * The shared interactive composer element (`ChatComposer`) used by OMFP's built-in chats and by custom/peer chat
  * widgets: one keymap-driven `<form className="omfp-composer">` with live `KEYMAP_BINDINGS` (Enter, Queue, Newline,
  * Esc, `i`, `Ctrl-c`, `u`, readline editing), modifier-held `Steer`/`Queue` preview, touch/phone/tight-width layout,
- * attachments, paste chips, and delivery status.
+ * attachments, paste chips, and delivery status; and {@link insertAtCaret}, which dictation writes through (UI-2175).
  */
 
 import { threadLinkUrl } from "@omfp/core";
@@ -30,6 +30,7 @@ import {
   type SyntheticEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   useSyncExternalStore,
@@ -52,6 +53,7 @@ import {
   type SendMode,
   sendMode,
 } from "../vm/composer.ts";
+import { dictation } from "../vm/dictation.ts";
 import { parseChatLink } from "../vm/launch.ts";
 import {
   applyEdit,
@@ -66,10 +68,11 @@ import {
 import { useClock } from "./clock.ts";
 import { presetOf, SCOPE_ATTRIBUTE, scopesAt } from "./commands.ts";
 import { useAnnounce, useCommand, useWindowState } from "./hooks.ts";
-import { useHost } from "./host.tsx";
+import { type OmfpHost, useHost } from "./host.tsx";
 import { type Draft, EMPTY_DRAFT, FRAME_LAYOUT, KEYMAP_BINDINGS } from "./keys.ts";
-import { useLineKeys } from "./line-keys.ts";
+import { replaceLineEdit, useLineKeys } from "./line-keys.ts";
 import { useTouchTyping } from "./touch.ts";
+import { type WindowKey, type WindowStore, windowKey } from "./window-store.ts";
 
 const text = strings.chat.composer;
 
@@ -531,6 +534,8 @@ interface ActiveKey {
 
 interface ComposerCommandTarget {
   readonly input: () => HTMLTextAreaElement | null;
+  /** Whether it edits the draft kept in `slot` of `window`. */
+  readonly edits: (window: WindowStore, slot: WindowKey<Draft>) => boolean;
   readonly onChange: (value: string) => void;
   readonly send: (mode: SendMode) => void;
   readonly leave: () => void;
@@ -555,14 +560,17 @@ function focusedComposerTarget(): ComposerCommandTarget | undefined {
 
 /**
  * The composer target for global normal-mode commands (`composer.focus`, `composer.restore`): the focused composer,
- * else a visible composer in the same pane/view as focus, else the most recently mounted visible composer.
+ * else a visible composer in the same pane/view as focus, else the most recently mounted visible composer. Only those
+ * `wanted`, for {@link insertAtCaret}.
  */
-function visibleComposerTarget(): ComposerCommandTarget | undefined {
+function visibleComposerTarget(
+  wanted: (target: ComposerCommandTarget) => boolean = () => true,
+): ComposerCommandTarget | undefined {
   const focused = focusedComposerTarget();
-  if (focused !== undefined) return focused;
+  if (focused !== undefined && wanted(focused)) return focused;
   const visible = [...composerTargets].reverse().filter((target) => {
     const input = target.input();
-    return input !== null && isElementVisible(input);
+    return input !== null && wanted(target) && isElementVisible(input);
   });
   if (visible.length <= 1) return visible[0];
   const active = document.activeElement instanceof Element ? document.activeElement : null;
@@ -577,6 +585,51 @@ function visibleComposerTarget(): ComposerCommandTarget | undefined {
     }
   }
   return visible[0];
+}
+
+/** Where the caret was in `text` when its composer last lost the focus. In any other text it means nothing. */
+interface KeptCaret {
+  readonly text: string;
+  readonly start: number;
+  readonly end: number;
+}
+
+const keptCaretKey = (slot: WindowKey<Draft>) => windowKey<KeptCaret | undefined>(`caret/${slot.name}`, undefined);
+
+/**
+ * Puts `spoken` into the draft kept in `slot`, over the selection or at the caret of its composer, spaced from the words
+ * beside it (UI-2175). The composer shown takes the focus and the text as if typed, so undo takes it back. One that
+ * cannot be typed in now — gone with its chat, hidden, read-only while its message is on its way, behind a dialog, or
+ * on a touch screen, where the focus would raise the keyboard — gets it through the draft, where its caret was left.
+ */
+export function insertAtCaret({ window }: OmfpHost, slot: WindowKey<Draft>, spoken: string): void {
+  const draft = window.get(slot);
+  const target = visibleComposerTarget((composer) => composer.edits(window, slot));
+  const field = target?.input() ?? null;
+  // A field still showing the text before the latest change is no guide to it.
+  const input = field?.value === draft.text ? field : null;
+  const kept = window.get(keptCaretKey(slot));
+  const end = draft.text.length;
+  const selection =
+    input !== null && input === document.activeElement
+      ? { start: input.selectionStart, end: input.selectionEnd }
+      : kept?.text === draft.text
+        ? kept
+        : { start: end, end };
+  const edit = dictation(draft, selection, spoken);
+  if (edit === undefined) return;
+  if (target !== undefined && input !== null && !input.readOnly) {
+    if (!target.touch()) input.focus();
+    // Typed where the focus is, which a dialog may have kept.
+    if (input === document.activeElement) {
+      replaceLineEdit(input, edit, target.onChange);
+      input.setSelectionRange(edit.caret, edit.caret);
+      return;
+    }
+  }
+  const text = draft.text.slice(0, edit.from) + edit.insert + draft.text.slice(edit.to);
+  window.set(slot, applyEdit(draft, text, edit.from + edit.insert.length).draft);
+  window.set(keptCaretKey(slot), { text, start: edit.caret, end: edit.caret });
 }
 
 function recordComposerKey(input: HTMLTextAreaElement, activeKey: ActiveKey): void {
@@ -834,6 +887,8 @@ export interface ChatComposerProps {
   readonly draft: Draft;
   /** Update the draft. */
   readonly onDraftChange: SetDraft;
+  /** The window key `draft` is kept in, so {@link insertAtCaret} finds this composer's caret. */
+  readonly slot?: WindowKey<Draft>;
   /** Send or queue the draft (`"prompt"`, `"steer"`, or `"follow-up"`). */
   readonly onSend: (mode: SendMode) => void;
   /** Whether the agent is working (enables Steer/Queue send modes and live queue-modifier preview). */
@@ -928,6 +983,7 @@ export interface ChatComposerProps {
 export function ChatComposer({
   draft,
   onDraftChange,
+  slot,
   onSend,
   busy = false,
   supportsSteer = true,
@@ -1057,6 +1113,7 @@ export function ChatComposer({
   useLineKeys(inputRef, typed, draft.pastes, onLineStep);
 
   const latest = useRef({
+    slot,
     draft,
     cleared,
     onChange: pastes.onChange,
@@ -1072,6 +1129,7 @@ export function ChatComposer({
     enableInterrupt,
   });
   latest.current = {
+    slot,
     draft,
     cleared,
     onChange: pastes.onChange,
@@ -1091,9 +1149,26 @@ export function ChatComposer({
   const abortLatest = useCallback(() => latest.current.onAbort?.(), []);
   const attachLatest = useCallback((files: readonly File[]) => latest.current.onAttach?.(files), []);
 
+  const keepCaret = useCallback(() => {
+    const input = inputRef.current;
+    const { slot } = latest.current;
+    if (input !== null && slot !== undefined) {
+      const { value, selectionStart, selectionEnd } = input;
+      host.window.set(keptCaretKey(slot), { text: value, start: selectionStart, end: selectionEnd });
+    }
+  }, [host.window, inputRef]);
+  // A field removed with the focus in it, as when keys switch the chat, hears no blur.
+  useLayoutEffect(
+    () => () => {
+      if (inputRef.current === document.activeElement) keepCaret();
+    },
+    [inputRef, keepCaret],
+  );
+
   useEffect(() => {
     const target: ComposerCommandTarget = {
       input: () => inputRef.current,
+      edits: (window, kept) => window === host.window && latest.current.slot?.name === kept.name,
       onChange: (value) => latest.current.onChange(value),
       send: (chosen) => latest.current.onSend(chosen),
       leave: () => latest.current.leave(),
@@ -1109,7 +1184,7 @@ export function ChatComposer({
     return () => {
       composerTargets.delete(target);
     };
-  }, [inputRef, enableInterrupt]);
+  }, [host.window, inputRef, enableInterrupt]);
 
   useCommand({
     id: "composer.focus",
@@ -1274,6 +1349,7 @@ export function ChatComposer({
         onFocusChange?.(true);
       }}
       onBlur={() => {
+        keepCaret();
         setQueueHeld(false);
         setInsert(false);
         onFocusChange?.(false);

@@ -508,6 +508,7 @@ function DraftComposer({ draft, launch }: { draft: DraftThread; launch: () => vo
   };
   return (
     <ChatComposer
+      slot={DRAFT_MESSAGE}
       draft={message}
       onDraftChange={setMessage}
       onSend={send}
@@ -1027,6 +1028,7 @@ export const Composer = memo(function Composer({
 
   return (
     <ChatComposer
+      slot={draftKey(threadId)}
       draft={draft}
       onDraftChange={setDraft}
       onSend={send}

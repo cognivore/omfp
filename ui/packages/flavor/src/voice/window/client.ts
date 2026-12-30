@@ -1,8 +1,8 @@
 /**
- * Window-side dictation controller (UI-2170..UI-2172): coordinates microphone recording, streams captured audio via
- * async chunked `voice.job_*` RPCs (`user.call`, keeping every call well under the 10-second user-host deadline),
- * and inserts the resulting Whisper transcript into the target composer's draft (`draftKey(threadId)` or
- * `DRAFT_MESSAGE`).
+ * Window-side dictation controller (UI-2170..UI-2172, UI-2175): coordinates microphone recording, streams captured
+ * audio via async chunked `voice.job_*` RPCs (`user.call`, keeping every call well under the 10-second user-host
+ * deadline), and inserts the resulting Whisper transcript at the caret of the target composer, whose draft is
+ * `draftKey(threadId)` or `DRAFT_MESSAGE`.
  */
 
 import {
@@ -11,14 +11,14 @@ import {
   daemonMessage,
   draftKey,
   errorMessage,
-  FOCUS_COMPOSER,
+  insertAtCaret,
   type OmfpHost,
   reportError,
 } from "omfp/sdk";
 import type { TranscribeResult, VoiceJobSnapshot } from "../types.ts";
 import type { VoiceMedia, VoiceRecording } from "./media.ts";
 import { text } from "./strings.ts";
-import { appendTranscript, IDLE_VOICE, type VoiceState, type VoiceSupport, type VoiceTarget } from "./vm.ts";
+import { IDLE_VOICE, type VoiceState, type VoiceSupport, type VoiceTarget } from "./vm.ts";
 
 /** Base64 character threshold (~1.5 MiB raw bytes, aligned to multiples of 4) above which audio is chunked. */
 const BASE64_CHUNK_CHARS = 2 * 1024 * 1024;
@@ -108,7 +108,7 @@ export class VoiceClient {
     }
   }
 
-  /** Stops the active recording, sends it to the pooled GPU Whisper backend, and appends text to the draft. */
+  /** Stops the active recording, sends it to the pooled GPU Whisper backend, and inserts its text at the caret. */
   async stopAndTranscribe(): Promise<void> {
     if (this.#state.kind !== "recording" || this.#recording === undefined) return;
     const { target } = this.#state;
@@ -133,7 +133,7 @@ export class VoiceClient {
         return;
       }
 
-      this.#insertIntoDraft(target, spoken);
+      insertAtCaret(this.#host, target === "draft" ? DRAFT_MESSAGE : draftKey(target), spoken);
       this.#set(IDLE_VOICE);
     } catch (error) {
       if (this.#generation !== gen) return;
@@ -237,18 +237,6 @@ export class VoiceClient {
   dispose(): void {
     this.cancel();
     this.#listeners.clear();
-  }
-
-  #insertIntoDraft(target: VoiceTarget, spoken: string): void {
-    const key = target === "draft" ? DRAFT_MESSAGE : draftKey(target);
-    const current = this.#host.window.get(key);
-    this.#host.window.set(key, {
-      ...current,
-      text: appendTranscript(current.text, spoken),
-    });
-    if (target !== "draft") {
-      this.#host.window.set(FOCUS_COMPOSER, target);
-    }
   }
 
   #set(next: VoiceState): void {
