@@ -289,6 +289,84 @@ describe("WhisperMlxBackend platform/GPU enforcement and local discovery", () =>
     });
   });
 
+  // spec: DMN-2121
+  test("reads the worker's own GPU probe on a Linux CUDA host before any local server runs", async () => {
+    const dir = makeTempDir("omfp-whisper-probe-");
+    // The worker prints the GPU's fields at the top level (`--probe-gpu` in whisper_mlx_worker.py).
+    const probeWorker = (report: Record<string, unknown>): string => {
+      const file = join(dir, `probe-${String(report.backend)}.ts`);
+      writeFileSync(
+        file,
+        `
+        if (!process.argv.slice(2).includes("--probe-gpu")) process.exit(2);
+        console.log(JSON.stringify(${JSON.stringify(report)}));
+        `,
+      );
+      return file;
+    };
+
+    const cuda = new WhisperMlxBackend(
+      { python: process.execPath },
+      {
+        platform: "linux",
+        arch: "x64",
+        home: makeTempDir("probe-home-"),
+        env: {},
+        workerScript: probeWorker({
+          available: true,
+          backend: "cuda",
+          name: "NVIDIA GeForce RTX 2070 SUPER",
+          vramMb: 8192,
+          computeCapability: "7.5",
+          platform: "linux",
+          arch: "x86_64",
+          model: "large-v3",
+          diarizationModel: DEFAULT_DIARIZATION_MODEL,
+          diarizationReady: true,
+        }),
+      },
+    );
+    disposables.push(cuda);
+    expect(await cuda.status()).toMatchObject({
+      mode: "local-server",
+      ready: true,
+      localReady: true,
+      backend: "cuda",
+      gpu: {
+        available: true,
+        backend: "cuda",
+        name: "NVIDIA GeForce RTX 2070 SUPER",
+        vramMb: 8192,
+        computeCapability: "7.5",
+      },
+      diarizationReady: true,
+    });
+
+    const cpuOnly = new WhisperMlxBackend(
+      { python: process.execPath },
+      {
+        platform: "linux",
+        arch: "x64",
+        home: makeTempDir("probe-home-"),
+        env: {},
+        workerScript: probeWorker({
+          available: false,
+          backend: "none",
+          name: "No supported GPU detected",
+          platform: "linux",
+          arch: "x86_64",
+          model: "large-v3",
+          diarizationModel: DEFAULT_DIARIZATION_MODEL,
+          diarizationReady: false,
+        }),
+      },
+    );
+    disposables.push(cpuOnly);
+    const cpuStatus = await cpuOnly.status();
+    expect(cpuStatus).toMatchObject({ mode: "unavailable", ready: false, localReady: false, backend: "none" });
+    expect(cpuStatus.reason).toContain("CPU-only");
+  });
+
   // spec: DMN-2123, DMN-2124
   test("remote GPU HTTP endpoint authenticates with bearer token and uploads workspace audio bytes", async () => {
     const dir = makeTempDir("omfp-whisper-remote-");

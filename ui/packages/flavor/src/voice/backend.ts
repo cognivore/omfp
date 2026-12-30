@@ -323,11 +323,42 @@ interface ManagedServer {
   readonly proc: ReturnType<typeof Bun.spawn>;
 }
 
-interface CachedProbe {
-  readonly python: string;
-  readonly checkedAt: number;
+/** What a worker's `--probe-gpu` established about this host. */
+interface LocalProbe {
   readonly gpu: VoiceGpuInfo;
   readonly diarizationReady?: boolean;
+}
+
+interface CachedProbe extends LocalProbe {
+  readonly python: string;
+  readonly checkedAt: number;
+}
+
+/**
+ * Reads the JSON object `whisper_mlx_worker.py --probe-gpu` prints: the GPU's fields at its top level
+ * (`available`, `backend`, `name`, optional `vramMb` and `computeCapability`), then `diarizationReady`.
+ * Anything that is not such an object yields `undefined`.
+ */
+function parseLocalProbe(raw: unknown): LocalProbe | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return undefined;
+  const report = raw as Record<string, unknown>;
+  if (typeof report.available !== "boolean" || typeof report.backend !== "string") return undefined;
+  const backend: VoiceGpuBackend =
+    report.backend === "mlx" || report.backend === "cuda" || report.backend === "rocm" ? report.backend : "none";
+  const gpu: VoiceGpuInfo = {
+    available: report.available && backend !== "none",
+    backend,
+    name: typeof report.name === "string" && report.name !== "" ? report.name : backend,
+    ...(typeof report.vramMb === "number" ? { vramMb: report.vramMb } : {}),
+    ...(typeof report.computeCapability === "string" && report.computeCapability !== ""
+      ? { computeCapability: report.computeCapability }
+      : {}),
+    ...(typeof report.reason === "string" && report.reason !== "" ? { reason: report.reason } : {}),
+  };
+  return {
+    gpu,
+    ...(typeof report.diarizationReady === "boolean" ? { diarizationReady: report.diarizationReady } : {}),
+  };
 }
 
 /** Runs Whisper transcription & optional pyannote diarization on a local GPU or direct HTTP worker. */
@@ -471,10 +502,7 @@ export class WhisperMlxBackend {
   }
 
   /** Detects whether this host has a usable local GPU (Apple Silicon MLX, NVIDIA CUDA, or AMD ROCm). */
-  private async probeLocalGpu(
-    python: string,
-    signal?: AbortSignal,
-  ): Promise<{ gpu: VoiceGpuInfo; diarizationReady?: boolean }> {
+  private async probeLocalGpu(python: string, signal?: AbortSignal): Promise<LocalProbe> {
     if (this.injectedGpu !== undefined) {
       return {
         gpu: this.injectedGpu,
@@ -484,12 +512,7 @@ export class WhisperMlxBackend {
 
     const now = Date.now();
     if (this.probeCache && this.probeCache.python === python && now - this.probeCache.checkedAt < GPU_PROBE_TTL_MS) {
-      return {
-        gpu: this.probeCache.gpu,
-        ...(this.probeCache.diarizationReady !== undefined
-          ? { diarizationReady: this.probeCache.diarizationReady }
-          : {}),
-      };
+      return this.probeCache;
     }
 
     // Apple Silicon MacBooks always provide MLX Metal GPU; still probe when using the real Python worker to pick up
@@ -515,35 +538,10 @@ export class WhisperMlxBackend {
       );
       const [stdout, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
       if (code === 0 && stdout.trim() !== "") {
-        const parsed = JSON.parse(stdout.trim()) as {
-          gpu?: Record<string, unknown>;
-          diarizationReady?: unknown;
-        };
-        const rawGpu = parsed.gpu;
-        if (rawGpu && typeof rawGpu === "object") {
-          const rawBackend = rawGpu.backend;
-          const backend: VoiceGpuBackend =
-            rawBackend === "mlx" || rawBackend === "cuda" || rawBackend === "rocm" || rawBackend === "none"
-              ? rawBackend
-              : "none";
-          const gpu: VoiceGpuInfo = {
-            available: rawGpu.available === true && backend !== "none",
-            backend,
-            name: typeof rawGpu.name === "string" && rawGpu.name !== "" ? rawGpu.name : backend,
-            ...(typeof rawGpu.vramMb === "number" ? { vramMb: rawGpu.vramMb } : {}),
-            ...(typeof rawGpu.computeCapability === "string" && rawGpu.computeCapability !== ""
-              ? { computeCapability: rawGpu.computeCapability }
-              : {}),
-            ...(typeof rawGpu.reason === "string" && rawGpu.reason !== "" ? { reason: rawGpu.reason } : {}),
-          };
-          const diarizationReady = typeof parsed.diarizationReady === "boolean" ? parsed.diarizationReady : undefined;
-          this.probeCache = {
-            python,
-            checkedAt: now,
-            gpu,
-            ...(diarizationReady !== undefined ? { diarizationReady } : {}),
-          };
-          return { gpu, ...(diarizationReady !== undefined ? { diarizationReady } : {}) };
+        const probe = parseLocalProbe(JSON.parse(stdout.trim()));
+        if (probe !== undefined) {
+          this.probeCache = { ...probe, python, checkedAt: now };
+          return probe;
         }
       }
     } catch {
