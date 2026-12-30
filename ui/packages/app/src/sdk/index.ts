@@ -417,6 +417,7 @@ export {
   useCurrentWorkspaceId,
   useDraftComposer,
   usePromptReminder,
+  usePromptReview,
   useReportError,
   useReportSuccess,
   useThreadActions,
