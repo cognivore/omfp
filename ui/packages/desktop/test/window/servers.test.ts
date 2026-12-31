@@ -15,8 +15,19 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { join } from "node:path";
 import type { Subprocess } from "bun";
 import { type Daemon, startDaemon } from "../../../daemon/src/kernel/daemon.ts";
-import { savedServersFile } from "../../src/shell/servers.ts";
-import { type Cdp, cdp, isolated, LINUX, onVirtualDisplay, shellCommand, temporary, until, WEB } from "./harness.ts";
+import { readSavedServers, savedServersFile } from "../../src/shell/servers.ts";
+import {
+  type Cdp,
+  CdpClosed,
+  cdp,
+  isolated,
+  LINUX,
+  onVirtualDisplay,
+  shellCommand,
+  temporary,
+  until,
+  WEB,
+} from "./harness.ts";
 
 onVirtualDisplay();
 
@@ -38,8 +49,24 @@ let devtoolsPort: number;
 let shell: Subprocess;
 
 async function listTargets(): Promise<TargetInfo[]> {
-  const res = await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`);
-  return (await res.json()) as TargetInfo[];
+  const res = await fetch(`http://127.0.0.1:${devtoolsPort}/json/list`, { signal: AbortSignal.timeout(5_000) });
+  if (!res.ok) throw new Error(`DevTools target discovery returned HTTP ${res.status}`);
+  const targets: unknown = await res.json();
+  if (!Array.isArray(targets)) throw new Error("Expected the DevTools target list to be an array");
+  return targets.map((target): TargetInfo => {
+    const { id, type, title, url, webSocketDebuggerUrl } = target ?? {};
+    if (
+      typeof id !== "string" ||
+      !id ||
+      typeof type !== "string" ||
+      typeof title !== "string" ||
+      typeof url !== "string" ||
+      typeof webSocketDebuggerUrl !== "string"
+    ) {
+      throw new Error("Cannot identify a DevTools target or verify that the picker closed");
+    }
+    return { id, type, title, url, webSocketDebuggerUrl };
+  });
 }
 
 async function openTarget(
@@ -54,6 +81,34 @@ async function openTarget(
   );
   const client = await cdp(target.webSocketDebuggerUrl);
   return { target, client };
+}
+
+// Selecting a server closes this picker. Electron can destroy it before the click reply
+// reaches DevTools. In either order require this target to disappear, then check the new UI.
+async function selectServer(
+  picker: Awaited<ReturnType<typeof openTarget>>,
+  name: string,
+  mode: "switch" | "window" = "switch",
+): Promise<void> {
+  try {
+    await picker.client.evaluate(`(() => {
+      const row = [...document.querySelectorAll(".row")].find((r) => r.dataset.name === ${JSON.stringify(name)});
+      const control = ${mode === "window"} ? [...row.querySelectorAll("button")].find((b) => b.textContent === "New window") : row;
+      control.click();
+    })()`);
+  } catch (error) {
+    if (
+      !(error instanceof CdpClosed) ||
+      error.operation !== "Runtime.evaluate" ||
+      ![1000, 1001, 1006].includes(error.code)
+    ) {
+      throw error;
+    }
+  }
+  await until(
+    `picker closed after choosing ${name}`,
+    async () => !(await listTargets()).some((t) => t.id === picker.target.id),
+  );
 }
 
 beforeAll(async () => {
@@ -78,6 +133,9 @@ beforeAll(async () => {
   });
   baseA = daemonA.url.replace(/^ws:/, "http:").replace(/api\/ws$/, "");
   baseB = daemonB.url.replace(/^ws:/, "http:").replace(/api\/ws$/, "");
+  // The picker really probes these aliases. Keep even the fallback requests on loopback.
+  const betaAlias = new URL("beta-alias/", baseB).href;
+  const gamma = new URL("gamma-handoff/", baseB).href;
 
   // Write Desktop's configDir (<home>/.config/omfp) with buddy.json + handoffs.json.
   const configDir = join(home.path, ".config", "omfp");
@@ -92,7 +150,7 @@ beforeAll(async () => {
         {
           name: "BetaPeer",
           url: baseB,
-          publicUrl: "https://beta.example.test",
+          publicUrl: betaAlias,
           tokenFile: tokenBFile,
         },
       ],
@@ -104,8 +162,8 @@ beforeAll(async () => {
       version: 1,
       node: "AlphaBox",
       links: [
-        { node: "BetaPeer", origin: "https://beta.example.test", token: "scoped-not-owner" },
-        { node: "GammaHandoff", origin: "https://gamma.example.test", token: "scoped-2" },
+        { node: "BetaPeer", origin: betaAlias, token: "scoped-not-owner" },
+        { node: "GammaHandoff", origin: gamma, token: "scoped-2" },
       ],
     }),
   );
@@ -119,8 +177,8 @@ beforeAll(async () => {
     ),
     {
       env: isolated(home.path),
-      stdout: "pipe",
-      stderr: "pipe",
+      stdout: "ignore",
+      stderr: "ignore",
     },
   );
   const active = join(dataDir, "electron", "DevToolsActivePort");
@@ -201,17 +259,17 @@ test("desktop native server switcher discovers peers, switches daemons, opens ne
     expect(statSync(savedServersFile(dataDir)).mode & 0o777).toBe(0o600);
 
     // 4. Click BetaPeer to switch the current window from daemon A to daemon B.
-    await picker1.client.evaluate(
-      `[...document.querySelectorAll(".row")].find((r) => r.dataset.name === "BetaPeer")?.click()`,
-    );
+    await selectServer(picker1, "BetaPeer");
   } finally {
     picker1.client.close();
   }
 
   // 5. Verify the window navigated to daemon B, authenticated via tokenFile, and kept desktop bridge active.
-  const mainB = await openTarget("daemon B window", (t) => t.url.startsWith(baseB));
+  const mainB = await openTarget("daemon B window", (t) => t.id === mainA.target.id && t.url.startsWith(baseB));
   try {
-    const stateB = await until("daemon B shell ready", async () => {
+    // DevTools can list the pending URL while the renderer still serves A's document.
+    const originB = new URL(baseB).origin;
+    const stateB = await until("daemon B shell ready on its own origin", async () => {
       const state = await mainB.client.evaluate<{
         ready: boolean;
         servers: string;
@@ -223,7 +281,9 @@ test("desktop native server switcher discovers peers, switches daemons, opens ne
         desktop: window.omfpDesktop ?? null,
         origin: location.origin,
       })`);
-      return state.ready && state.servers === "function" && state.desktop !== null ? state : false;
+      return state.origin === originB && state.ready && state.servers === "function" && state.desktop !== null
+        ? state
+        : false;
     });
     expect(stateB.origin).toBe(new URL(baseB).origin);
 
@@ -252,25 +312,20 @@ test("desktop native server switcher discovers peers, switches daemons, opens ne
         `[...document.querySelectorAll(".row")].some((r) => r.dataset.name === "AlphaSaved")`,
       );
     });
-    await picker2.client.evaluate(`(() => {
-      const row = [...document.querySelectorAll(".row")].find((r) => r.dataset.name === "AlphaSaved");
-      const btn = [...(row?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "New window");
-      btn?.click();
-    })()`);
+    const existing = new Set((await listTargets()).map((t) => t.id));
+    await selectServer(picker2, "AlphaSaved", "window");
+    await until("a new daemon A window alongside the same daemon B window", async () => {
+      const targets = await listTargets();
+      const hasA = targets.some((t) => t.type === "page" && !existing.has(t.id) && t.url.startsWith(baseA));
+      const hasB = targets.some((t) => t.type === "page" && t.id === mainB.target.id && t.url.startsWith(baseB));
+      return hasA && hasB;
+    });
   } finally {
     picker2.client.close();
   }
 
-  // Verify BOTH daemon B and daemon A windows now exist simultaneously!
-  await until("both daemon A and daemon B windows open", async () => {
-    const targets = await listTargets();
-    const hasA = targets.some((t) => t.type === "page" && t.url.startsWith(baseA));
-    const hasB = targets.some((t) => t.type === "page" && t.url.startsWith(baseB));
-    return hasA && hasB;
-  });
-
   // 7. From daemon B, open picker, verify Focus button appears for AlphaSaved, then switch to DeadPeer and verify recovery page!
-  const mainB2 = await openTarget("daemon B window again", (t) => t.url.startsWith(baseB));
+  const mainB2 = await openTarget("daemon B window again", (t) => t.id === mainB.target.id && t.url.startsWith(baseB));
   try {
     await mainB2.client.evaluate("window.omfpServers.show()");
   } finally {
@@ -286,14 +341,15 @@ test("desktop native server switcher discovers peers, switches daemons, opens ne
       })()`);
     });
     // Switch daemon B window to DeadPeer (unreachable port 1) to exercise the recovery page.
-    await picker3.client.evaluate(
-      `[...document.querySelectorAll(".row")].find((r) => r.dataset.name === "DeadPeer")?.click()`,
-    );
+    await selectServer(picker3, "DeadPeer");
   } finally {
     picker3.client.close();
   }
 
-  const recovery = await openTarget("server unavailable recovery page", (t) => t.title.includes("unavailable"));
+  const recovery = await openTarget(
+    "server unavailable recovery page",
+    (t) => t.id === mainB.target.id && t.title.includes("unavailable"),
+  );
   try {
     const hasCard = await until(
       "recovery page rendered with omfpRecovery",
@@ -312,5 +368,17 @@ test("desktop native server switcher discovers peers, switches daemons, opens ne
   }
 
   const picker4 = await openTarget("picker reopened from recovery page", (t) => t.title.includes("Switch Server"));
-  picker4.client.close();
+  try {
+    const remove = '[data-name="AlphaSaved"] button.danger';
+    await until("saved server can be removed after recovery", () =>
+      picker4.client.evaluate<boolean>(`!!document.querySelector(${JSON.stringify(remove)})`),
+    );
+    await picker4.client.evaluate(`document.querySelector(${JSON.stringify(remove)}).click()`);
+    await until("only the selected server was removed", () => {
+      const remaining = readSavedServers(dataDir);
+      return remaining.length === 1 && remaining[0]?.name === "DeadPeer";
+    });
+  } finally {
+    picker4.client.close();
+  }
 }, 120_000);
