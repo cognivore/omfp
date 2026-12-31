@@ -81,6 +81,8 @@ interface Account {
 interface SwitcherProps {
   /** What the button says when no model is known. */
   readonly fallback: string;
+  /** A compact caption leaves room for Pi login on a phone. The accessible name stays complete. */
+  readonly phoneFallback?: string | undefined;
   /** Whose models these are, in the button's tooltip. */
   readonly owner: string | undefined;
   readonly models: readonly ModelOption[];
@@ -105,6 +107,7 @@ interface SwitcherProps {
 
 function Switcher({
   fallback,
+  phoneFallback,
   owner,
   models,
   empty,
@@ -159,7 +162,7 @@ function Switcher({
         aria-label={`${text.label}: ${label}`}
       >
         <span className="omfp-switcher__name" title={owner === undefined ? label : `${label} · ${owner}`}>
-          {name ?? fallback}
+          {name ?? (layout === "mobile" ? (phoneFallback ?? fallback) : fallback)}
         </span>
         {effort !== undefined && <span className="omfp-switcher__effort">{effort}</span>}
         <Icon name="chevron-down" />
@@ -524,6 +527,7 @@ export function DraftSwitcher({ draft }: { draft: DraftThread }): ReactNode {
                   : header.chooseAccount
         }
         owner={harness ? header.profileName(harness.identity) : pi && !blocked ? header.pi : undefined}
+        phoneFallback={awaitingAccounts ? header.loadingAccountsShort : undefined}
         models={blocked ? [] : models}
         empty={
           awaitingAccounts
