@@ -1,5 +1,5 @@
 /**
- * Persistent SQLite store for OMFP's built-in Vimperator-style multi-buffer browser (UI-2087):
+ * Persistent SQLite store for OMFP's built-in Vimperator-style multi-buffer browser (UI-2087, UI-2192):
  * numbered open buffers with bounded full-text bodies for Command-K `buf` search, bookmarks,
  * and a namespaced cache for Page Assist and browser augmenters.
  *
@@ -8,6 +8,7 @@
 
 import { Database } from "bun:sqlite";
 import { randomBytes } from "node:crypto";
+import { browserLocation } from "../widgets/browser/location.ts";
 
 export const DEFAULT_BROWSER_HOME_URL = "https://github.com";
 const MAX_SEARCH_TEXT = 32_768;
@@ -94,14 +95,23 @@ const SCHEMA = [
   )`,
 ];
 
+// A sign-in entry point can start a new visit. An exchange saved by an older window cannot be resumed
+// and no longer tells us the requested page. Preserve its tab at the site root without guessing a path.
+function exchangeSite(url: string) {
+  const location = browserLocation(url);
+  return location?.kind === "callback" || location?.kind === "authorization" ? location : undefined;
+}
+
 function rowToBuffer(r: Record<string, unknown>): BrowserBuffer {
+  const url = String(r.url ?? DEFAULT_BROWSER_HOME_URL);
+  const site = exchangeSite(url);
   return {
     id: String(r.id),
     num: Number(r.num ?? 1),
-    url: String(r.url ?? DEFAULT_BROWSER_HOME_URL),
-    title: String(r.title ?? ""),
-    searchText: String(r.search_text ?? ""),
-    host: String(r.host ?? ""),
+    url: site?.url ?? url,
+    title: site?.host ?? String(r.title ?? ""),
+    searchText: site ? "" : String(r.search_text ?? ""),
+    host: site?.host ?? String(r.host ?? ""),
     createdAt: Number(r.created_at ?? 0),
     updatedAt: Number(r.updated_at ?? 0),
     lastAccessedAt: Number(r.last_accessed_at ?? 0),
@@ -114,7 +124,8 @@ export class BrowserStore {
   #rev: number;
 
   constructor(path: string, homeUrl = DEFAULT_BROWSER_HOME_URL) {
-    this.#homeUrl = sanitizeBrowserUrl(homeUrl, DEFAULT_BROWSER_HOME_URL);
+    const home = sanitizeBrowserUrl(homeUrl, DEFAULT_BROWSER_HOME_URL);
+    this.#homeUrl = exchangeSite(home)?.url ?? home;
     this.#rev = Date.now();
     this.#db = new Database(path, { create: true, strict: true });
     this.#db.run("PRAGMA busy_timeout = 5000");
@@ -187,10 +198,12 @@ export class BrowserStore {
     readonly buffer: BrowserBuffer;
   } {
     const now = Date.now();
-    const url =
+    const requested =
       opts.url === "about:blank" ? "about:blank" : sanitizeBrowserUrl(opts.url ?? this.#homeUrl, this.#homeUrl);
-    const host = url === "about:blank" ? "new tab" : hostOf(url);
-    const title = (opts.title ?? "").trim() || host;
+    const site = exchangeSite(requested);
+    const url = site?.url ?? requested;
+    const host = site?.host ?? (url === "about:blank" ? "new tab" : hostOf(url));
+    const title = site?.host ?? ((opts.title ?? "").trim() || host);
     const id = `b_${randomBytes(5).toString("hex")}`;
     const num = this.#nextBufferNumber();
     this.#db
@@ -221,6 +234,7 @@ export class BrowserStore {
           ? "about:blank"
           : sanitizeBrowserUrl(opts.url, this.#homeUrl)
         : cur.url;
+    if (exchangeSite(nextUrl)) return this.listBuffers();
     const nextHost = nextUrl === "about:blank" ? "new tab" : hostOf(nextUrl);
     const nextTitle =
       opts.title !== undefined && opts.title.trim() !== "" ? opts.title.trim().slice(0, 240) : cur.title || nextHost;

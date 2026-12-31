@@ -1,14 +1,74 @@
 /**
- * L1: built-in multi-buffer browser store (`@omfp/flavor`, UI-2087): Vimperator numbering, full-text storage,
+ * L1: built-in multi-buffer browser store (`@omfp/flavor`, UI-2087, UI-2192): Vimperator numbering, full-text storage,
  * URL normalization, bookmarks, and namespaced caching.
  *
  * AI-generated text: model unavailable (not exposed by the harness); reasoning effort unavailable (not exposed by the harness).
  */
 
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { BrowserStore, sanitizeBrowserUrl } from "../../src/browser/store.ts";
 
 describe("BrowserStore", () => {
+  // spec: UI-2192
+  test("an older window cannot replace an article with a one-use callback", () => {
+    const store = new BrowserStore(":memory:", "https://wiki.example/p/report");
+    try {
+      const id = store.listBuffers().activeId ?? "";
+      const saved = store.updateBuffer({ id, title: "Report", searchText: "Body" });
+      const callback = "https://wiki.example/.aaa/callback?state=test&code=once";
+      expect(store.updateBuffer({ id, url: callback, title: "Denied", searchText: "Failure" })).toEqual(saved);
+      const authorize = "https://id.example/authorize?state=test&client=wiki&challenge=example";
+      expect(store.updateBuffer({ id, url: authorize, title: "Sign in" })).toEqual(saved);
+      expect(store.openBuffer({ url: callback }).buffer.url).toBe("https://wiki.example/");
+      expect(store.openBuffer({ url: authorize }).buffer.url).toBe("https://id.example/");
+      const login = "https://wiki.example/.aaa/login?return_to=%2Fp%2Freport";
+      expect(store.openBuffer({ url: login }).buffer.url).toBe(login);
+      const ordinary = "https://wiki.example/p/report?code=example&state=draft#results";
+      expect(store.updateBuffer({ id, url: ordinary }).buffers[0]?.url).toBe(ordinary);
+      const form = "https://wiki.example/p/report?client=wiki&challenge=example&state=draft";
+      expect(store.updateBuffer({ id, url: form }).buffers[0]?.url).toBe(form);
+    } finally {
+      store.close();
+    }
+  });
+
+  // spec: UI-2192
+  test("reopening an old callback keeps its numbered tab without replaying the query or indexing the error", () => {
+    const dir = mkdtempSync(join(tmpdir(), "omfp-browser-"));
+    try {
+      const path = join(dir, "browser.sqlite");
+      const store = new BrowserStore(path, "https://wiki.example/p/notes");
+      const snapshot = store.listBuffers();
+      store.close();
+      const db = new Database(path);
+      try {
+        db.run("UPDATE browser_buffers SET url = ?, title = 'Sign in', search_text = 'Failure' WHERE id = ?", [
+          "https://wiki.example/.aaa/callback?code=once&state=test",
+          snapshot.activeId,
+        ]);
+      } finally {
+        db.close();
+      }
+      const reopened = new BrowserStore(path);
+      try {
+        expect(reopened.listBuffers()).toMatchObject({
+          activeId: snapshot.activeId,
+          buffers: [
+            { id: snapshot.activeId, num: 1, url: "https://wiki.example/", title: "wiki.example", searchText: "" },
+          ],
+        });
+      } finally {
+        reopened.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   // spec: UI-2087
   test("numbers open buffers cleanly, tracks full-text search content, and falls back to MRU on close", () => {
     const store = new BrowserStore(":memory:", "https://example.org");

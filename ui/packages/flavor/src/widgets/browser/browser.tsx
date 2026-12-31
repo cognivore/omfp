@@ -1,12 +1,23 @@
 /**
- * `omfp:browser` widget (UI-2087, UI-2088, UI-2089): compact, Vimperator-inspired multi-buffer browser wrapping
+ * `omfp:browser` widget (UI-2087, UI-2088, UI-2089, UI-2191, UI-2192): compact multi-buffer browser wrapping
  * `omfp/kit`'s `WebView`. Supports persistent tabs (`onOpenWindow` + `popup`), Command-K `buf` full-text search,
  * universal isolated Page Assist, and dynamically registered `BrowserAugmenter` plugins.
  *
  * AI-generated text: model unavailable (not exposed by the harness); reasoning effort unavailable (not exposed by the harness).
  */
 
-import { Badge, Button, Checkbox, Icon, IconButton, TextArea, TextField, WebView, type WebViewHandle } from "omfp/kit";
+import {
+  Badge,
+  Button,
+  Checkbox,
+  Icon,
+  IconButton,
+  TextArea,
+  TextField,
+  WebView,
+  type WebViewHandle,
+  type WebViewProps,
+} from "omfp/kit";
 import {
   callUser,
   FRAME_LAYOUT,
@@ -19,6 +30,7 @@ import {
   useWindowState,
 } from "omfp/sdk";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { type BrowserLocation, browserLocation } from "./location.ts";
 import { BROWSER_RUNTIME_SCRIPT } from "./runtime-script.ts";
 
 const SYNC_EVENT = "omfp:browser-buffers-sync";
@@ -51,6 +63,46 @@ interface BrowserBookmark {
 interface NavState {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
+  readonly location: BrowserLocation | undefined;
+}
+
+// A native view reports provisional redirects too. Changing its url is a command to load, so publish only
+// a completed destination. A navigation, page message and load can all arrive before React renders again.
+function BrowserGuest({
+  buffer,
+  onNavigate,
+  onPage,
+  onMessage,
+  ...props
+}: Omit<WebViewProps, "url" | "onNavigate" | "onLoad" | "onMessage"> & {
+  readonly buffer: BrowserBuffer;
+  readonly onNavigate: (state: NavState) => void;
+  readonly onPage: (url: string) => void;
+  readonly onMessage: (data: unknown, url: string) => void;
+}) {
+  const reported = useRef<NavState | undefined>(undefined);
+  return (
+    <WebView
+      {...props}
+      url={buffer.url}
+      onNavigate={(loc) => {
+        reported.current = {
+          canGoBack: loc.canGoBack === true,
+          canGoForward: loc.canGoForward === true,
+          location: browserLocation(loc.url),
+        };
+        onNavigate(reported.current);
+      }}
+      onLoad={() => {
+        const page = reported.current?.location;
+        if (page?.kind === "page" && page.url !== buffer.url) onPage(page.url);
+      }}
+      onMessage={(data) => {
+        const page = reported.current === undefined ? browserLocation(buffer.url) : reported.current.location;
+        if (page?.kind === "page") onMessage(data, page.url);
+      }}
+    />
+  );
 }
 
 interface ProgressState {
@@ -105,7 +157,12 @@ export function BrowserWidget(): ReactNode {
     "// Optional userscript running alongside window.__omfpRuntime.",
   );
 
-  const [snapshot, setSnapshot] = useState<BuffersSnapshot>({ buffers: [], activeId: null, rev: 0 });
+  const [snapshot, setSnapshot] = useState<BuffersSnapshot & { readonly recent: readonly string[] }>({
+    buffers: [],
+    activeId: null,
+    rev: 0,
+    recent: [],
+  });
   const [bookmarks, setBookmarks] = useState<readonly BrowserBookmark[]>([]);
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [navByBuffer, setNavByBuffer] = useState<Record<string, NavState>>({});
@@ -123,14 +180,18 @@ export function BrowserWidget(): ReactNode {
 
   const viewRefs = useRef(new Map<string, WebViewHandle>());
   const revRef = useRef(0);
-  const buffersRef = useRef<readonly BrowserBuffer[]>([]);
-  buffersRef.current = snapshot.buffers;
 
   const applySnapshot = useCallback((next: BuffersSnapshot, broadcast = false) => {
     if (!next || !Array.isArray(next.buffers)) return;
     if (next.rev < revRef.current && next.buffers.length > 0) return;
     revRef.current = next.rev;
-    setSnapshot(next);
+    setSnapshot((previous) => {
+      // Restore tab metadata immediately, but never start an unseen tab's sign-in in the background.
+      const open = new Set(next.buffers.map((buffer) => buffer.id));
+      const active = next.activeId && open.has(next.activeId) ? next.activeId : next.buffers[0]?.id;
+      const kept = previous.recent.filter((id) => id !== active && open.has(id));
+      return { ...next, recent: active ? [active, ...kept].slice(0, MAX_MOUNTED_VIEWS) : [] };
+    });
     if (broadcast) {
       window.dispatchEvent(new CustomEvent(SYNC_EVENT, { detail: next }));
     }
@@ -180,20 +241,14 @@ export function BrowserWidget(): ReactNode {
     [snapshot],
   );
 
+  // Moving an iframe in the DOM reloads it. Use recency only for eviction, and keep slots in tab order.
+  const mounted = useMemo(() => snapshot.buffers.filter((b) => snapshot.recent.includes(b.id)), [snapshot]);
+
   useEffect(() => {
     if (!activeBuffer) return;
     const handle = viewRefs.current.get(activeBuffer.id);
     if (handle) setNativeActive(handle.native === true);
   }, [activeBuffer]);
-
-  const mountedBuffers = useMemo(() => {
-    const sorted = [...snapshot.buffers].sort((a, b) => {
-      if (a.id === activeBuffer?.id) return -1;
-      if (b.id === activeBuffer?.id) return 1;
-      return b.lastAccessedAt - a.lastAccessedAt;
-    });
-    return sorted.slice(0, MAX_MOUNTED_VIEWS);
-  }, [snapshot.buffers, activeBuffer?.id]);
 
   const disabledSet = useMemo(() => new Set(disabledAugmenters), [disabledAugmenters]);
 
@@ -383,18 +438,19 @@ export function BrowserWidget(): ReactNode {
   };
 
   const handleGuestMessage = useCallback(
-    async (bufferId: string, data: unknown) => {
+    async (buffer: BrowserBuffer, data: unknown, url: string) => {
       if (!data || typeof data !== "object") return;
+      const bufferId = buffer.id;
       const msg = data as Record<string, unknown>;
 
       if (msg.kind === "omfp:pageText") {
         const title = typeof msg.title === "string" ? msg.title : undefined;
         const text = typeof msg.text === "string" ? msg.text : undefined;
-        const url = typeof msg.url === "string" ? msg.url : undefined;
+        if (msg.url !== url) return;
         try {
           const next = await callUser<BuffersSnapshot>(host, "omfp.browser.buffers.update", {
             id: bufferId,
-            ...(url ? { url } : {}),
+            url,
             ...(title ? { title } : {}),
             ...(text !== undefined ? { searchText: text } : {}),
           });
@@ -419,8 +475,7 @@ export function BrowserWidget(): ReactNode {
         return;
       }
 
-      const buf = buffersRef.current.find((candidate) => candidate.id === bufferId);
-      const ctx = { bufferId, url: buf?.url ?? "", title: buf?.title ?? "", host };
+      const ctx = { bufferId, url, title: buffer.title, host };
 
       if (msg.kind === "omfp:event" && typeof msg.augmenterId === "string" && typeof msg.eventKind === "string") {
         const augmenter = host.browserAugmenters.get(msg.augmenterId);
@@ -480,7 +535,9 @@ export function BrowserWidget(): ReactNode {
   }, [bookmarks, omnibarQuery]);
 
   const compact = layout === "mobile" || layout === "narrow";
-  const pill = formatPillLabel(activeBuffer);
+  const location = activeNav?.location;
+  const pill =
+    location && location.kind !== "page" ? { host: location.host, title: "Sign in" } : formatPillLabel(activeBuffer);
   const progressPct =
     activeProgress && activeProgress.total > 0
       ? Math.min(100, Math.round((activeProgress.done / activeProgress.total) * 100))
@@ -577,7 +634,7 @@ export function BrowserWidget(): ReactNode {
                 setAddress(activeBuffer?.url ?? "");
                 setPanel("omnibar");
               }}
-              title={activeBuffer?.url}
+              title={location?.url ?? activeBuffer?.url}
             >
               <span className="omfp-browser__dot" data-native={nativeActive || undefined} />
               <span className="omfp-browser__host">{pill.host}</span>
@@ -803,11 +860,11 @@ export function BrowserWidget(): ReactNode {
       )}
 
       <div className="omfp-browser__deck">
-        {mountedBuffers.map((buf) => {
+        {mounted.map((buf) => {
           const isActive = buf.id === activeBuffer?.id;
           return (
             <div key={buf.id} className="omfp-browser__slot" hidden={!isActive}>
-              <WebView
+              <BrowserGuest
                 ref={(handle) => {
                   if (handle) {
                     viewRefs.current.set(buf.id, handle);
@@ -816,25 +873,17 @@ export function BrowserWidget(): ReactNode {
                     viewRefs.current.delete(buf.id);
                   }
                 }}
-                url={buf.url}
+                buffer={buf}
                 title={buf.title || buf.host}
                 instanceKey={`omfp:browser:${buf.id}`}
                 popup={popupTokens[buf.id]}
                 scripts={activeScripts}
                 className="omfp-browser__webview"
-                onNavigate={(loc) => {
-                  setNavByBuffer((prev) => ({
-                    ...prev,
-                    [buf.id]: { canGoBack: loc.canGoBack === true, canGoForward: loc.canGoForward === true },
-                  }));
-                  if (loc.url && loc.url !== buf.url) {
-                    void callUser<BuffersSnapshot>(host, "omfp.browser.buffers.update", {
-                      id: buf.id,
-                      url: loc.url,
-                    })
-                      .then((next) => applySnapshot(next, true))
-                      .catch(() => {});
-                  }
+                onNavigate={(state) => setNavByBuffer((prev) => ({ ...prev, [buf.id]: state }))}
+                onPage={(url) => {
+                  void callUser<BuffersSnapshot>(host, "omfp.browser.buffers.update", { id: buf.id, url })
+                    .then((next) => applySnapshot(next, true))
+                    .catch(() => {});
                 }}
                 onOpenWindow={(req) => {
                   if (req.popup) {
@@ -846,8 +895,8 @@ export function BrowserWidget(): ReactNode {
                 onClose={() => {
                   void closeOneBuffer(buf.id);
                 }}
-                onMessage={(data) => {
-                  void handleGuestMessage(buf.id, data);
+                onMessage={(data, url) => {
+                  void handleGuestMessage(buf, data, url);
                 }}
               />
             </div>

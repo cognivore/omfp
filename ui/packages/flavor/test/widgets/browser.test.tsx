@@ -1,6 +1,6 @@
 /**
  * L4: built-in `omfp:browser` widget, pluggable `BrowserAugmenter` dispatch, and `buf` Command-K window module
- * (`@omfp/flavor`, UI-2087, UI-2088, UI-2089).
+ * (`@omfp/flavor`, UI-2087, UI-2088, UI-2089, UI-2191, UI-2192).
  *
  * AI-generated text: model unavailable (not exposed by the harness); reasoning effort unavailable (not exposed by the harness).
  */
@@ -68,7 +68,7 @@ function wireStore(store: BrowserStore) {
 }
 
 describe("omfp:browser", () => {
-  // spec: UI-2087, UI-2088
+  // spec: UI-2087, UI-2088, UI-2191
   test("mounts persistent multi-buffer native WebViews, opens new windows as buffers, and routes augmenter RPCs", async () => {
     expect((await import(widgetEntry("browser"))).default).toBe(BrowserWidget);
     expect(strings.shell.frame.widgetTitles["omfp:browser"]).toBe("Browser");
@@ -116,9 +116,7 @@ describe("omfp:browser", () => {
         base,
       );
 
-      await waitFor(() => {
-        expect(screen.getAllByTestId("web-view-native").length).toBe(2);
-      });
+      await waitFor(() => expect(screen.getAllByTestId("web-view-native").length).toBe(1));
 
       const slots = screen.getAllByTestId("web-view-native");
       const firstSlot = slots[0];
@@ -131,6 +129,13 @@ describe("omfp:browser", () => {
       const user = userEvent.setup();
       await user.click(screen.getByTestId("browser-buffers-btn"));
       expect(openedPalette).toEqual([["buf "]]);
+
+      // A saved tab stays searchable but makes no request until selected. The previous view stays alive.
+      await user.click(screen.getByRole("tab", { name: /MDN Docs/ }));
+      await waitFor(() => expect(screen.getAllByTestId("web-view-native").length).toBe(2));
+      const active = screen.getAllByTestId("web-view-native").find((view) => !view.closest("[hidden]"));
+      expect(active?.dataset.instanceKey).toBe(`omfp:browser:${b2.buffer.id}`);
+      expect(firstSlot?.isConnected).toBe(true);
 
       // Opening a new window from inside the guest creates buffer #3 under the same session.
       act(() => {
@@ -161,6 +166,138 @@ describe("omfp:browser", () => {
       expect(rpcCalls[0]?.action).toBe("ping");
       expect(posted[0]?.payload).toEqual({ kind: "omfp:rpcResult", id: 7, result: { ok: true, echoed: { n: 42 } } });
       expect(b2.buffer.num).toBe(2);
+    } finally {
+      store.close();
+    }
+  });
+
+  // spec: UI-2192, UI-2087, UI-2088
+  test("a sign-in redirect never becomes a second native load or replaces the article in search", async () => {
+    Reflect.set(globalThis, "__omfpWebViews", {});
+    const article = "https://wiki.example/p/report?view=full#section";
+    const store = new BrowserStore(":memory:", article);
+    const initial = store.listBuffers();
+    const base = wireStore(store);
+    const updates = spyOn(store, "updateBuffer");
+    const visits: string[] = [];
+    registerBrowserAugmenter(base.host, {
+      id: "reader",
+      title: "Reader",
+      script: "void 0",
+      onEvent: (_kind, _data, ctx) => {
+        visits.push(ctx.url);
+      },
+    });
+    try {
+      renderWithHost(
+        <WidgetScope value={{ instance: "browser", reference: "omfp:browser", workspaceId: "w1" }}>
+          <BrowserWidget />
+        </WidgetScope>,
+        base,
+      );
+      const view = await screen.findByTestId("web-view-native");
+      const navigate = (url: string) =>
+        view.dispatchEvent(new CustomEvent("omfp-web-view-navigate", { detail: { url, canGoBack: true } }));
+      const message = (data: unknown) =>
+        view.dispatchEvent(new CustomEvent("omfp-web-view-message", { detail: { data } }));
+      const read = { kind: "omfp:event", augmenterId: "reader", eventKind: "read" };
+      for (const url of [
+        "https://wiki.example/.aaa/login?return_to=%2Fp%2Freport",
+        "https://id.example/authorize?client=wiki&state=test&challenge=example",
+        "https://id.example/?client=wiki&challenge=example&state=test",
+        "https://wiki.example/.aaa/callback?code=once&state=test",
+      ]) {
+        await act(async () => {
+          navigate(url);
+          message({ kind: "omfp:pageText", url, title: "Sign in", text: "Transient" });
+          view.dispatchEvent(new Event("omfp-web-view-load"));
+          message(read);
+        });
+        expect(view.dataset.url).toBe(article);
+        expect(screen.getByTestId("browser-url-pill").textContent).toContain(new URL(url).host);
+        expect(store.listBuffers()).toEqual(initial);
+      }
+      expect(updates).not.toHaveBeenCalled();
+      expect(visits).not.toContain(article);
+
+      // A completed redirect still publishes its actual destination. A late message cannot navigate it back.
+      const final = "https://wiki.example/p/report?view=full#results";
+      await act(async () => {
+        navigate(final);
+        message({ kind: "omfp:pageText", url: final, title: "Results", text: "Article body" });
+        view.dispatchEvent(new Event("omfp-web-view-load"));
+        message(read);
+      });
+      await act(async () => {
+        message({ kind: "omfp:pageText", url: article, title: "Old", text: "Late text" });
+      });
+      expect(visits.at(-1)).toBe(final);
+      expect(store.listBuffers().buffers[0]).toMatchObject({
+        url: final,
+        title: "Results",
+        searchText: "Article body",
+      });
+    } finally {
+      updates.mockRestore();
+      store.close();
+    }
+  });
+
+  // spec: UI-2191, UI-2087
+  test("selecting a ninth page evicts the least recently used page without reloading it on close", async () => {
+    Reflect.set(globalThis, "__omfpWebViews", {});
+    const store = new BrowserStore(":memory:", "https://wiki.example/");
+    try {
+      const ids = Array.from(
+        { length: 10 },
+        (_, i) => store.openBuffer({ url: `https://wiki.example/p/${i}` }).buffer.id,
+      );
+      renderWithHost(
+        <WidgetScope value={{ instance: "browser", reference: "omfp:browser", workspaceId: "w1" }}>
+          <BrowserWidget />
+        </WidgetScope>,
+        wireStore(store),
+      );
+      await screen.findByTestId("web-view-native");
+      const sync = (detail: ReturnType<BrowserStore["listBuffers"]>) => {
+        act(() => {
+          window.dispatchEvent(new CustomEvent("omfp:browser-buffers-sync", { detail }));
+        });
+      };
+      const urls = () => screen.getAllByTestId("web-view-native").map((view) => view.dataset.url);
+      for (const id of ids.slice(0, 8)) sync(store.activateBuffer(id));
+      expect(urls()).toHaveLength(8);
+      expect(urls()).not.toContain("https://wiki.example/p/9");
+      sync(store.closeBuffer(ids[1] ?? ""));
+      expect(urls()).toHaveLength(7);
+      expect(urls()).not.toContain("https://wiki.example/p/9");
+      expect(urls()).not.toContain("https://wiki.example/p/8");
+    } finally {
+      store.close();
+    }
+  });
+
+  // spec: UI-2192, UI-2087
+  test("a frame load with no native navigation report cannot undo an explicit address", async () => {
+    const store = new BrowserStore(":memory:", "https://wiki.example/p/one");
+    try {
+      renderWithHost(
+        <WidgetScope value={{ instance: "browser", reference: "omfp:browser", workspaceId: "w1" }}>
+          <BrowserWidget />
+        </WidgetScope>,
+        wireStore(store),
+      );
+      const view = await screen.findByTestId("web-frame-frame");
+      const user = userEvent.setup();
+      await user.click(screen.getByTestId("browser-url-pill"));
+      const input = screen.getByLabelText("URL or search");
+      await user.clear(input);
+      await user.type(input, "wiki.example/p/two{Enter}");
+      await waitFor(() => expect(view.getAttribute("src")).toBe("https://wiki.example/p/two"));
+      await act(async () => {
+        view.dispatchEvent(new Event("load"));
+      });
+      expect(store.listBuffers().buffers[0]?.url).toBe("https://wiki.example/p/two");
     } finally {
       store.close();
     }
