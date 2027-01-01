@@ -2,7 +2,7 @@
 // tree with labels and navigation, the composer's `!command`, the session's facts, aborting with the queued messages
 // given back, generated titles, and turns a daemon stop or a crashing host interrupted, resumed with a notice.
 
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -921,4 +921,85 @@ test("a thread whose shell command still runs cannot move to another workspace",
   expect(String(refused)).toContain("cannot move now");
   expect(await running).toMatchObject({ exitCode: 0, output: "done\n" });
   await user.call("threads.reorder", { threadId: thread.id, workspaceId: other ?? "" });
+});
+
+// spec: DMN-2114, DMN-2145
+test("a failed thread.abort keeps queued drafts on disk and restores queue chips for recovery", async () => {
+  const { test: daemon, kernel } = await started(REAL);
+  const user = client(daemon, "owner");
+  const [id] = await workspaceIds(user);
+  if (!id) throw new Error("Missing test workspace");
+  const { id: threadId } = await user.call("threads.create", { workspace: { id } });
+  user.subscribe(threadTopic(threadId));
+  const preparing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const origMethod = kernel.methods.call.bind(kernel.methods);
+  kernel.methods.call = async (method, params, caller) => {
+    if (method === AgentMethods.context) {
+      kernel.methods.call = origMethod;
+      preparing.resolve();
+      await release.promise;
+    }
+    return origMethod(method, params, caller);
+  };
+  const sent = Promise.allSettled([user.call("thread.prompt", { threadId, text: "opening" })]);
+  try {
+    await within("Pi to enter before_agent_start", preparing.promise);
+    await user.call("thread.steer", { threadId, text: "keep-steer", images: [PNG] });
+    await user.call("thread.follow_up", { threadId, text: "keep-follow" });
+    await until(
+      user,
+      "both drafts queued",
+      (m) =>
+        m.thread(threadId)?.state.queue.steering.join(",") === "keep-steer" &&
+        m.thread(threadId)?.state.queue.follow_up.join(",") === "keep-follow",
+    );
+    const runtime = kernel.threads.require(threadId);
+    const queueFile = join(runtime.sessionDir, "..", "queued-drafts.json");
+    expect(existsSync(queueFile)).toBe(true);
+
+    // Abort fails after the worker already cleared the queue and died (simulating a worker crash mid-abort).
+    const origStop = runtime.conversation.stop;
+    const stopSpy = spyOn(runtime.conversation, "stop").mockImplementationOnce(async () => {
+      // Simulate the worker's `takeQueue()` having already emitted an empty `queue_update` before crashing.
+      runtime.push({ kind: "pi", event: { type: "queue_update", steering: [], followUp: [] } });
+      expect(existsSync(queueFile)).toBe(true);
+      await runtime.stop();
+      throw new Error("worker crashed during abort");
+    });
+    try {
+      await expect(user.call("thread.abort", { threadId })).rejects.toThrow("worker crashed during abort");
+    } finally {
+      stopSpy.mockRestore();
+      expect(runtime.conversation.stop).toBe(origStop);
+    }
+    // Drafts must still exist on disk and reappear in the thread's queue state for recovery.
+    expect(existsSync(queueFile)).toBe(true);
+    await until(
+      user,
+      "queue chips restored after failed abort",
+      (m) =>
+        m.thread(threadId)?.state.queue.steering.join(",") === "keep-steer" &&
+        m.thread(threadId)?.state.queue.follow_up.join(",") === "keep-follow",
+    );
+
+    release.resolve();
+    await sent;
+    // A subsequent abort returns the recovered drafts (with images) and removes queued-drafts.json.
+    expect(await user.call("thread.abort", { threadId })).toEqual({
+      steering: [{ text: "keep-steer", images: [PNG] }],
+      followUp: [{ text: "keep-follow" }],
+    });
+    await until(
+      user,
+      "queue cleared after successful abort",
+      (m) =>
+        m.thread(threadId)?.state.queue.steering.length === 0 && m.thread(threadId)?.state.queue.follow_up.length === 0,
+    );
+    expect(existsSync(queueFile)).toBe(false);
+  } finally {
+    kernel.methods.call = origMethod;
+    release.resolve();
+    await sent;
+  }
 });

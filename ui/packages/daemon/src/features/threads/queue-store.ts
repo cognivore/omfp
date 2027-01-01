@@ -35,6 +35,13 @@ const PersistedQueueDecoder = decode.struct({
   followUp: decode.arrayOf(PersistedDraftDecoder),
 });
 
+interface InFlightAbort {
+  count: number;
+  succeeded: boolean;
+  snapshot: PersistedQueue;
+  cold: PersistedQueue;
+}
+
 interface KernelQueueStore {
   stopping: boolean;
   suppressing: boolean;
@@ -46,6 +53,8 @@ interface KernelQueueStore {
   readonly replaying: Map<string, PersistedQueue>;
   /** Images of recently submitted prompts waiting to match their incoming `queue_update`. */
   readonly pendingImages: Map<string, { readonly text: string; readonly images: readonly Image[] }[]>;
+  /** Threads with an in-flight `thread.abort`, keeping persisted drafts on disk until the abort answers (DMN-2145). */
+  readonly aborting: Map<string, InFlightAbort>;
 }
 
 const stores = new WeakMap<KernelContext, KernelQueueStore>();
@@ -162,6 +171,7 @@ export function installQueuePersistence(k: KernelContext): void {
     cold: new Set(),
     replaying: new Map(),
     pendingImages: new Map(),
+    aborting: new Map(),
   };
   stores.set(k, store);
 
@@ -199,6 +209,15 @@ export function installQueuePersistence(k: KernelContext): void {
     if (pending.length === 0) store.pendingImages.delete(thread.id);
     if (isEmpty(next)) store.drafts.delete(thread.id);
     else store.drafts.set(thread.id, next);
+    const activeAbort = store.aborting.get(thread.id);
+    if (activeAbort !== undefined) {
+      // Keep persisted drafts intact on disk until `thread.abort` actually succeeds (DMN-2145).
+      if (!isEmpty(next)) {
+        activeAbort.snapshot = mergeForDisk(activeAbort.cold, next);
+        persist(k, store, thread, activeAbort.snapshot);
+      }
+      return;
+    }
     persist(k, store, thread, next);
   });
 
@@ -208,6 +227,7 @@ export function installQueuePersistence(k: KernelContext): void {
       store.cold.delete(thread.id);
       store.replaying.delete(thread.id);
       store.pendingImages.delete(thread.id);
+      store.aborting.delete(thread.id);
     }
   });
 
@@ -271,6 +291,21 @@ export function editSavedQueue(
   return taken.images?.length ? { removed: true, images: [...taken.images] } : { removed: true };
 }
 
+function cloneQueue(queue: PersistedQueue): PersistedQueue {
+  return {
+    steering: queue.steering.map(cloneDraft),
+    followUp: queue.followUp.map(cloneDraft),
+  };
+}
+
+function withdrawnToQueue(withdrawn: Withdrawn | undefined): PersistedQueue {
+  if (!withdrawn) return emptyQueue();
+  return {
+    steering: withdrawn.soon.map(cloneDraft),
+    followUp: withdrawn.after.map(cloneDraft),
+  };
+}
+
 /**
  * Withdraws persisted drafts restored from disk before a turn has replayed them (`thread.abort`). Returns `undefined`
  * when this thread has no un-replayed cold drafts.
@@ -287,6 +322,95 @@ export function abortSavedQueue(k: KernelContext, thread: ThreadRuntime): Withdr
   return {
     soon: saved.steering.map(cloneDraft),
     after: saved.followUp.map(cloneDraft),
+  };
+}
+
+/**
+ * Takes un-replayed cold drafts before stopping a running host, leaving disk untouched until {@link beginAbort}'s
+ * `finish` commits or restores them (DMN-2145).
+ */
+export function takeColdQueueForAbort(k: KernelContext, thread: ThreadRuntime): Withdrawn | undefined {
+  const store = stores.get(k);
+  if (!store || thread.row.swarmId || !store.cold.has(thread.id)) return undefined;
+  const saved = store.drafts.get(thread.id);
+  store.cold.delete(thread.id);
+  store.drafts.delete(thread.id);
+  if (!saved || isEmpty(saved)) return undefined;
+  return {
+    soon: saved.steering.map(cloneDraft),
+    after: saved.followUp.map(cloneDraft),
+  };
+}
+
+/**
+ * Guards persisted queued drafts across an in-flight `thread.abort` (DMN-2145): an empty `queue_update` emitted by
+ * the worker before `stop` completes does not erase `queued-drafts.json` until `finish(true)` confirms the caller
+ * received the drafts. If every overlapping abort in the wave fails, any cleared drafts are restored to disk and
+ * re-published as cold queue chips so nothing is lost.
+ */
+export function beginAbort(
+  k: KernelContext,
+  thread: ThreadRuntime,
+  cold?: Withdrawn,
+): { readonly finish: (succeeded: boolean) => void } {
+  const store = stores.get(k);
+  if (!store || thread.row.swarmId) return { finish: () => {} };
+  const coldQueue = withdrawnToQueue(cold);
+  const existing = store.aborting.get(thread.id);
+  if (existing !== undefined) {
+    existing.count++;
+    if (!isEmpty(coldQueue)) {
+      existing.cold = mergeForDisk(existing.cold, coldQueue);
+      existing.snapshot = mergeForDisk(coldQueue, existing.snapshot);
+    }
+  } else {
+    const live = store.drafts.get(thread.id);
+    const snapshot = mergeForDisk(coldQueue, live ? cloneQueue(live) : undefined);
+    store.aborting.set(thread.id, { count: 1, succeeded: false, snapshot, cold: coldQueue });
+    if (!isEmpty(snapshot)) persist(k, store, thread, snapshot);
+  }
+  let done = false;
+  return {
+    finish(succeeded: boolean): void {
+      if (done) return;
+      done = true;
+      const active = store.aborting.get(thread.id);
+      if (active === undefined) return;
+      if (succeeded) active.succeeded = true;
+      active.count--;
+      if (active.count > 0) return;
+      store.aborting.delete(thread.id);
+      if (store.stopping) return;
+      const live = store.drafts.get(thread.id) ?? emptyQueue();
+      if (active.succeeded) {
+        persist(k, store, thread, live);
+        if (isEmpty(live) && (thread.state.queue.steering.length > 0 || thread.state.queue.follow_up.length > 0)) {
+          pushQueueEvent(store, thread, emptyQueue());
+        }
+        return;
+      }
+      if (isEmpty(live)) {
+        if (!isEmpty(active.snapshot)) {
+          const restored = cloneQueue(active.snapshot);
+          store.drafts.set(thread.id, restored);
+          store.cold.add(thread.id);
+          persist(k, store, thread, restored);
+          pushQueueEvent(store, thread, restored);
+        } else {
+          persist(k, store, thread, emptyQueue());
+        }
+        return;
+      }
+      if (!isEmpty(active.cold)) {
+        const merged = mergeForDisk(active.cold, live);
+        store.drafts.set(thread.id, merged);
+        store.cold.add(thread.id);
+        persist(k, store, thread, merged);
+        pushQueueEvent(store, thread, merged);
+      } else {
+        persist(k, store, thread, live);
+      }
+    },
   };
 }
 

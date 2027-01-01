@@ -17,7 +17,7 @@ import { approvalMode } from "../approvals.ts";
 import { checkSender, promptImages, promptThread, userBashAllowed } from "../threads.ts";
 import { resume } from "./interrupted.ts";
 import { callingThread } from "./manage.ts";
-import { abortSavedQueue, editSavedQueue } from "./queue-store.ts";
+import { abortSavedQueue, beginAbort, editSavedQueue, takeColdQueueForAbort } from "./queue-store.ts";
 
 export function installAgentMethods(k: KernelContext): void {
   const threadOf = (method: string, raw: unknown): [ThreadRuntime, Params] => {
@@ -47,10 +47,23 @@ export function installAgentMethods(k: KernelContext): void {
   k.methods.define("thread.follow_up", queue("followUp"));
   k.methods.define("thread.abort", async (raw) => {
     const [thread] = threadOf("thread.abort", raw);
-    const saved = abortSavedQueue(k, thread);
-    if (saved !== undefined) return { steering: saved.soon, followUp: saved.after };
-    const { soon, after } = await thread.conversation.stop(null);
-    return { steering: soon, followUp: after };
+    if (thread.hostState !== "running") {
+      const saved = abortSavedQueue(k, thread);
+      if (saved !== undefined) return { steering: saved.soon, followUp: saved.after };
+    }
+    const saved = takeColdQueueForAbort(k, thread);
+    const abort = beginAbort(k, thread, saved);
+    let ok = false;
+    try {
+      const { soon, after } = await thread.conversation.stop(null);
+      ok = true;
+      return {
+        steering: [...(saved?.soon ?? []), ...soon],
+        followUp: [...(saved?.after ?? []), ...after],
+      };
+    } finally {
+      abort.finish(ok);
+    }
   });
   k.methods.define("thread.queue.remove", async (raw) => {
     const [thread, params] = threadOf("thread.queue.remove", raw);

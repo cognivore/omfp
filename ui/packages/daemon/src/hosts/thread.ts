@@ -48,6 +48,7 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
   const send = (event: ThreadEventNotice) => endpoint.notify(ThreadNotices.event, event);
   const taken = (promptId: string) => endpoint.notify(ThreadNotices.taken, promptId);
   let current: AgentSession | undefined;
+  let stopping: Promise<Withdrawn> | undefined;
   const telemetry = new AgentTelemetry(
     init,
     () => (current?.model === undefined ? undefined : { provider: current.model.provider, id: current.model.id }),
@@ -63,6 +64,7 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
       if (current === undefined) throw new Error("the thread's pi session does not exist yet");
       return current;
     },
+    isStopping: () => stopping !== undefined,
     telemetry,
   };
   const { session, ready } = await createThreadSession(host, THREAD_FEATURES);
@@ -79,7 +81,6 @@ serveHost<ThreadInit>(async (endpoint, init): Promise<ThreadReady> => {
   for (const feature of THREAD_FEATURES) {
     if (feature !== models) await feature.attach?.(host);
   }
-  let stopping: Promise<Withdrawn> | undefined;
   serve(endpoint, Conversation, {
     say: async (said) => {
       if (stopping)
