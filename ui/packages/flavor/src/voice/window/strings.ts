@@ -9,6 +9,7 @@ export const text = {
   panel: "Voice dictation",
   level: "Microphone level",
   transcribing: "Transcribing…",
+  starting: "Opening microphone…",
   insecure:
     "voice dictation needs a secure page: the browser grants the microphone only on localhost, 127.0.0.1 or HTTPS",
   unsupported: "voice dictation needs MediaRecorder and getUserMedia, which this window does not offer",

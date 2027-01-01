@@ -7,7 +7,9 @@
 
 import {
   callUser,
+  DRAFT_CREATING,
   DRAFT_MESSAGE,
+  DRAFT_THREAD,
   type Draft,
   daemonMessage,
   draftKey,
@@ -44,6 +46,7 @@ export class VoiceClient {
   #recording: VoiceRecording | undefined;
   #activeJobId: string | undefined;
   #generation = 0;
+  #unwatchDraft: (() => void) | undefined;
   readonly #listeners = new Set<() => void>();
 
   constructor(host: OmfpHost, media: VoiceMedia) {
@@ -74,26 +77,29 @@ export class VoiceClient {
       await this.stopAndTranscribe();
       return;
     }
-    if (this.#state.kind === "transcribing") {
-      return;
-    }
     await this.start(target);
   }
 
   /** Starts capturing microphone audio for `target`. */
   async start(target: VoiceTarget): Promise<void> {
+    if (this.#state.kind !== "idle" && this.#state.kind !== "error") return;
+    const { window } = this.#host;
+    if (target === "draft" && (!window.get(DRAFT_THREAD) || window.get(DRAFT_CREATING))) return;
     const support = this.#media.support();
     if (support !== "ready") {
       this.#set({ kind: "error", target, message: text[support] });
       return;
     }
 
-    if (this.#recording !== undefined) {
-      this.#recording.cancel();
-      this.#recording = undefined;
-    }
-
     const gen = ++this.#generation;
+    if (target === "draft") {
+      // The slot is reused. A discarded draft must never send into its replacement.
+      this.#unwatchDraft = window.subscribe(DRAFT_THREAD, () => {
+        if (!window.get(DRAFT_THREAD)) this.cancel();
+      });
+    }
+    this.#set({ kind: "starting", target });
+    if (gen !== this.#generation) return;
     try {
       const recording = await this.#media.start((level) => {
         if (this.#generation !== gen || this.#state.kind !== "recording") return;
@@ -155,6 +161,15 @@ export class VoiceClient {
     await this.stopAndTranscribe({ send: true });
   }
 
+  // Cancellation can beat job_start's reply. Cancel that job without taking ownership away from a newer recording.
+  #claimJob(jobId: string, gen: number): void {
+    if (this.#generation !== gen) {
+      void callUser(this.#host, "voice.job_cancel", { jobId }).catch(() => {});
+      throw new Error("cancelled");
+    }
+    this.#activeJobId = jobId;
+  }
+
   async #transcribeClip(audioBase64: string, mimeType: string, gen: number): Promise<TranscribeResult> {
     let snapshot: VoiceJobSnapshot;
     try {
@@ -164,13 +179,14 @@ export class VoiceClient {
           mimeType,
           format: "text",
         })) as VoiceJobSnapshot;
+        this.#claimJob(snapshot.jobId, gen);
       } else {
         snapshot = (await callUser(this.#host, "voice.job_start", {
           chunked: true,
           mimeType,
           format: "text",
         })) as VoiceJobSnapshot;
-        this.#activeJobId = snapshot.jobId;
+        this.#claimJob(snapshot.jobId, gen);
         let seq = 0;
         for (let offset = 0; offset < audioBase64.length; offset += BASE64_CHUNK_CHARS) {
           if (this.#generation !== gen) {
@@ -187,7 +203,7 @@ export class VoiceClient {
         }
       }
     } catch (error) {
-      if (isMethodNotFound(error)) {
+      if (this.#generation === gen && isMethodNotFound(error)) {
         // Rolling-upgrade fallback for daemons exposing only legacy `voice.transcribe`.
         return (await callUser(this.#host, "voice.transcribe", {
           audioBase64,
@@ -198,7 +214,6 @@ export class VoiceClient {
       throw error;
     }
 
-    this.#activeJobId = snapshot.jobId;
     while (snapshot.state === "uploading" || snapshot.state === "queued" || snapshot.state === "running") {
       if (this.#generation !== gen) {
         throw new Error("cancelled");
@@ -243,6 +258,10 @@ export class VoiceClient {
   }
 
   #set(next: VoiceState): void {
+    if (next.kind === "idle" || next.kind === "error") {
+      this.#unwatchDraft?.();
+      this.#unwatchDraft = undefined;
+    }
     this.#state = next;
     for (const listener of [...this.#listeners]) {
       listener();

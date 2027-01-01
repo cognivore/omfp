@@ -10,6 +10,7 @@ import {
   ERRORS,
   OmfpProvider,
   SELECTED_THREAD,
+  threadActions,
   useComposerParts,
   useHost,
   useWindowState,
@@ -28,7 +29,16 @@ afterEach(() => {
   cleanup();
 });
 
-function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startError?: Error; chat?: ReactNode } = {}) {
+function setup(
+  options: {
+    support?: VoiceSupport;
+    clip?: RecordedAudio;
+    startError?: Error;
+    chat?: ReactNode;
+    permission?: Promise<void>;
+    firstJob?: Promise<VoiceJobSnapshot>;
+  } = {},
+) {
   const client = new FakeClient();
   const base = testHost(client);
   client.connected();
@@ -63,6 +73,7 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
     const { method, params } = raw as { method: string; params: unknown };
     if (method === "voice.job_start") {
       jobStartCalls.push(params);
+      if (jobStartCalls.length === 1 && options.firstJob) return options.firstJob;
       return { jobId: "job-1", state: "running" } satisfies VoiceJobSnapshot;
     }
     if (method === "voice.job_poll") {
@@ -79,6 +90,7 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
     support: () => options.support ?? "ready",
     now: () => now,
     async start(onLevel) {
+      await options.permission;
       if (options.startError) throw options.startError;
       levelCb = onLevel;
       stopResolver = Promise.withResolvers<RecordedAudio>();
@@ -127,6 +139,94 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
 }
 
 const CLIP: RecordedAudio = { audioBase64: Buffer.from("clip").toString("base64"), mimeType: "audio/webm" };
+
+for (const finish of ["send", "insert", "cancel", "failure"] as const) {
+  // spec: UI-2196
+  test(`Start cannot race draft dictation through ${finish}`, async () => {
+    const permission = Promise.withResolvers<void>();
+    const f = setup({ clip: CLIP, permission: permission.promise });
+    const { host } = f.base;
+    try {
+      act(() => {
+        host.window.set(SELECTED_THREAD, undefined);
+        host.window.set(DRAFT_THREAD, { workspaceId: "w1", pi: true });
+        host.window.set(DRAFT_MESSAGE, { text: "Please", images: [], pastes: [] });
+      });
+      const start = () => screen.getByTestId<HTMLButtonElement>("send");
+      expect(start().disabled).toBe(false);
+      await press("voice-mic");
+      expect(start().disabled).toBe(true);
+      expect(await threadActions(host).createDraft()).toBeUndefined();
+      await act(async () => permission.resolve());
+      expect(start().disabled).toBe(true);
+      fireEvent.click(start());
+      fireEvent.submit(screen.getByTestId("composer"));
+      await press(finish === "insert" ? "voice-insert" : "voice-send");
+      expect(start().disabled).toBe(true);
+      expect(await threadActions(host).sendDraft()).toBe(false);
+      expect(f.createCalls).toHaveLength(0);
+      if (finish === "cancel") await press("voice-cancel");
+      if (finish === "failure") await f.rejectTranscribe("offline");
+      else await f.resolveTranscribe(said("check this"));
+      if (finish !== "send") {
+        expect(f.createCalls).toHaveLength(0);
+        expect(start().disabled).toBe(false);
+        await press("send");
+      }
+      expect(f.createCalls).toHaveLength(1);
+      expect(f.createCalls[0]).toMatchObject({
+        prompt: finish === "cancel" || finish === "failure" ? "Please" : "Please check this",
+      });
+    } finally {
+      f.dispose();
+    }
+  });
+}
+
+// spec: UI-2196
+test("a discarded draft releases a late microphone grant without disturbing its replacement", async () => {
+  const permission = Promise.withResolvers<void>();
+  const f = setup({ permission: permission.promise });
+  const actions = threadActions(f.base.host);
+  try {
+    act(() => actions.openDraft("w1"));
+    await press("voice-mic");
+    act(() => {
+      actions.discardDraft();
+      actions.openDraft("w1");
+    });
+    await act(async () => permission.resolve());
+    expect(f.cancelCount).toBe(1);
+    expect(screen.queryByTestId("voice-panel")).toBeNull();
+    expect(f.createCalls).toHaveLength(0);
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2196, UI-2193
+test("late job allocation after discard cannot steal the next dictation's cancellation", async () => {
+  const first = Promise.withResolvers<VoiceJobSnapshot>();
+  const f = setup({ clip: CLIP, firstJob: first.promise });
+  const actions = threadActions(f.base.host);
+  try {
+    act(() => actions.openDraft("w1"));
+    await press("voice-mic");
+    await press("voice-send");
+    act(() => {
+      actions.discardDraft();
+      actions.openDraft("w1");
+    });
+    await press("voice-mic");
+    await press("voice-send");
+    await act(async () => first.resolve({ jobId: "old", state: "running" }));
+    await press("voice-cancel");
+    expect(f.jobCancelCalls).toEqual([{ jobId: "old" }, { jobId: "job-1" }]);
+    expect(f.createCalls).toHaveLength(0);
+  } finally {
+    f.dispose();
+  }
+});
 
 function said(text: string): NonNullable<VoiceJobSnapshot["result"]> {
   return {

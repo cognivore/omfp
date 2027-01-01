@@ -20,7 +20,7 @@ describe("voice dictation view model", () => {
       kind: "stop",
     });
     expect(voiceMicView("t2", { kind: "recording", target: "t1", startedAt: 0, level: 0.4 }, "ready")).toEqual({
-      kind: "start",
+      kind: "busy",
     });
     expect(voiceMicView("t1", { kind: "transcribing", target: "t1" }, "ready")).toEqual({ kind: "busy" });
   });

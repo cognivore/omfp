@@ -163,6 +163,28 @@ test(
   JOURNEY_MS,
 );
 
+// spec: UI-2196, UI-2193
+test(
+  "Start waits for dictation and voice Send delivers the entire first message",
+  async () => {
+    const j = await dictating("dictation-start");
+    const start = `${COMPOSER} [data-testid=send]`;
+    await j.click("[data-testid=add-thread]");
+    await j.element(`${COMPOSER}[data-draft=true]`);
+    await write(j, "Please", 0);
+    await j.element(`${start}:enabled`);
+    await j.click(MIC);
+    await j.element("body[data-sound=recorded]");
+    await j.element(`${start}:disabled`);
+    await j.click(SEND);
+    await j.element(`${LINE}[data-status=transcribing]`);
+    await j.element(`${start}:disabled`);
+    heard.resolve("check this");
+    await j.element("[data-testid=message][data-role=user]", "Please check this");
+  },
+  JOURNEY_MS,
+);
+
 // spec: UI-2193
 test(
   "arrow-up transcribes and sends straight away in a chat",

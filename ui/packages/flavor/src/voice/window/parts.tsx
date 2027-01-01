@@ -62,7 +62,8 @@ function VoicePanel({ client, target }: { client: VoiceClient; target: VoiceTarg
     if (event.key === "Escape") client.cancel();
   };
 
-  const transcribing = shown.kind === "transcribing";
+  const transcribing = shown.kind === "transcribing" || shown.kind === "starting";
+  const progress = shown.kind === "starting" ? text.starting : text.transcribing;
   return (
     <section
       ref={line}
@@ -88,15 +89,11 @@ function VoicePanel({ client, target }: { client: VoiceClient; target: VoiceTarg
         </>
       ) : (
         <>
-          {shown.kind === "recording" ? (
-            <Level level={shown.level} elapsed={elapsed} />
-          ) : (
-            <Progress label={text.transcribing} />
-          )}
+          {shown.kind === "recording" ? <Level level={shown.level} elapsed={elapsed} /> : <Progress label={progress} />}
           <IconButton
             key="send"
             variant="primary"
-            label={transcribing ? text.transcribing : text.send}
+            label={transcribing ? progress : text.send}
             icon={<Icon name="arrow-up" />}
             isPending={transcribing}
             data-testid="voice-send"
@@ -213,6 +210,11 @@ function VoiceMic({
 export function voicePart(client: VoiceClient): ComposerPart {
   return {
     id: "voice",
+    subscribe: client.subscribe,
+    blocksDraftStart: () => {
+      const state = client.getSnapshot();
+      return state.kind !== "idle" && state.kind !== "error" && state.target === "draft";
+    },
     // Made once per window module load: components stay stable for the window's life.
     // biome-ignore lint/correctness/noComponentHookFactories: one call per window, over its one client
     Panel: ({ threadId }: ComposerPartProps) => <VoicePanel client={client} target={threadId} />,

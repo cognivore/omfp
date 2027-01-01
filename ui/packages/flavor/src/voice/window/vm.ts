@@ -15,6 +15,7 @@ export type VoiceTarget = string | "draft";
 /** Local dictation state machine for this window. */
 export type VoiceState =
   | { readonly kind: "idle" }
+  | { readonly kind: "starting"; readonly target: VoiceTarget }
   | { readonly kind: "recording"; readonly target: VoiceTarget; readonly startedAt: number; readonly level: number }
   | { readonly kind: "transcribing"; readonly target: VoiceTarget }
   | { readonly kind: "error"; readonly target: VoiceTarget; readonly message: string };
@@ -33,7 +34,7 @@ export function voiceMicView(target: VoiceTarget, state: VoiceState, support: Vo
   if (state.kind === "recording" && state.target === target) {
     return { kind: "stop" };
   }
-  if (state.kind === "transcribing" && state.target === target) {
+  if (state.kind === "starting" || state.kind === "transcribing" || state.kind === "recording") {
     return { kind: "busy" };
   }
   if (support !== "ready") {
