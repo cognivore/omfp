@@ -1,4 +1,4 @@
-/** UI-1775, UI-1777, UI-2158. Index the active window once. Ranking never executes a command or fetches a preview. */
+/** UI-1775, UI-1777, UI-2158, UI-2195. Index the active window once. Ranking never executes a command or fetches a preview. */
 import type { IconName } from "@omfp/kit";
 import type { ThreadSummary } from "@omfp/protocol";
 import { type Binding, keyLabel, MAC } from "../keymap/keymap.ts";
@@ -11,7 +11,7 @@ import { hasTags, parseTagQuery, tagLabel } from "../vm/tags.ts";
 import { displayTitle, isArchived } from "../vm/threads.ts";
 import { builtinDescription } from "./help.ts";
 
-export type BuiltinShelf = "all" | "commands" | "threads" | "views" | "archive";
+export type BuiltinShelf = "all" | "commands" | "threads" | "workspaces" | "views" | "archive";
 export type ProviderShelf = `provider:${string}`;
 export type Shelf = BuiltinShelf | ProviderShelf;
 
@@ -37,6 +37,13 @@ type Intent =
       readonly takesArgs: boolean;
     }
   | { readonly kind: "view" }
+  | {
+      readonly kind: "workspace";
+      readonly latestThreadId: string | undefined;
+      readonly latestTitle: string | undefined;
+      readonly threadCount: number;
+      readonly updatedAt: number;
+    }
   | {
       readonly kind: "thread";
       readonly archived: boolean;
@@ -71,7 +78,11 @@ interface Index {
   readonly threads: readonly ThreadSummary[];
   readonly workspaces: ReadonlyMap<
     string,
-    { readonly name: string; readonly folders?: readonly { readonly name: string }[] }
+    {
+      readonly name: string;
+      readonly position?: number;
+      readonly folders?: readonly { readonly name: string }[];
+    }
   >;
   readonly views: readonly { readonly id: string; readonly title: string }[];
   readonly providers?: readonly PaletteProvider[];
@@ -146,6 +157,35 @@ const none: readonly string[] = Object.freeze([]);
 /** Whether choosing `command` opens the `:` line on its name, for the arguments it needs (UI-2083). */
 export function asksForArgs(command: Command): boolean {
   return command.optionalArgs !== true && !!command.args?.([]).length;
+}
+
+/** Whether `a` beats `b` as a workspace's latest active chat: writable chats first, then newest updated/created (UI-2195). */
+function isNewerWorkspaceThread(a: ThreadSummary, b: ThreadSummary): boolean {
+  const aReadOnly = a.readOnly === true;
+  const bReadOnly = b.readOnly === true;
+  if (aReadOnly !== bReadOnly) return !aReadOnly;
+  if (a.updatedAt !== b.updatedAt) return a.updatedAt > b.updatedAt;
+  if (a.createdAt !== b.createdAt) return a.createdAt > b.createdAt;
+  return a.id < b.id;
+}
+
+/** The active visible thread to open when choosing a workspace in the palette, or `undefined` to open a draft (UI-2195). */
+export function latestWorkspaceThread(
+  threads: Iterable<ThreadSummary>,
+  workspaceId: string,
+): ThreadSummary | undefined {
+  let best: ThreadSummary | undefined;
+  for (const t of threads) {
+    if (t.workspaceId !== workspaceId || isArchived(t) || (t.ephemeral === true && !t.needsAttention)) continue;
+    if (best === undefined || isNewerWorkspaceThread(t, best)) best = t;
+  }
+  return best;
+}
+
+function isWorkspaceKeyword(word: string, literal: boolean): boolean {
+  if (word === "workspace" || word === "workspaces") return true;
+  if (literal) return false;
+  return word === "ws" || (word.length >= 6 && "workspaces".startsWith(word));
 }
 
 export function buildChoices(index: Index): readonly Choice[] {
@@ -223,6 +263,57 @@ export function buildChoices(index: Index): readonly Choice[] {
   for (const { id, title } of index.views) {
     const names = words([title, id]);
     result.push(Object.freeze({ kind: "view", id, title, detail: id, rank: 60, keys: none, names, search: names }));
+  }
+  const latestByWorkspace = new Map<string, ThreadSummary>();
+  const activeCountByWorkspace = new Map<string, number>();
+  for (const t of index.threads) {
+    if (isArchived(t) || (t.ephemeral === true && !t.needsAttention)) continue;
+    activeCountByWorkspace.set(t.workspaceId, (activeCountByWorkspace.get(t.workspaceId) ?? 0) + 1);
+    const prev = latestByWorkspace.get(t.workspaceId);
+    if (prev === undefined || isNewerWorkspaceThread(t, prev)) latestByWorkspace.set(t.workspaceId, t);
+  }
+  const orderedWorkspaces = [...index.workspaces.entries()].sort(([aId, a], [bId, b]) => {
+    const aLatest = latestByWorkspace.get(aId);
+    const bLatest = latestByWorkspace.get(bId);
+    if ((aLatest !== undefined) !== (bLatest !== undefined)) return aLatest !== undefined ? -1 : 1;
+    if (aLatest !== undefined && bLatest !== undefined && aLatest.updatedAt !== bLatest.updatedAt) {
+      return bLatest.updatedAt - aLatest.updatedAt;
+    }
+    const aPos = a.position ?? Number.MAX_SAFE_INTEGER;
+    const bPos = b.position ?? Number.MAX_SAFE_INTEGER;
+    if (aPos !== bPos) return aPos - bPos;
+    return a.name.localeCompare(b.name) || (aId < bId ? -1 : aId > bId ? 1 : 0);
+  });
+  const workspaceDenom = orderedWorkspaces.length + 1;
+  for (let i = 0; i < orderedWorkspaces.length; i += 1) {
+    const entry = orderedWorkspaces[i];
+    if (entry === undefined) continue;
+    const [wsId, ws] = entry;
+    const title = ws.name.trim() === "" ? wsId : ws.name;
+    const latest = latestByWorkspace.get(wsId);
+    const latestTitle = latest === undefined ? undefined : displayTitle(latest);
+    const detail =
+      latestTitle === undefined
+        ? strings.shell.palette.workspaceEmpty
+        : strings.shell.palette.workspaceLatest(latestTitle);
+    const names = words([title, title.replace(/[-_]+/g, " ")]);
+    const search = words([...names, wsId, ...(ws.folders?.map((f) => f.name) ?? [])]);
+    result.push(
+      Object.freeze({
+        kind: "workspace",
+        id: wsId,
+        title,
+        detail,
+        latestThreadId: latest?.id,
+        latestTitle,
+        threadCount: activeCountByWorkspace.get(wsId) ?? 0,
+        updatedAt: latest?.updatedAt ?? 0,
+        rank: 58 + i / workspaceDenom,
+        keys: none,
+        names,
+        search,
+      }),
+    );
   }
   for (const provider of index.providers ?? []) {
     const defaultIcon: IconName = provider.icon ?? "search";
@@ -349,6 +440,8 @@ function accepts(item: Choice, { shelf, tags }: Query) {
       return shelf === "commands" || shelf === "all";
     case "view":
       return shelf === "views" || shelf === "all";
+    case "workspace":
+      return shelf === "workspaces" || shelf === "all";
     case "thread":
       return item.archived ? shelf === "archive" : shelf === "threads" || shelf === "all";
     case "provider":
@@ -403,6 +496,7 @@ function score(item: Choice, query: Query, fuzzy: boolean): { order: number; bod
     if (item.names.some((n) => n.startsWith(word))) sum += 1;
     else if (item.names.some((n) => n.includes(word))) sum += 2;
     else if (item.search.some((n) => n.includes(word))) sum += 4;
+    else if (item.kind === "workspace" && isWorkspaceKeyword(word, literal)) sum += 4;
     else if (item.kind === "provider" && item.searchTextNormal.includes(word)) {
       sum += 6;
       bodyTerms.push(word);
@@ -431,6 +525,7 @@ export function filterChoices(
     .map((item) => (query.shelf === "tags" ? tagged(item) : item));
   for (const item of offered) {
     if (item.kind === "thread" && query.shelf === "all" && !query.search && item.rank >= 90) continue;
+    if (item.kind === "workspace" && query.shelf === "all" && !query.search) continue;
     if (item.kind === "provider" && query.shelf === "all" && !query.search) continue;
     const hit = score(item, query, false);
     const threadSnippet = item.kind === "thread" && query.words ? snippets.get(item.id) : undefined;

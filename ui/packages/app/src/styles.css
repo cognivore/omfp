@@ -482,7 +482,9 @@
   }
 
   @media (max-width: 23rem) {
-    .omfp-palette__body[data-phone] .omfp-palette__filters:has(button:nth-of-type(6)) .omfp-button {
+    .omfp-palette__body[data-phone]
+      .omfp-palette__filters:has(button:nth-of-type(6)):not(:has(button:nth-of-type(7)))
+      .omfp-button {
       min-inline-size: max(30%, var(--omfp-touch));
     }
   }

@@ -1,5 +1,5 @@
 /**
- * The window's searchable palette for desktop and phone (UI-460..464, UI-1775..1779, UI-2158).
+ * The window's searchable palette for desktop and phone (UI-460..464, UI-1775..1779, UI-2158, UI-2195).
  * Selection stays local until a deliberate choice. A command runs against the original focus, after the modal closes.
  */
 import { Button, Dialog, Icon, IconButton, type IconName, Kbd, TextField } from "@omfp/kit";
@@ -42,6 +42,7 @@ import {
   buildChoices,
   type Choice,
   filterChoices,
+  latestWorkspaceThread,
   type PaletteProviderPrefix,
   parsePaletteQuery,
   providerIdOfShelf,
@@ -75,6 +76,7 @@ const icons = new Map<string, IconName>([
 ]);
 function choiceIcon(row: Choice): IconName {
   if (row.kind === "provider") return row.icon;
+  if (row.kind === "workspace") return "folder";
   if (row.kind === "thread") return row.archived ? "archive" : "message-square";
   if (row.kind === "view") return "panel-right";
   return icons.get(row.id) ?? (row.custom ? "settings-2" : "command");
@@ -286,7 +288,7 @@ function CommandsSheet({
         scopes: origin.scopes,
         bindings: state.bindings,
         threads: standalone ? [] : [...index.values()],
-        workspaces,
+        workspaces: standalone ? new Map() : workspaces,
         views: standalone ? [] : views.views,
         providers: registeredProviders,
         recent,
@@ -319,6 +321,14 @@ function CommandsSheet({
       if (currentWorkspaceId(host) !== workspaceId || host.window.get(SELECTED_THREAD) !== origin.thread) return;
       if (row.kind === "provider") {
         Promise.resolve(row.run()).catch(report);
+        return;
+      }
+      if (row.kind === "workspace") {
+        const snap = host.frames.getSnapshot().index;
+        if (!snap.workspaces.has(row.id)) return;
+        const latest = latestWorkspaceThread(snap.threads.values(), row.id);
+        if (latest !== undefined) actions.select(latest.id);
+        else actions.openDraft(row.id);
         return;
       }
       if (row.kind === "thread") {
@@ -413,7 +423,7 @@ function CommandsSheet({
   let position = 0;
   const builtinShelves: readonly BuiltinShelf[] = standalone
     ? ["commands"]
-    : ["all", "commands", "threads", "views", "archive"];
+    : ["all", "commands", "threads", "workspaces", "views", "archive"];
   const shelves: readonly { readonly key: Shelf; readonly label: string }[] = [
     ...builtinShelves.map((key) => ({ key, label: text.shelves[key] })),
     ...registeredProviders.map((provider) => ({ key: providerShelf(provider.id), label: provider.title })),
@@ -560,6 +570,7 @@ function CommandsSheet({
                           }
                           data-testid="commands-row"
                           data-command={row.kind === "command" ? row.id : undefined}
+                          data-workspace={row.kind === "workspace" ? row.id : undefined}
                           data-provider={row.kind === "provider" ? row.providerId : undefined}
                           data-provider-item={row.kind === "provider" ? row.id : undefined}
                           data-highlight={highlighted || undefined}
@@ -591,6 +602,11 @@ function CommandsSheet({
                           </span>
                           {row.kind === "thread" && row.updatedAt > 0 && (
                             <span className="omfp-palette__age" data-testid="palette-thread-age">
+                              {relativeAge(row.updatedAt, now)}
+                            </span>
+                          )}
+                          {row.kind === "workspace" && row.updatedAt > 0 && (
+                            <span className="omfp-palette__age" data-testid="palette-workspace-age">
                               {relativeAge(row.updatedAt, now)}
                             </span>
                           )}

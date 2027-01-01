@@ -26,6 +26,9 @@ the pre-upgrade copy. Keep the upgraded directory for its receipts. Restoring a 
 
 ### Added
 
+- Search and jump to workspaces directly from the command palette (`Ctrl+K` / `Cmd+K`) by workspace name, folder name,
+  or `workspace` / `workspaces` / `ws` keywords, or browse them on the new **Workspaces** filter shelf. Choosing a
+  workspace opens its latest active chat, or starts a new draft in that workspace when it has no active chats.
 - Move chats between workspaces, whichever agent runs them. Claude Code, Codex and Antigravity threads used to be pinned
   to one workspace; they now keep their conversation and continue in the other folder, if their profile allows it. Use
   `:move`, **Move…** in a chat's `⋯` menu, a thread's context menu, or drag it in the left column.
