@@ -9,7 +9,12 @@ import { afterAll, afterEach, beforeAll, describe, expect, spyOn, test } from "b
 import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { buildChoices, filterChoices, parsePaletteQuery } from "../../../app/src/frame/palette-model.ts";
-import { normalizePalettePrefix, registerBrowserAugmenter, WidgetScope } from "../../../app/src/sdk/index.ts";
+import {
+  FRAME_LAYOUT,
+  normalizePalettePrefix,
+  registerBrowserAugmenter,
+  WidgetScope,
+} from "../../../app/src/sdk/index.ts";
 import { strings } from "../../../app/src/strings/index.ts";
 import { renderWithHost, testHost } from "../../../app/test/support/host.tsx";
 import { BrowserStore } from "../../src/browser/store.ts";
@@ -68,6 +73,41 @@ function wireStore(store: BrowserStore) {
 }
 
 describe("omfp:browser", () => {
+  // spec: UI-2087, UI-2191
+  test("the phone menu closes the current tab and replaces the last tab with home", async () => {
+    const home = "https://home.example/";
+    const store = new BrowserStore(":memory:", home);
+    try {
+      const first = store.listBuffers().activeId;
+      store.openBuffer({ url: "https://second.example/", activate: true });
+      const base = wireStore(store);
+      base.host.window.set(FRAME_LAYOUT, "mobile");
+      renderWithHost(
+        <WidgetScope value={{ instance: "browser", reference: "omfp:browser", workspaceId: "w1" }}>
+          <BrowserWidget />
+        </WidgetScope>,
+        base,
+      );
+      const user = userEvent.setup();
+      const closeCurrent = async () => {
+        await user.click(screen.getByLabelText("Browser menu"));
+        await user.click(screen.getByRole("button", { name: "Close tab" }));
+        await waitFor(() => expect(screen.queryByText("Close tab")).toBeNull());
+      };
+      await waitFor(() => expect(screen.getByTestId("browser-url-pill").title).toBe("https://second.example/"));
+      expect(screen.queryAllByRole("tab")).toHaveLength(0);
+      await closeCurrent();
+      expect(store.listBuffers().activeId).toBe(first);
+      expect(screen.getByTestId("browser-url-pill").title).toBe(home);
+      await closeCurrent();
+      const after = store.listBuffers();
+      expect(after.activeId).not.toBe(first);
+      expect(after.buffers.map((buffer) => buffer.url)).toEqual([home]);
+    } finally {
+      store.close();
+    }
+  });
+
   // spec: UI-2087, UI-2088, UI-2191
   test("mounts persistent multi-buffer native WebViews, opens new windows as buffers, and routes augmenter RPCs", async () => {
     expect((await import(widgetEntry("browser"))).default).toBe(BrowserWidget);

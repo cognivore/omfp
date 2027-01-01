@@ -3386,6 +3386,10 @@
 
   .omfp-browser__buf-host {
     flex: none;
+    max-inline-size: 40%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     color: var(--omfp-on-surface-variant);
   }
 

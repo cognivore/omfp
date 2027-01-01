@@ -745,6 +745,17 @@ export function BrowserWidget(): ReactNode {
             <Button size="sm" variant="primary" onPress={() => void openNewBuffer()}>
               + New buffer
             </Button>
+            {compact && activeBuffer && (
+              <Button
+                icon={<Icon name="x" />}
+                onPress={() => {
+                  setPanel("none");
+                  void closeOneBuffer(activeBuffer.id);
+                }}
+              >
+                Close tab
+              </Button>
+            )}
             <Button size="sm" variant="secondary" onPress={openBufferSearch}>
               ⌘K buf
             </Button>
@@ -791,9 +802,10 @@ export function BrowserWidget(): ReactNode {
                     #{b.num} {b.title || b.host}
                   </button>
                   <span className="omfp-browser__buf-host">{b.host.replace(/^www\./, "")}</span>
-                  {snapshot.buffers.length > 1 && (
+                  {(compact || snapshot.buffers.length > 1) && (
                     <IconButton
                       label={`Close buffer ${b.num}`}
+                      size={compact ? "md" : "sm"}
                       icon={<Icon name="x" />}
                       onPress={() => void closeOneBuffer(b.id)}
                     />
