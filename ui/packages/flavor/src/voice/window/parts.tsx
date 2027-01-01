@@ -1,7 +1,7 @@
 /**
- * Opt-in Whisper MLX voice dictation composer part (UI-2170..UI-2172): adds the composer mic button, the one line that
- * shows a recording, its transcription or an error (UI-2177), and the `:dictate` command, to the composers of threads,
- * of the draft thread (UI-2178) and of chats on other machines (UI-2176).
+ * Opt-in Whisper MLX voice dictation composer part (UI-2170, UI-2172, UI-2193): adds the composer mic button, the one
+ * line that shows a recording, its transcription or an error (UI-2194), and the `:dictate` command, to the composers of
+ * threads, of the draft thread (UI-2178) and of chats on other machines (UI-2176).
  */
 
 import { Icon, IconButton, Progress } from "omfp/kit";
@@ -33,8 +33,8 @@ function useElapsed(client: VoiceClient, startedAt: number | undefined): string 
 }
 
 /**
- * The dictation on one line above its composer (UI-2177): the level, the time, transcribe and cancel; then Whisper at
- * work, or what went wrong.
+ * The dictation on one line above its composer (UI-2194): the level, the time, send (↑) and insert into composer (↓);
+ * then Whisper at work with cancel (×), or what went wrong.
  */
 function VoicePanel({ client, target }: { client: VoiceClient; target: VoiceTarget }) {
   const state = useVoiceState(client);
@@ -73,9 +73,19 @@ function VoicePanel({ client, target }: { client: VoiceClient; target: VoiceTarg
       onKeyDown={onKeyDown}
     >
       {shown.kind === "error" ? (
-        <p className="omfp-voice__message" role="alert">
-          {shown.message}
-        </p>
+        <>
+          <p className="omfp-voice__message" role="alert">
+            {shown.message}
+          </p>
+          <IconButton
+            key="dismiss"
+            variant="secondary"
+            label={text.dismiss}
+            icon={<Icon name="x" />}
+            data-testid="voice-dismiss"
+            onPress={() => client.cancel()}
+          />
+        </>
       ) : (
         <>
           {shown.kind === "recording" ? (
@@ -84,22 +94,35 @@ function VoicePanel({ client, target }: { client: VoiceClient; target: VoiceTarg
             <Progress label={text.transcribing} />
           )}
           <IconButton
+            key="send"
             variant="primary"
-            label={transcribing ? text.transcribing : text.stop}
-            icon={<Icon name="check" />}
+            label={transcribing ? text.transcribing : text.send}
+            icon={<Icon name="arrow-up" />}
             isPending={transcribing}
-            data-testid="voice-stop"
-            onPress={() => void client.stopAndTranscribe()}
+            data-testid="voice-send"
+            onPress={() => void client.stopAndSend()}
           />
+          {transcribing ? (
+            <IconButton
+              key="cancel"
+              variant="secondary"
+              label={text.cancel}
+              icon={<Icon name="x" />}
+              data-testid="voice-cancel"
+              onPress={() => client.cancel()}
+            />
+          ) : (
+            <IconButton
+              key="insert"
+              variant="secondary"
+              label={text.insert}
+              icon={<Icon name="arrow-down" />}
+              data-testid="voice-insert"
+              onPress={() => void client.stopAndTranscribe()}
+            />
+          )}
         </>
       )}
-      <IconButton
-        variant="secondary"
-        label={shown.kind === "error" ? text.dismiss : text.cancel}
-        icon={<Icon name="x" />}
-        data-testid={shown.kind === "error" ? "voice-dismiss" : "voice-cancel"}
-        onPress={() => client.cancel()}
-      />
     </section>
   );
 }

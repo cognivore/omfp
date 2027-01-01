@@ -1,8 +1,8 @@
 /**
- * Window-side dictation controller (UI-2170..UI-2172, UI-2175): coordinates microphone recording, streams captured
- * audio via async chunked `voice.job_*` RPCs (`user.call`, keeping every call well under the 10-second user-host
- * deadline), and inserts the resulting Whisper transcript at the caret of the target composer, whose draft is
- * `draftKey(threadId)` or `DRAFT_MESSAGE`.
+ * Window-side dictation controller (UI-2170, UI-2172, UI-2175, UI-2193): coordinates microphone recording, streams
+ * captured audio via async chunked `voice.job_*` RPCs (`user.call`, keeping every call well under the 10-second
+ * user-host deadline), and inserts the resulting Whisper transcript at the caret of the target composer (and sends it
+ * immediately when requested), whose draft is `draftKey(threadId)` or `DRAFT_MESSAGE`.
  */
 
 import {
@@ -111,8 +111,9 @@ export class VoiceClient {
     }
   }
 
-  /** Stops the active recording, sends it to the pooled GPU Whisper backend, and inserts its text at the caret. */
-  async stopAndTranscribe(): Promise<void> {
+  /** Stops the active recording, sends it to the pooled GPU Whisper backend, inserts its text at the caret, and sends
+   * immediately when `options.send` is true. */
+  async stopAndTranscribe(options?: { readonly send?: boolean }): Promise<void> {
     if (this.#state.kind !== "recording" || this.#recording === undefined) return;
     const { target } = this.#state;
     const recording = this.#recording;
@@ -136,7 +137,7 @@ export class VoiceClient {
         return;
       }
 
-      insertAtCaret(this.#host, slotOf(target), spoken);
+      insertAtCaret(this.#host, slotOf(target), spoken, options?.send === true ? { send: true } : undefined);
       this.#set(IDLE_VOICE);
     } catch (error) {
       if (this.#generation !== gen) return;
@@ -147,6 +148,11 @@ export class VoiceClient {
         this.#activeJobId = undefined;
       }
     }
+  }
+
+  /** Stops the active recording, transcribes it, puts it into the composer, and sends it straight away. */
+  async stopAndSend(): Promise<void> {
+    await this.stopAndTranscribe({ send: true });
   }
 
   async #transcribeClip(audioBase64: string, mimeType: string, gen: number): Promise<TranscribeResult> {

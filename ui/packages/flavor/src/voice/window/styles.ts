@@ -1,4 +1,4 @@
-/** Styles for the opt-in Whisper MLX dictation line (UI-2177), built strictly with OMFP theme tokens. */
+/** Styles for the opt-in Whisper MLX dictation line (UI-2194), built strictly with OMFP theme tokens. */
 export const VOICE_CSS = `@layer omfp-kit {
   /* As tall as the composer's own small buttons, its ends over theirs. */
   .omfp-voice {

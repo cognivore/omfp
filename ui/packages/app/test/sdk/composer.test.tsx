@@ -207,11 +207,32 @@ const TEXT = "Please check the tests";
 const MIDDLE = "Please ".length;
 
 /** A chat's composer over its window slot, which outlives it, beside a button that takes the focus as a mic does. */
-function Chat({ locked = false }: { locked?: boolean }) {
+function Chat({
+  locked = false,
+  busy = false,
+  sendDisabled,
+  onSend,
+}: {
+  locked?: boolean;
+  busy?: boolean;
+  sendDisabled?: boolean;
+  onSend?: (text: string, mode: string) => void;
+}) {
   const [draft, setDraft] = useWindowState(HERE);
   return (
     <>
-      <ChatComposer slot={HERE} draft={draft} onDraftChange={setDraft} onSend={() => {}} locked={locked} />
+      <ChatComposer
+        slot={HERE}
+        draft={draft}
+        onDraftChange={setDraft}
+        busy={busy}
+        locked={locked}
+        {...(sendDisabled === undefined ? {} : { sendDisabled })}
+        onSend={(mode) => {
+          onSend?.(draft.text, mode);
+          setDraft(() => EMPTY_DRAFT);
+        }}
+      />
       <button type="button" data-testid="mic">
         mic
       </button>
@@ -383,7 +404,96 @@ describe("insertAtCaret (omfp/sdk)", () => {
     expect([focused(), ...caret()]).toEqual(["composer-input", MIDDLE, MIDDLE]);
   });
 
-  // spec: UI-2177
+  // spec: UI-2193
+  test("insertAtCaret with send submits the inserted draft (idle prompt and busy steer)", () => {
+    const sent: [string, string][] = [];
+    const test = testHost();
+    const { host, view } = renderWithHost(<Chat onSend={(body, mode) => sent.push([body, mode])} />, test);
+    toMic();
+    act(() => insertAtCaret(host, HERE, "Ship it now", { send: true }));
+    expect([sent, host.window.get(HERE).text]).toEqual([[["Ship it now", "prompt"]], ""]);
+
+    view.rerender(
+      <OmfpProvider host={host}>
+        <Chat busy onSend={(body, mode) => sent.push([body, mode])} />
+      </OmfpProvider>,
+    );
+    act(() => host.window.set(HERE, { ...EMPTY_DRAFT, text: "Please check" }));
+    toMic();
+    act(() => insertAtCaret(host, HERE, "the logs", { send: true }));
+    expect([sent, host.window.get(HERE).text]).toEqual([
+      [
+        ["Ship it now", "prompt"],
+        ["Please check the logs", "steer"],
+      ],
+      "",
+    ]);
+  });
+
+  // spec: UI-2193, UI-2175
+  test("insertAtCaret with send on a touch screen sends without focusing the composer", () => {
+    const pointer = new PointerMedia(true);
+    try {
+      const sent: [string, string][] = [];
+      const test = testHost();
+      const { host } = renderWithHost(<Chat onSend={(body, mode) => sent.push([body, mode])} />, test);
+      toMic();
+      act(() => insertAtCaret(host, HERE, "Sent from phone", { send: true }));
+      expect([sent, host.window.get(HERE).text, focused()]).toEqual([[["Sent from phone", "prompt"]], "", "mic"]);
+    } finally {
+      pointer.restore();
+    }
+  });
+
+  // spec: UI-2193
+  test("insertAtCaret with send keeps the draft unsent when locked, disabled, or left behind", () => {
+    const sent: [string, string][] = [];
+    const test = testHost();
+    const { host, view } = renderWithHost(<Chat locked onSend={(body, mode) => sent.push([body, mode])} />, test);
+    act(() => insertAtCaret(host, HERE, "while locked", { send: true }));
+    expect([sent, host.window.get(HERE).text]).toEqual([[], "while locked"]);
+    // Unlocking later must not unexpectedly send the earlier dictation.
+    view.rerender(
+      <OmfpProvider host={host}>
+        <Chat onSend={(body, mode) => sent.push([body, mode])} />
+      </OmfpProvider>,
+    );
+    expect([sent, host.window.get(HERE).text]).toEqual([[], "while locked"]);
+
+    // Disabled composer: stays in draft, never sends once re-enabled.
+    act(() => host.window.set(HERE, EMPTY_DRAFT));
+    view.rerender(
+      <OmfpProvider host={host}>
+        <Chat sendDisabled onSend={(body, mode) => sent.push([body, mode])} />
+      </OmfpProvider>,
+    );
+    act(() => insertAtCaret(host, HERE, "while offline", { send: true }));
+    expect([sent, host.window.get(HERE).text]).toEqual([[], "while offline"]);
+    view.rerender(
+      <OmfpProvider host={host}>
+        <Chat onSend={(body, mode) => sent.push([body, mode])} />
+      </OmfpProvider>,
+    );
+    expect([sent, host.window.get(HERE).text]).toEqual([[], "while offline"]);
+
+    // Left behind (unmounted): stays in draft, never sends upon returning.
+    act(() => host.window.set(HERE, EMPTY_DRAFT));
+    view.rerender(
+      <OmfpProvider host={host}>
+        <p>another chat</p>
+      </OmfpProvider>,
+    );
+    act(() => insertAtCaret(host, HERE, "left behind", { send: true }));
+    expect([sent, host.window.get(HERE).text]).toEqual([[], "left behind"]);
+    view.rerender(
+      <OmfpProvider host={host}>
+        <Chat onSend={(body, mode) => sent.push([body, mode])} />
+      </OmfpProvider>,
+    );
+    expect([sent, host.window.get(HERE).text]).toEqual([[], "left behind"]);
+  });
+
+  // spec: UI-2194
   test("focusComposer gives a shown composer the focus where its caret was, and no other one", () => {
     const { host, text } = typedChat(MIDDLE);
     toMic();
@@ -393,7 +503,7 @@ describe("insertAtCaret (omfp/sdk)", () => {
     expect([focused(), ...caret(), text()]).toEqual(["composer-input", MIDDLE, MIDDLE, TEXT]);
   });
 
-  // spec: UI-2177
+  // spec: UI-2194
   test("focusComposer keeps a touch screen's keyboard down", () => {
     const pointer = new PointerMedia(true);
     try {

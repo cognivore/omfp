@@ -1,5 +1,5 @@
 /**
- * Window module for opt-in local Whisper MLX voice dictation (`ctx.window.load`, UI-2170..UI-2172).
+ * Window module for opt-in local Whisper MLX voice dictation (`ctx.window.load`, UI-2170, UI-2172, UI-2193).
  * Loaded only when the user opts into `voice` (`flavor`'s `voice: true` / `{ ... }` or `voicePlugin`).
  */
 

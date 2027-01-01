@@ -3,7 +3,7 @@
  * widgets: one keymap-driven `<form className="omfp-composer">` with live `KEYMAP_BINDINGS` (Enter, Queue, Newline,
  * Esc, `i`, `Ctrl-c`, `u`, readline editing), modifier-held `Steer`/`Queue` preview, touch/phone/tight-width layout,
  * attachments, paste chips, and delivery status; and {@link insertAtCaret} and {@link focusComposer}, which dictation
- * ends with (UI-2175, UI-2177).
+ * ends with (UI-2175, UI-2193, UI-2194).
  */
 
 import { threadLinkUrl } from "@omfp/core";
@@ -596,14 +596,31 @@ interface KeptCaret {
 }
 
 const keptCaretKey = (slot: WindowKey<Draft>) => windowKey<KeptCaret | undefined>(`caret/${slot.name}`, undefined);
+const NO_PENDING_SEND = windowKey<Draft | undefined>("composer/no-pending-send", undefined);
+const PENDING_SEND_KEYS = new Map<string, WindowKey<Draft | undefined>>();
+
+function pendingSendKey(slot: WindowKey<Draft>): WindowKey<Draft | undefined> {
+  let key = PENDING_SEND_KEYS.get(slot.name);
+  if (key === undefined) {
+    key = windowKey<Draft | undefined>(`send/${slot.name}`, undefined);
+    PENDING_SEND_KEYS.set(slot.name, key);
+  }
+  return key;
+}
 
 /**
  * Puts `spoken` into the draft kept in `slot`, over the selection or at the caret of its composer, spaced from the words
  * beside it (UI-2175). The composer shown takes the focus and the text as if typed, so undo takes it back. One that
  * cannot be typed in now — gone with its chat, hidden, read-only while its message is on its way, behind a dialog, or
  * on a touch screen, where the focus would raise the keyboard — gets it through the draft, where its caret was left.
+ * With `send: true`, a shown, unlocked composer sends the resulting draft straight away once it renders it (UI-2193).
  */
-export function insertAtCaret({ window }: OmfpHost, slot: WindowKey<Draft>, spoken: string): void {
+export function insertAtCaret(
+  { window }: OmfpHost,
+  slot: WindowKey<Draft>,
+  spoken: string,
+  options?: { readonly send?: boolean },
+): void {
   const draft = window.get(slot);
   const target = visibleComposerTarget((composer) => composer.edits(window, slot));
   const field = target?.input() ?? null;
@@ -619,18 +636,25 @@ export function insertAtCaret({ window }: OmfpHost, slot: WindowKey<Draft>, spok
         : { start: end, end };
   const edit = dictation(draft, selection, spoken);
   if (edit === undefined) return;
+  let inserted: Draft | undefined;
   if (target !== undefined && input !== null && !input.readOnly) {
     if (!target.touch()) input.focus();
     // Typed where the focus is, which a dialog may have kept.
     if (input === document.activeElement) {
       replaceLineEdit(input, edit, target.onChange);
       input.setSelectionRange(edit.caret, edit.caret);
-      return;
+      inserted = window.get(slot);
     }
   }
-  const text = draft.text.slice(0, edit.from) + edit.insert + draft.text.slice(edit.to);
-  window.set(slot, applyEdit(draft, text, edit.from + edit.insert.length).draft);
-  window.set(keptCaretKey(slot), { text, start: edit.caret, end: edit.caret });
+  if (inserted === undefined) {
+    const text = draft.text.slice(0, edit.from) + edit.insert + draft.text.slice(edit.to);
+    inserted = applyEdit(draft, text, edit.from + edit.insert.length).draft;
+    window.set(slot, inserted);
+    window.set(keptCaretKey(slot), { text, start: edit.caret, end: edit.caret });
+  }
+  if (options?.send === true && target !== undefined && !target.locked() && inserted !== draft) {
+    window.set(pendingSendKey(slot), inserted);
+  }
 }
 
 /** Gives the focus to the shown composer of `slot`, its caret where it was left. A touch screen keeps its keyboard down. */
@@ -1063,6 +1087,22 @@ export function ChatComposer({
   const effectiveAttachDisabled = attachDisabled ?? locked;
   const mode: SendMode = allowQueue ? sendMode(busy, queueHeld) : "prompt";
   const other = allowQueue ? alternative(mode) : undefined;
+  const sendSlot = slot === undefined ? NO_PENDING_SEND : pendingSendKey(slot);
+  const [pendingSend] = useWindowState(sendSlot);
+
+  useEffect(() => {
+    if (slot === undefined || pendingSend === undefined) return;
+    if (pendingSend !== draft) {
+      if (host.window.get(slot) !== pendingSend) {
+        host.window.set(sendSlot, undefined);
+      }
+      return;
+    }
+    host.window.set(sendSlot, undefined);
+    if (!locked && !effectiveSendDisabled) {
+      onSend(sendMode(allowQueue && busy, false));
+    }
+  }, [slot, sendSlot, pendingSend, draft, locked, effectiveSendDisabled, allowQueue, busy, onSend, host.window]);
 
   const typed = (value: string) => {
     pastes.onChange(value);

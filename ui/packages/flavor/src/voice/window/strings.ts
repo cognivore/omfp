@@ -1,6 +1,8 @@
-/** User-facing texts for opt-in GPU-pooled Whisper voice dictation (UI-2170..UI-2172, UI-2177). */
+/** User-facing texts for opt-in GPU-pooled Whisper voice dictation (UI-2170, UI-2172, UI-2193, UI-2194). */
 export const text = {
   start: "Dictate with Whisper",
+  send: "Stop and send",
+  insert: "Stop and insert into composer",
   stop: "Stop and transcribe",
   cancel: "Cancel dictation",
   dismiss: "Dismiss",
@@ -15,5 +17,5 @@ export const text = {
   emptySpeech: "No speech detected in recording.",
   dictateCommand: "Start or stop Whisper voice dictation into the composer",
   dictateDescription:
-    "Records from the microphone and transcribes across the opt-in Whisper GPU pool into the current draft. While it records, Space or Enter transcribes and Escape cancels.",
+    "Records from the microphone and transcribes across the opt-in Whisper GPU pool. While it records, Space or Enter sends, the down arrow inserts into the composer, and Escape cancels.",
 };

@@ -1,4 +1,4 @@
-/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2171, UI-2175..UI-2178). */
+/** L4 DOM tests for opt-in GPU-pooled Whisper voice dictation in the chat composer (UI-2170, UI-2175, UI-2176, UI-2178, UI-2193, UI-2194). */
 
 import { afterEach, expect, test } from "bun:test";
 import { act, cleanup, fireEvent, screen } from "@testing-library/react";
@@ -47,8 +47,18 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
   let stopResolver = Promise.withResolvers<RecordedAudio>();
   const jobStartCalls: unknown[] = [];
   const jobCancelCalls: unknown[] = [];
+  const promptCalls: unknown[] = [];
+  const createCalls: unknown[] = [];
   let pollAnswer = Promise.withResolvers<VoiceJobSnapshot>();
 
+  client.answers.set("thread.prompt", (raw) => {
+    promptCalls.push(raw);
+    return { agentInvoked: true };
+  });
+  client.answers.set("threads.create", (raw) => {
+    createCalls.push(raw);
+    return { id: "t-created", threadId: "t-created" };
+  });
   client.answers.set("user.call", (raw) => {
     const { method, params } = raw as { method: string; params: unknown };
     if (method === "voice.job_start") {
@@ -90,6 +100,8 @@ function setup(options: { support?: VoiceSupport; clip?: RecordedAudio; startErr
     show: (chat: ReactNode) => view.rerender(<OmfpProvider host={base.host}>{chat}</OmfpProvider>),
     jobStartCalls,
     jobCancelCalls,
+    promptCalls,
+    createCalls,
     get cancelCount() {
       return cancelCount;
     },
@@ -149,8 +161,8 @@ function focus(): readonly unknown[] {
   return [active?.getAttribute("data-testid"), active?.selectionStart, active?.selectionEnd];
 }
 
-// spec: UI-2170, UI-2171, UI-2175
-test("records audio, transcribes via async voice.job_start + voice.job_poll, and puts the text into the thread draft", async () => {
+// spec: UI-2170, UI-2193, UI-2175
+test("records audio, transcribes via async voice.job_start + voice.job_poll, and inserts into the thread draft on arrow-down", async () => {
   const f = setup({
     clip: { audioBase64: Buffer.from("opus-clip").toString("base64"), mimeType: "audio/webm;codecs=opus" },
   });
@@ -170,9 +182,9 @@ test("records audio, transcribes via async voice.job_start + voice.job_poll, and
     expect(mic.getAttribute("data-voice")).toBe("stop");
     f.emitLevel(0.75);
 
-    const stopBtn = screen.getByTestId("voice-stop");
+    const insertBtn = screen.getByTestId("voice-insert");
     await act(async () => {
-      fireEvent.click(stopBtn);
+      fireEvent.click(insertBtn);
     });
 
     expect(screen.getByTestId("voice-panel").getAttribute("data-status")).toBe("transcribing");
@@ -195,12 +207,58 @@ test("records audio, transcribes via async voice.job_start + voice.job_poll, and
 
     expect(screen.queryByTestId("voice-panel")).toBeNull();
     expect(f.base.host.window.get(draftKey("t1")).text).toBe("Please check: run the tests on GPU pool");
+    expect(f.promptCalls).toEqual([]);
   } finally {
     f.dispose();
   }
 });
 
-// spec: UI-2171
+// spec: UI-2193, UI-2194
+test("pressing arrow-up transcribes and sends the message straight away on a thread, draft, and remote chat", async () => {
+  const f = setup({ clip: CLIP });
+  try {
+    act(() => {
+      f.base.host.window.set(draftKey("t1"), { text: "Please check:", images: [], pastes: [] });
+    });
+    await press("voice-mic");
+    await press("voice-send");
+    expect(screen.getByTestId("voice-panel").getAttribute("data-status")).toBe("transcribing");
+    await f.resolveTranscribe(said("run the tests"));
+    expect(screen.queryByTestId("voice-panel")).toBeNull();
+    expect(f.base.host.window.get(draftKey("t1")).text).toBe("");
+    expect(f.promptCalls).toEqual([{ threadId: "t1", text: "Please check: run the tests" }]);
+
+    // Empty speech on send shows an error and never sends existing draft text.
+    f.resetTranscribe();
+    act(() => {
+      f.base.host.window.set(draftKey("t1"), { text: "Keep this unsent", images: [], pastes: [] });
+    });
+    await press("voice-mic");
+    await press("voice-send");
+    await f.resolveTranscribe(said(""));
+    expect(panelStatus()).toBe("error");
+    expect(f.promptCalls).toHaveLength(1);
+    expect(f.base.host.window.get(draftKey("t1")).text).toBe("Keep this unsent");
+    await press("voice-dismiss");
+
+    // Draft (new thread): arrow-up creates the thread immediately with the dictated first prompt.
+    f.resetTranscribe();
+    act(() => {
+      f.base.host.window.set(SELECTED_THREAD, undefined);
+      f.base.host.window.set(DRAFT_THREAD, { workspaceId: "w1", pi: true });
+    });
+    await press("voice-mic");
+    await press("voice-send");
+    await f.resolveTranscribe(said("Start a fresh thread"));
+    expect(screen.queryByTestId("voice-panel")).toBeNull();
+    expect(f.createCalls).toHaveLength(1);
+    expect(f.createCalls[0]).toMatchObject({ workspace: { id: "w1" }, prompt: "Start a fresh thread" });
+  } finally {
+    f.dispose();
+  }
+});
+
+// spec: UI-2193
 test("cancelling recording with Escape releases the microphone and sends no transcription request", async () => {
   const f = setup();
   try {
@@ -222,7 +280,7 @@ test("cancelling recording with Escape releases the microphone and sends no tran
   }
 });
 
-// spec: UI-2171
+// spec: UI-2193
 test("cancelling while transcribing issues voice.job_cancel and returns to idle", async () => {
   const f = setup({
     clip: { audioBase64: Buffer.from("slow-clip").toString("base64"), mimeType: "audio/webm" },
@@ -232,7 +290,7 @@ test("cancelling while transcribing issues voice.job_cancel and returns to idle"
       fireEvent.click(screen.getByTestId("voice-mic"));
     });
     await act(async () => {
-      fireEvent.click(screen.getByTestId("voice-stop"));
+      fireEvent.click(screen.getByTestId("voice-send"));
     });
     const panel = screen.getByTestId("voice-panel");
     expect(panel.getAttribute("data-status")).toBe("transcribing");
@@ -247,7 +305,7 @@ test("cancelling while transcribing issues voice.job_cancel and returns to idle"
   }
 });
 
-// spec: UI-2170, UI-2171
+// spec: UI-2170, UI-2193
 test("reports insecure context and backend errors in the panel until dismissed", async () => {
   const f = setup({ support: "insecure" });
   try {
@@ -272,7 +330,7 @@ test("reports insecure context and backend errors in the panel until dismissed",
   }
 });
 
-// spec: UI-2170, UI-2171
+// spec: UI-2170, UI-2193
 test("dictates into a new draft thread and registers the :dictate command", async () => {
   const f = setup({
     clip: { audioBase64: Buffer.from("draft-clip").toString("base64"), mimeType: "audio/webm" },
@@ -319,14 +377,14 @@ test("a transcript goes in at the caret of the chat's composer, and the next one
     act(() => window.set(draftKey("t1"), { text: "Please check the tests", images: [], pastes: [] }));
     caretAt("Please ".length);
     await press("voice-mic");
-    await press("voice-stop");
+    await press("voice-insert");
     await f.resolveTranscribe(said("carefully"));
     expect(window.get(draftKey("t1")).text).toBe("Please carefully check the tests");
     expect(focus()).toEqual(["composer-input", "Please carefully".length, "Please carefully".length]);
 
     f.resetTranscribe();
     await press("voice-mic");
-    await press("voice-stop");
+    await press("voice-insert");
     await f.resolveTranscribe(said("and slowly"));
     expect(window.get(draftKey("t1")).text).toBe("Please carefully and slowly check the tests");
   } finally {
@@ -342,7 +400,7 @@ test("a chat left while Whisper works gets its transcript where its caret was", 
     act(() => window.set(draftKey("t1"), { text: "Please check the tests", images: [], pastes: [] }));
     caretAt("Please ".length);
     await press("voice-mic");
-    await press("voice-stop");
+    await press("voice-insert");
     act(() => window.set(SELECTED_THREAD, "t2"));
     await f.resolveTranscribe(said("carefully"));
     expect([window.get(draftKey("t1")).text, window.get(draftKey("t2")).text]).toEqual([
@@ -376,7 +434,15 @@ test("a transcript goes in at the caret of a new chat's message", async () => {
 });
 
 /** A chat on another machine as a widget shows it: the shared composer with the parts' remote slots around it. */
-function RemoteChat({ chatId, disabled = false }: { chatId: string; disabled?: boolean }) {
+function RemoteChat({
+  chatId,
+  disabled = false,
+  onSend,
+}: {
+  chatId: string;
+  disabled?: boolean;
+  onSend?: (text: string) => void;
+}) {
   const parts = useComposerParts(useHost().composer);
   const slot = draftKey(chatId);
   const [draft, setDraft] = useWindowState(slot);
@@ -387,7 +453,10 @@ function RemoteChat({ chatId, disabled = false }: { chatId: string; disabled?: b
         slot={slot}
         draft={draft}
         onDraftChange={setDraft}
-        onSend={() => {}}
+        onSend={() => {
+          onSend?.(draft.text);
+          setDraft({ text: "", images: [], pastes: [] });
+        }}
         locked={disabled}
         extraActions={parts.map(
           ({ id, RemoteButton }) => RemoteButton && <RemoteButton key={id} chatId={chatId} disabled={disabled} />,
@@ -399,9 +468,10 @@ function RemoteChat({ chatId, disabled = false }: { chatId: string; disabled?: b
 
 const DUNE = "peer:Dune:t1";
 
-// spec: UI-2176
-test("a chat on another machine has the mic, the panel and :dictate, and gets the words at its caret", async () => {
-  const f = setup({ clip: CLIP, chat: <RemoteChat chatId={DUNE} /> });
+// spec: UI-2176, UI-2193
+test("a chat on another machine has the mic, the panel and :dictate, inserts on arrow-down and sends on arrow-up", async () => {
+  const sent: string[] = [];
+  const f = setup({ clip: CLIP, chat: <RemoteChat chatId={DUNE} onSend={(text) => sent.push(text)} /> });
   try {
     const { commands, window } = f.base.host;
     act(() => window.set(draftKey(DUNE), { text: "Find the binary", images: [], pastes: [] }));
@@ -415,15 +485,24 @@ test("a chat on another machine has the mic, the panel and :dictate, and gets th
     expect(screen.getByTestId("voice-panel").getAttribute("data-status")).toBe("recording");
     expect(mic.getAttribute("data-voice")).toBe("stop");
 
-    await press("voice-stop");
+    await press("voice-insert");
     expect(screen.getByTestId("voice-panel").getAttribute("data-status")).toBe("transcribing");
     await f.resolveTranscribe(said("login"));
 
     expect(screen.queryByTestId("voice-panel")).toBeNull();
     expect((screen.getByTestId("composer-input") as HTMLTextAreaElement).value).toBe("Find the login binary");
     expect(focus()).toEqual(["composer-input", "Find the login".length, "Find the login".length]);
+    expect(sent).toEqual([]);
     // The peer's thread `t1` is not this daemon's `t1`.
     expect(window.get(draftKey("t1")).text).toBe("");
+
+    // Arrow-up sends straight away on the remote chat too.
+    f.resetTranscribe();
+    await press("voice-mic");
+    await press("voice-send");
+    await f.resolveTranscribe(said("now"));
+    expect(sent).toEqual(["Find the login now binary"]);
+    expect(window.get(draftKey(DUNE)).text).toBe("");
   } finally {
     f.dispose();
   }
@@ -435,7 +514,7 @@ test("words that arrive after leaving a remote chat wait in that chat's draft", 
   try {
     const { window } = f.base.host;
     await press("voice-mic");
-    await press("voice-stop");
+    await press("voice-insert");
     const other = "peer:Dune:t2";
     f.show(<RemoteChat key={other} chatId={other} />);
     expect(screen.queryByTestId("voice-panel")).toBeNull();
@@ -478,8 +557,8 @@ test("a failure in a remote chat shows in its panel, until dismissed", async () 
 
 const panelStatus = () => screen.queryByTestId("voice-panel")?.getAttribute("data-status") ?? null;
 
-// spec: UI-2177
-test("recording is the level, the time, a gradient check and a bordered cross, in no words", async () => {
+// spec: UI-2194
+test("recording is the level, the time, a gradient arrow-up and a bordered arrow-down, in no words", async () => {
   const f = setup();
   try {
     await press("voice-mic");
@@ -488,16 +567,22 @@ test("recording is the level, the time, a gradient check and a bordered cross, i
     expect(panel.querySelector("meter")?.getAttribute("value")).toBe("42");
     expect(panel.textContent).toBe("0:00");
     const buttons = [...panel.querySelectorAll("button")];
-    expect(buttons.map((button) => [button.getAttribute("aria-label"), button.getAttribute("data-variant")])).toEqual([
-      ["Stop and transcribe", "primary"],
-      ["Cancel dictation", "secondary"],
+    expect(
+      buttons.map((button) => [
+        button.getAttribute("aria-label"),
+        button.getAttribute("data-variant"),
+        button.querySelector("[data-icon]")?.getAttribute("data-icon"),
+      ]),
+    ).toEqual([
+      ["Stop and send", "primary", "arrow-up"],
+      ["Stop and insert into composer", "secondary", "arrow-down"],
     ]);
   } finally {
     f.dispose();
   }
 });
 
-// spec: UI-2177
+// spec: UI-2194
 test("Escape anywhere on the line ends that dictation alone, and the composer has its caret back", async () => {
   const around: string[] = [];
   const f = setup({
@@ -510,7 +595,7 @@ test("Escape anywhere on the line ends that dictation alone, and the composer ha
   });
   try {
     act(() => f.base.host.window.set(draftKey(DUNE), { text: "Find the binary", images: [], pastes: [] }));
-    for (const part of ["voice-stop", "voice-cancel"]) {
+    for (const part of ["voice-send", "voice-insert"]) {
       caretAt("Find the ".length);
       await press("voice-mic");
       await act(async () => {
@@ -525,22 +610,27 @@ test("Escape anywhere on the line ends that dictation alone, and the composer ha
   }
 });
 
-// spec: UI-2177
-test("the check has the focus from the start until Whisper answers, but never takes it from typing", async () => {
+// spec: UI-2194
+test("the primary button has the focus from the start until Whisper answers, and never takes it from typing", async () => {
   const around: string[] = [];
   const hear = (event: KeyboardEvent) => around.push(event.key);
   document.addEventListener("keydown", hear);
   const f = setup({ clip: CLIP });
   try {
-    for (const stop of ["voice-stop", "voice-mic"]) {
+    for (const stop of ["voice-send", "voice-insert", "voice-mic"]) {
       await press("voice-mic");
-      expect(focus()[0]).toBe("voice-stop");
+      expect(focus()[0]).toBe("voice-send");
       await press(stop);
-      const check = screen.getByTestId("voice-stop");
-      expect([stop, panelStatus(), focus()[0]]).toEqual([stop, "transcribing", "voice-stop"]);
-      expect([check.getAttribute("aria-label"), check.hasAttribute("data-pending")]).toEqual(["Transcribing…", true]);
+      const pending = screen.getByTestId("voice-send");
+      const cancel = screen.getByTestId("voice-cancel");
+      expect([stop, panelStatus(), focus()[0]]).toEqual([stop, "transcribing", "voice-send"]);
+      expect([pending.getAttribute("aria-label"), pending.hasAttribute("data-pending")]).toEqual([
+        "Transcribing…",
+        true,
+      ]);
+      expect(cancel.querySelector("[data-icon]")?.getAttribute("data-icon")).toBe("x");
       // Pressed again, it says nothing to the keymap, whose leader Space is.
-      for (const key of [" ", "Enter"]) fireEvent.keyDown(check, { key });
+      for (const key of [" ", "Enter"]) fireEvent.keyDown(pending, { key });
       expect([panelStatus(), around]).toEqual(["transcribing", []]);
       await press("voice-cancel");
     }
@@ -556,12 +646,13 @@ test("the check has the focus from the start until Whisper answers, but never ta
   }
 });
 
-// spec: UI-2177
+// spec: UI-2194
 test("a cancelled dictation leaves a touch screen's keyboard down", async () => {
   const pointer = new PointerMedia(true);
-  const f = setup();
+  const f = setup({ clip: CLIP });
   try {
     await press("voice-mic");
+    await press("voice-insert");
     await press("voice-cancel");
     expect(panelStatus()).toBeNull();
     expect(focus()[0]).not.toBe("composer-input");
@@ -571,7 +662,7 @@ test("a cancelled dictation leaves a touch screen's keyboard down", async () => 
   }
 });
 
-// spec: UI-2177, UI-2178
+// spec: UI-2194, UI-2178
 test("a new chat has the same line over its message, which also says what went wrong", async () => {
   const f = setup({ clip: CLIP });
   try {
@@ -582,11 +673,11 @@ test("a new chat has the same line over its message, which also says what went w
     });
     await press("voice-mic");
     expect(panelStatus()).toBe("recording");
-    expect(focus()[0]).toBe("voice-stop");
+    expect(focus()[0]).toBe("voice-send");
     const [first, second] = document.querySelectorAll("[data-testid=voice-panel], [data-testid=composer]");
     expect([first, second].map((element) => element?.getAttribute("data-testid"))).toEqual(["voice-panel", "composer"]);
 
-    await press("voice-stop");
+    await press("voice-send");
     expect(panelStatus()).toBe("transcribing");
     await f.rejectTranscribe("no GPU worker answered");
     expect(panelStatus()).toBe("error");

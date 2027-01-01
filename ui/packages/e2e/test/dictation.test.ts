@@ -1,5 +1,5 @@
 /** Dictation in a real browser, whose field, focus and undo it relies on (UI-2175) and whose layout its one line needs
- * (UI-2177): a tone for a microphone, a Whisper worker that hears what the journey says. */
+ * (UI-2194): a tone for a microphone, a Whisper worker that hears what the journey says. */
 
 import { afterEach, expect, test } from "bun:test";
 import type { Journey } from "../src/journey.ts";
@@ -11,7 +11,8 @@ const COMPOSER = "[data-testid=composer]";
 const FIELD = `${COMPOSER} [data-testid=composer-input]`;
 const MIC = `${COMPOSER} [data-testid=voice-mic]`;
 const LINE = "[data-testid=voice-panel]";
-const TRANSCRIBE = `${LINE}[data-status=recording] [data-testid=voice-stop]`;
+const SEND = `${LINE}[data-status=recording] [data-testid=voice-send]`;
+const INSERT = `${LINE}[data-status=recording] [data-testid=voice-insert]`;
 
 /** Each recording gets a stream of its own, since a stopped one ends its tracks; the page then says once sound is
  * recorded, as a clip without any holds no speech. */
@@ -114,7 +115,7 @@ test(
     await j.element(`[data-testid=thread-row][data-thread-id="${chat}"][aria-current=true]`);
 
     await write(j, "Please check the tests", "check the tests".length);
-    await record(j, TRANSCRIBE);
+    await record(j, INSERT);
     heard.resolve(" Carefully.");
     await shows(j, "Please Carefully. check the tests");
     expect(await focus(j)).toEqual(["composer-input", "Please Carefully.".length, "Please Carefully.".length]);
@@ -122,7 +123,7 @@ test(
 
     // Typing goes on after the words, and so does the next dictation.
     await j.keys(" And");
-    await record(j, TRANSCRIBE);
+    await record(j, INSERT);
     heard.resolve("slowly,");
     await shows(j, "Please Carefully. And slowly, check the tests");
     await j.session.execute("document.execCommand('undo');");
@@ -131,7 +132,7 @@ test(
     await shows(j, "Please Carefully. And slowly, check the tests");
 
     // Another chat is shown before Whisper answers.
-    await record(j, TRANSCRIBE);
+    await record(j, INSERT);
     await j.click(`[data-testid=thread-row][data-thread-id="${other}"]`);
     await j.element(`[data-testid=thread-row][data-thread-id="${other}"][aria-current=true]`);
     heard.resolve("then");
@@ -162,8 +163,24 @@ test(
   JOURNEY_MS,
 );
 
+// spec: UI-2193
+test(
+  "arrow-up transcribes and sends straight away in a chat",
+  async () => {
+    const j = await dictating("dictation-send");
+    await j.openThread("alpha", "send chat");
+    await record(j, SEND);
+    heard.resolve("Say hello");
+    await j.gone(LINE);
+    await shows(j, "");
+    await j.element("[data-testid=message][data-role=user]", "Say hello");
+    await j.element("[data-testid=message][data-role=assistant]", "you said Say hello");
+  },
+  JOURNEY_MS,
+);
+
 /**
- * What keeps the dictation from being one line over the composer (UI-2177): `parts` stand beside each other in their
+ * What keeps the dictation from being one line over the composer (UI-2194): `parts` stand beside each other in their
  * order, the first over the free width, as tall as a button of the composer and within its sides. A button answers a
  * pointer `reach` px from its middle, to every side.
  */
@@ -200,7 +217,7 @@ function lineIssues(j: Journey, parts: readonly string[], reach: number): Promis
   );
 }
 
-// spec: UI-2177, UI-205
+// spec: UI-2194, UI-205
 test(
   "dictation takes one line in a chat and a new chat, on a desktop and on a phone",
   async () => {
@@ -212,19 +229,19 @@ test(
       await j.element(`${LINE} [data-testid=voice-elapsed]`, "0:01");
       const level = "[data-testid=voice-level]";
       expect(
-        await issues([level, "[data-testid=voice-elapsed]", "[data-testid=voice-stop]", "button:last-child"]),
+        await issues([level, "[data-testid=voice-elapsed]", "[data-testid=voice-send]", "[data-testid=voice-insert]"]),
       ).toEqual([where, []]);
       await j.screenshot(`${where}-recording`);
-      await j.click(TRANSCRIBE);
+      await j.click(INSERT);
       await j.element(`${LINE}[data-status=transcribing]`);
-      expect(await issues(["[role=progressbar]", "button:last-child"])).toEqual([where, []]);
+      expect(await issues(["[role=progressbar]", "[data-testid=voice-cancel]"])).toEqual([where, []]);
       await j.screenshot(`${where}-transcribing`);
       heard.resolve("words");
       await j.gone(LINE);
     };
     await j.openThread("alpha", "one chat");
     await dictate("chat", 9);
-    await record(j, TRANSCRIBE);
+    await record(j, INSERT);
     heard.resolve("");
     await j.element(`${LINE}[data-status=error]`);
     expect(await lineIssues(j, ["[role=alert]", "[data-testid=voice-dismiss]"], 9)).toEqual([]);

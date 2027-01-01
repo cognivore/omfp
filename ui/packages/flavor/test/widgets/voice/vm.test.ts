@@ -1,4 +1,4 @@
-/** Unit tests for the Whisper MLX voice dictation view model and screen wake lock (UI-2170..UI-2172). */
+/** Unit tests for the Whisper MLX voice dictation view model and screen wake lock (UI-2170, UI-2172, UI-2193). */
 
 import { describe, expect, test } from "bun:test";
 import { formatElapsed, IDLE_VOICE, voiceMicView, voiceSupport } from "../../../src/voice/window/vm.ts";
@@ -25,7 +25,7 @@ describe("voice dictation view model", () => {
     expect(voiceMicView("t1", { kind: "transcribing", target: "t1" }, "ready")).toEqual({ kind: "busy" });
   });
 
-  // spec: UI-2171
+  // spec: UI-2193
   test("formats elapsed time", () => {
     expect(formatElapsed(0)).toBe("0:00");
     expect(formatElapsed(4_900)).toBe("0:04");
