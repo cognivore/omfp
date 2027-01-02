@@ -109,7 +109,21 @@ test(
         ).toEqual([`${LONG}\nok`, focused]);
         await touch.tap("[data-testid=send]");
       }
-      await j.element(paste);
+      // A large text becomes a chip instead, which grows with its text once that is opened.
+      await session.execute("document.documentElement.dataset.clip = arguments[0];", [notes]);
+      await touch.tap(paste);
+      await touch.tap("[data-testid=paste-toggle]");
+      await j.element("[data-testid=paste-text]");
+      expect(
+        await session.execute(
+          `
+          const [chip, opened, box] = arguments[0].map((css) => document.querySelector(css).getBoundingClientRect());
+          return [chip.bottom >= opened.bottom, box.top >= opened.bottom];
+        `,
+          [["[data-testid=paste-chip]", "[data-testid=paste-text]", box]],
+        ),
+      ).toEqual([true, true]);
+      await j.screenshot("chip");
 
       await session.navigate("about:blank");
       await session.navigate(`${j.origin}/#thread=${read.id}`);

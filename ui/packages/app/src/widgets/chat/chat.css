@@ -1599,11 +1599,11 @@
 
   /* Paste ends the first line of an empty box on a touch screen (UI-2199): a target as tall as the line, its label level
    * with the placeholder. */
-  .omfp-compose__ghost-host:has(> .omfp-composer__paste) {
+  .omfp-compose__ghost-host:has(> .omfp-composer__paste-now) {
     flex-direction: row;
   }
 
-  .omfp-composer__paste {
+  .omfp-composer__paste-now {
     flex: none;
     align-self: start;
     block-size: calc(var(--omfp-fs-prose) * var(--omfp-lh-prose) + var(--omfp-s2) + var(--omfp-s1));

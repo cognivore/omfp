@@ -84,7 +84,7 @@ export function PasteButton({ onText, onImages }: PasteTargets) {
   };
   return (
     <Button
-      className="omfp-composer__paste"
+      className="omfp-composer__paste-now"
       variant="quiet"
       size="sm"
       icon={<Icon name="clipboard-paste" />}
