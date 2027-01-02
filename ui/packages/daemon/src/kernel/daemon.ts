@@ -288,6 +288,8 @@ function serve(
       return undefined;
     },
     websocket: {
+      // Negotiate only with clients offering deflate. Reset both directions after each message.
+      perMessageDeflate: true,
       maxPayloadLength: MAX_FRAME_BYTES,
       backpressureLimit: SOCKET_BACKPRESSURE_BYTES,
       closeOnBackpressureLimit: false,
