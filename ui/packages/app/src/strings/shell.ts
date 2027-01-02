@@ -758,6 +758,8 @@ export const shell = {
     messageLink: "Copy message link",
     messageText: "Copy message text",
     copiedMessageLink: "Copied message link",
+    code: "Copy snippet",
+    copiedCode: "Copied the snippet",
     messageMissing:
       "Couldn’t find the linked message. Check that the conversation is still available or ask for a new link.",
     messageChanged: "The conversation changed before copying finished. Find the message and try again.",

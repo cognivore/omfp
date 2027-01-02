@@ -46,6 +46,8 @@ export interface ConversationActions {
     message: AgentMessage | AssistantMessage,
     confirm?: () => void,
   ): Promise<void>;
+  /** UI-2198. The text of a block of code; nothing while it has none. */
+  copyCode(code: string, confirm?: () => void): Promise<void>;
   /** Copies the conversation of `threadId` as Markdown. */
   copy(threadId: string): Promise<void>;
   /** Copies one message (`messageView`) as Markdown, without its heading. */
@@ -167,6 +169,9 @@ export function conversationActions(host: OmfpHost): ConversationActions {
       const anchor = entries?.[index]?.message === message ? messageAnchor(entries, index) : undefined;
       if (!anchor) return reportError(host, text.messageChanged);
       await write(location.origin + threadLaunchPath(threadId, anchor), text.copiedMessageLink, confirm);
+    },
+    copyCode: async (code, confirm) => {
+      if (code !== "") await write(code, text.copiedCode, confirm);
     },
     copy: (threadId) =>
       attempt(async () => {

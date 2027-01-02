@@ -6,6 +6,7 @@ sidebar:
 ---
 
 *AI-assisted guide and session link update by OpenAI Codex (GPT-6). Reasoning effort unavailable.*
+*AI-assisted update on copying code and words by Claude (Opus 5.6, `claude-opus-5-6`). Reasoning effort max.*
 
 Claude is working on your laptop. You have your phone with you. Where should the next reply go?
 
@@ -42,8 +43,13 @@ The same controls work on a phone and a desktop.
 - **Copy message text** is the overlapping squares beside your prompt or the agent’s reply.
   It keeps the original Markdown and spacing. If your browser blocks the clipboard, select the
   text in the dialog and choose **Copy**.
+- **Copy snippet** is the same squares in the corner of a block of code: a command in a reply, or the
+  command, output or file of a tool card. It takes the whole text, even if the card shows only a part.
 - **Copy message link** is the chain beside the message. Open it to jump to that prompt or reply.
 - **Copy chat link** is the chain on the chat’s row in **Threads**. You can also find it in **⋯**.
+
+To copy just a few words on a phone, hold one of them until it is selected, pull the handles and tap
+**Copy**. If the keyboard is open, the first hold on an iPhone only closes it. Hold once more.
 
 On desktop, right-click a message or chat for these actions. With the keyboard, use
 `:copy-chat-link` for the selected chat. In the transcript, move to a message with `j` or `k`

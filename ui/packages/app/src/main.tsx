@@ -31,6 +31,7 @@ import { browserUpdates, restoreDrafts } from "./frame/updates.ts";
 import { onWake } from "./frame/wake.ts";
 import { Gallery } from "./gallery/gallery.tsx";
 import { isGalleryPath } from "./gallery/params.ts";
+import { CodeCopying } from "./sdk/copy-code.tsx";
 import { createHost, OmfpProvider } from "./sdk/index.ts";
 import { tellConnection, tellPlace } from "./sdk/ios-app.ts";
 import { MESSAGE_TARGET, type MessageTarget, WORKSPACE_APP } from "./sdk/keys.ts";
@@ -139,12 +140,14 @@ function Connection({
   if (!ready) return null;
   return (
     <OmfpProvider host={host}>
-      <Frame
-        door={door}
-        updates={updates}
-        {...(notifications === undefined ? {} : { notifications })}
-        {...(push === undefined ? {} : { push })}
-      />
+      <CodeCopying>
+        <Frame
+          door={door}
+          updates={updates}
+          {...(notifications === undefined ? {} : { notifications })}
+          {...(push === undefined ? {} : { push })}
+        />
+      </CodeCopying>
     </OmfpProvider>
   );
 }
