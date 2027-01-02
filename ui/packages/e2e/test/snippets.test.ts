@@ -37,6 +37,24 @@ test(
       await j.element(`${css}[data-copied]`);
       return j.until("clipboard value", "document.documentElement.dataset.clip");
     };
+    /** Taps `css` once it has not moved for ten frames: a chat that loads and a card that opens push it along. */
+    const tapOnce = async (css: string) => {
+      await session.executeAsync(
+        `
+        const [element, done] = arguments;
+        let [top, frames] = [NaN, 0];
+        requestAnimationFrame(function look() {
+          const now = element.getBoundingClientRect().top;
+          frames = now === top ? frames + 1 : 0;
+          top = now;
+          if (frames === 10) done(true);
+          else requestAnimationFrame(look);
+        });
+      `,
+        [session.reference(await j.element(css))],
+      );
+      await touch.tap(css);
+    };
     try {
       const shell = `${reply} pre[data-lang=sh] [data-testid=copy-code]`;
       const plain = `${reply} pre:not([data-lang]) [data-testid=copy-code]`;
@@ -76,9 +94,10 @@ test(
       ).toEqual([true, false, true]);
       await j.screenshot("reply");
 
+      await session.navigate("about:blank");
       await session.navigate(`${j.origin}/#thread=${read.id}`);
-      await touch.tap("[data-testid=thread] [data-testid=steps] [data-opens][data-call]");
-      await touch.tap("[data-testid=tool-more]");
+      await tapOnce("[data-testid=thread] [data-testid=steps] [data-opens][data-call]");
+      await tapOnce("[data-testid=tool-more]");
       const card = "[data-testid=tool-card] .omfp-bounded[data-expanded=true]";
       await j.element(card, "note 60");
       expect(
