@@ -47,6 +47,28 @@ const Config = where(
 export const stamp = (key: string, ...fields: readonly string[]) =>
   createHmac("sha256", key).update(JSON.stringify(fields)).digest("hex");
 
+export function archivedHandoffInfo(dir: string | undefined): {
+  readonly nodes: ReadonlySet<string>;
+  readonly origins: ReadonlySet<string>;
+} {
+  try {
+    const config = dir === undefined ? undefined : settings(dir, "handoffs.json", Config);
+    const nodes = new Set<string>();
+    const origins = new Set<string>();
+    if (!config) return { nodes, origins };
+    for (const node of config.archivedNodes ?? []) nodes.add(node.toLowerCase());
+    for (const link of config.links) {
+      if (link.archived === true || nodes.has(link.node.toLowerCase())) {
+        origins.add(link.origin);
+        if (link.endpoint !== undefined) origins.add(link.endpoint);
+      }
+    }
+    return { nodes, origins };
+  } catch {
+    return { nodes: new Set(), origins: new Set() };
+  }
+}
+
 export function paired(dir: string | undefined) {
   try {
     const config = dir === undefined ? undefined : settings(dir, "handoffs.json", Config);
@@ -187,7 +209,7 @@ export function receive(dir: string | undefined, handlers: ReceiveHandlers | Rec
       const started = await h.start(link, msg);
       return StartReceipt({ version: 1, id: msg.id, threadId: started.threadId });
     },
-    30_000,
+    65_000,
   );
 }
 
@@ -255,6 +277,6 @@ export async function deliverStart(
     "handoffs.send",
     `Could not confirm start on ${to}. Check ${to} before retrying.`,
     undefined,
-    20_000,
+    60_000,
   );
 }

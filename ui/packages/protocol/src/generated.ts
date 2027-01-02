@@ -2823,6 +2823,10 @@ export interface Methods {
     result: ReturnType<typeof Chats.PeerModels>;
   };
   "handoffs.send": { params: ReturnType<typeof Chats.SendDraft>; result: ReturnType<typeof Chats.HandoffRef> };
+  "handoffs.buddy_receive": {
+    params: ReturnType<typeof Chats.BuddyReceive>;
+    result: ReturnType<typeof Chats.HandoffRef>;
+  };
   "handoffs.inbox": { params: Empty; result: ReturnType<typeof Chats.HandoffInbox> };
   "handoffs.open": { params: ReturnType<typeof Chats.HandoffRef>; result: ReturnType<typeof Chats.OpenHandoff> };
   "handoffs.dismiss": { params: ReturnType<typeof Chats.DismissDraft>; result: ReturnType<typeof Chats.HandoffRef> };

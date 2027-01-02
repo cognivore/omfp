@@ -40,6 +40,7 @@ export const WIRE_NAMES: Readonly<
       "handoffs.peer_profiles",
       "handoffs.peer_models",
       "handoffs.send",
+      "handoffs.buddy_receive",
       "handoffs.inbox",
       "handoffs.open",
       "handoffs.dismiss",

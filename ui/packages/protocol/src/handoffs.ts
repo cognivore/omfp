@@ -93,6 +93,34 @@ export const PeerModel = exact(
 export const PeerModelsQuery = exact(struct({ workspaceId, threadId, offer: Offer, profile: ProfileName }));
 export const PeerModels = exact(struct({ models: bounded(PeerModel, 512) }));
 export type PeerModels = decode.Of<typeof PeerModels>;
+const FolderName = where(
+  str,
+  (s) => s.length >= 1 && s.length <= 256 && s !== "." && s !== ".." && !s.includes("\0") && !/[\\/]/.test(s),
+);
+const RemoteRecord = where(str, (s) => s.length <= 300_000 && !s.includes("\0"));
+const RemoteSpoken = where(str, (s) => s.length <= 65_536 && !s.includes("\0"));
+export const BuddyReceive = exact(
+  struct({
+    id,
+    fromNode: ProfileName,
+    fromOrigin: optional(MachineOrigin),
+    project: ProfileName,
+    workspaceFolder: FolderName,
+    workspaceName: optional(where(str, (s) => s.length <= 256 && !s.includes("\0"))),
+    prompt: HandoffText,
+    profile: optional(ProfileName),
+    access: optional(HarnessAccess),
+    model: optional(ModelId),
+    thinkingLevel: optional(ThinkingLevel),
+    record: optional(RemoteRecord),
+    chatTitle: optional(where(str, (s) => s.length <= 512 && !s.includes("\0"))),
+    chatThreadId: optional(ProfileName),
+    chatWorking: optional(bool),
+    chatSpoken: optional(RemoteSpoken),
+    chatShortened: optional(bool),
+  }),
+);
+export type BuddyReceive = decode.Of<typeof BuddyReceive>;
 export const OpenHandoff = decode.tagged("kind", {
   draft: exact(
     struct({ kind: oneOf(["draft"]), ...machine, id, workspaceId, prompt: HandoffText, grant: Offer, expiresAt: at }),

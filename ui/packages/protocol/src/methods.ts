@@ -47,6 +47,8 @@ export const METHOD_DESCRIPTIONS: Readonly<Record<MethodName, string>> = {
   "handoffs.peer_profiles": "Lists the profiles offered by a paired peer machine for this project.",
   "handoffs.peer_models": "Lists the models offered by a profile on a paired peer machine for this project.",
   "handoffs.send": "Offers the reviewed text as a draft or starts it directly on the selected peer machine.",
+  "handoffs.buddy_receive":
+    "Receives a reviewed draft or starts a handed-off thread from a same-owner buddy peer (PRT-759).",
   "handoffs.inbox": "Lists pending drafts available to this window without their contents.",
   "handoffs.open": "Opens a draft or locates its local thread without starting anything.",
   "handoffs.dismiss": "Discards an unopened draft. The original conversation stays on its machine.",

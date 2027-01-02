@@ -709,3 +709,332 @@ test("archived handoff machines stop new drafts while preserving existing links 
     removeDir(home);
   }
 });
+
+function writeBuddy(
+  local: TestDaemon,
+  selfName: string,
+  peers: readonly {
+    readonly name: string;
+    readonly url?: string;
+    readonly urls?: readonly string[];
+    readonly publicUrl?: string;
+    readonly tokenFile: string;
+    readonly archived?: boolean;
+  }[],
+) {
+  writeFileSync(
+    join(local.dir, "buddy.json"),
+    JSON.stringify({ self: { name: selfName, origin: origin(local) }, peers }),
+    { mode: 0o600 },
+  );
+}
+
+// spec: DMN-2146, PRT-759
+test("buddy.json peers enable handoff for unpaired workspaces with failover, whole chat, inbox drafts and auto-created workspaces", async () => {
+  const a = configured(),
+    b = configured();
+  const homeRoot = join(b.paths.dir, "workspaces-home");
+  const extraLocal = join(a.paths.dir, "geosurge-tech");
+  const onlyLocal = join(a.paths.dir, "brand-new-project");
+  const extraRemote = join(homeRoot, "geosurge-tech");
+  const { mkdirSync, existsSync, readFileSync } = await import("node:fs");
+  mkdirSync(extraLocal, { recursive: true });
+  mkdirSync(onlyLocal, { recursive: true });
+  mkdirSync(extraRemote, { recursive: true });
+  a.paths.workspaces.push(extraLocal, onlyLocal);
+  b.paths.workspaces.push(extraRemote);
+  a.write([{ ...a.claude, workspaces: undefined, workspacesIn: [a.paths.dir] }], "Mac");
+  b.write([{ ...b.codex, workspaces: undefined, workspacesIn: [b.paths.dir, homeRoot] }], "Dune");
+
+  const work = await testDaemon({ configDir: a.paths.dir }, a.paths);
+  let home = await testDaemon({ configDir: b.paths.dir, home: homeRoot }, b.paths);
+  const left = client(work.daemon);
+  let right = client(home.daemon);
+  try {
+    const workTok = join(home.dir, "mac.token");
+    const homeTok = join(work.dir, "dune.token");
+    writeFileSync(homeTok, `${home.daemon.token}\n`, { mode: 0o600 });
+    writeFileSync(workTok, `${work.daemon.token}\n`, { mode: 0o600 });
+
+    // Configure buddy.json with a dead primary URL so failover to urls[0] is exercised too.
+    writeBuddy(work, "Mac", [
+      {
+        name: "Dune",
+        url: "http://127.0.0.1:1",
+        urls: [origin(home)],
+        publicUrl: origin(home),
+        tokenFile: homeTok,
+      },
+    ]);
+    writeBuddy(home, "Dune", [{ name: "Mac", url: origin(work), publicUrl: origin(work), tokenFile: workTok }]);
+
+    // Pair only the first workspace in handoffs.json to confirm deduplication on paired workspaces.
+    pair(work, home);
+
+    const workWs = (await left.call("workspaces.list", {})).workspaces;
+    const pairedWs = workWs.find((w) => w.path === work.workspaces[0]);
+    const geoWs = workWs.find((w) => w.path === extraLocal);
+    const newWs = workWs.find((w) => w.path === onlyLocal);
+    if (!pairedWs || !geoWs || !newWs) throw new Error("Missing test workspaces");
+
+    const geoProfiles = (await left.call("harnesses.list", { workspaceId: geoWs.id })).profiles;
+    const pairedProfiles = (await left.call("harnesses.list", { workspaceId: pairedWs.id })).profiles;
+    const newProfiles = (await left.call("harnesses.list", { workspaceId: newWs.id })).profiles;
+    if (!geoProfiles[0] || !pairedProfiles[0] || !newProfiles[0]) throw new Error("Missing local profiles");
+
+    // 1. Paired workspace deduplicates handoffs.json and buddy.json (same origin -> one target).
+    const pairedThread = await left.call("harnesses.create", {
+      workspaceId: pairedWs.id,
+      offer: pairedProfiles[0].offer,
+      access: "full",
+      prompt: "paired source",
+    });
+    const pairedTargets = (await left.call("handoffs.list", { workspaceId: pairedWs.id, threadId: pairedThread.id }))
+      .targets;
+    expect(pairedTargets).toHaveLength(1);
+
+    // 2. Unpaired workspace present on both machines (geosurge-tech) discovers Dune via buddy.json.
+    const geoThread = await left.call("harnesses.create", {
+      workspaceId: geoWs.id,
+      offer: geoProfiles[0].offer,
+      access: "full",
+      prompt: "Investigate Basalt staging on Mac",
+    });
+    left.subscribe(threadTopic(geoThread.id));
+    await until(
+      left,
+      "source settled",
+      (m) => m.thread(geoThread.id)?.state.settled === true && !!m.thread(geoThread.id)?.state.transcript.length,
+    );
+    const geoQuery = { workspaceId: geoWs.id, threadId: geoThread.id };
+    const geoList = await left.call("handoffs.list", geoQuery);
+    expect(geoList.targets).toHaveLength(1);
+    const target = geoList.targets[0];
+    if (!target) throw new Error("Missing buddy target");
+    expect(target).toMatchObject({ node: "Dune", project: "geosurge-tech", origin: origin(home) });
+    expect(JSON.stringify(geoList)).not.toContain(home.daemon.token);
+    expect(JSON.stringify(geoList)).not.toContain(homeTok);
+
+    const catalog = await left.call("handoffs.peer_profiles", { ...geoQuery, offer: target.offer });
+    expect(catalog.pi).toBe(true);
+    expect(catalog.profiles.map((p) => p.id)).toContain(b.codex.id);
+
+    const models = await left.call("handoffs.peer_models", {
+      ...geoQuery,
+      offer: target.offer,
+      profile: b.codex.id,
+    });
+    expect(Array.isArray(models.models)).toBe(true);
+    const piModels = await left.call("handoffs.peer_models", {
+      ...geoQuery,
+      offer: target.offer,
+      profile: "pi",
+    });
+    expect(Array.isArray(piModels.models)).toBe(true);
+
+    const directId = crypto.randomUUID();
+    const sent = await left.call("handoffs.send", {
+      ...geoQuery,
+      id: directId,
+      offer: target.offer,
+      prompt: "Continue Basalt on Dune",
+      profile: b.codex.id,
+      access: "full",
+      context: "chat",
+    });
+    expect(sent).toMatchObject({ id: directId, started: true });
+    if (!sent.threadId) throw new Error("Expected started threadId on peer");
+    // Retry with same id is idempotent and does not spawn a second thread.
+    expect(
+      await left.call("handoffs.send", {
+        ...geoQuery,
+        id: directId,
+        offer: target.offer,
+        prompt: "Continue Basalt on Dune",
+        profile: b.codex.id,
+        access: "full",
+        context: "chat",
+      }),
+    ).toMatchObject({ id: directId, started: true });
+
+    const remoteWs = (await right.call("workspaces.list", {})).workspaces.find((w) => w.path === extraRemote);
+    if (!remoteWs) throw new Error("Missing matching remote workspace");
+    const remoteThreads = (await right.call("threads.list", {})).threads.filter((t) => t.workspaceId === remoteWs.id);
+    expect(remoteThreads.map((t) => t.id)).toEqual([sent.threadId]);
+    // Whole chat handoff.md was written on the peer beside the new thread's session.
+    const handoffFile = join(home.dataDir, "threads", sent.threadId, "handoff.md");
+    expect(existsSync(handoffFile)).toBe(true);
+    expect(readFileSync(handoffFile, "utf8")).toContain("Investigate Basalt staging on Mac");
+
+    // Links appear on both ends and handoffs.open resolves the thread on the peer even after restart.
+    expect((await left.call("handoffs.list", geoQuery)).links).toMatchObject([
+      { id: directId, node: "Dune", side: "sent" },
+    ]);
+    expect(await right.call("handoffs.open", { id: directId })).toEqual({
+      kind: "thread",
+      id: directId,
+      workspaceId: remoteWs.id,
+      threadId: sent.threadId,
+    });
+    expect(
+      (await right.call("handoffs.list", { workspaceId: remoteWs.id, threadId: sent.threadId })).links,
+    ).toMatchObject([{ id: directId, node: "Mac", side: "received" }]);
+
+    // 3. Draft-only delivery via buddy.json lands in the peer's inbox and can be opened and dismissed.
+    const draftId = crypto.randomUUID();
+    expect(
+      await left.call("handoffs.send", { ...geoQuery, id: draftId, offer: target.offer, prompt: "Review note" }),
+    ).toEqual({ id: draftId });
+    const inbox = await right.call("handoffs.inbox", {});
+    expect(inbox.paired).toBe(true);
+    expect(inbox.pending).toMatchObject([{ id: draftId, node: "Mac", workspaceId: remoteWs.id }]);
+    const draft = await right.call("handoffs.open", { id: draftId });
+    if (draft.kind !== "draft") throw new Error("Expected buddy draft");
+    expect(draft.prompt).toBe("Review note");
+    await right.call("handoffs.dismiss", { id: draftId, grant: draft.grant });
+    expect((await right.call("handoffs.inbox", {})).pending).toHaveLength(0);
+
+    // 4. Unpaired workspace missing on the peer still queries profiles and auto-creates the workspace on send.
+    const newThread = await left.call("harnesses.create", {
+      workspaceId: newWs.id,
+      offer: newProfiles[0].offer,
+      access: "full",
+      prompt: "Brand new project work",
+    });
+    const newQuery = { workspaceId: newWs.id, threadId: newThread.id };
+    const [newTarget] = (await left.call("handoffs.list", newQuery)).targets;
+    if (!newTarget) throw new Error("Missing buddy target for new workspace");
+    const newCatalog = await left.call("handoffs.peer_profiles", { ...newQuery, offer: newTarget.offer });
+    expect(newCatalog.profiles.map((p) => p.id)).toContain(b.codex.id);
+
+    const createdId = crypto.randomUUID();
+    const createdSent = await left.call("handoffs.send", {
+      ...newQuery,
+      id: createdId,
+      offer: newTarget.offer,
+      prompt: "Continue brand new project on Dune",
+      profile: b.codex.id,
+      access: "full",
+      context: "chat",
+    });
+    expect(createdSent).toMatchObject({ id: createdId, started: true });
+    const autoWs = (await right.call("workspaces.list", {})).workspaces.find((w) =>
+      w.path.endsWith("/brand-new-project"),
+    );
+    expect(autoWs).toBeDefined();
+    expect(
+      (await right.call("threads.list", {})).threads.some(
+        (t) => t.id === createdSent.threadId && t.workspaceId === autoWs?.id,
+      ),
+    ).toBe(true);
+
+    // Restart peer and verify handoffs.open still resolves the buddy-received thread.
+    right.close();
+    await home.stop();
+    home = await testDaemon({ configDir: b.paths.dir, home: homeRoot }, b.paths);
+    right = client(home.daemon);
+    expect(await right.call("handoffs.open", { id: directId })).toEqual({
+      kind: "thread",
+      id: directId,
+      workspaceId: remoteWs.id,
+      threadId: sent.threadId,
+    });
+  } finally {
+    left.close();
+    right.close();
+    await Promise.all([home.stop(), work.stop()]);
+    removeDir(work);
+    removeDir(home);
+  }
+}, 30000);
+
+// spec: DMN-2146, PRT-759
+test("buddy handoff rejects insecure permissions, archived peers, stale offers and non-window receive calls", async () => {
+  const a = configured(),
+    b = configured();
+  const work = await a.launch(),
+    home = await testDaemon({ configDir: b.paths.dir }, b.paths);
+  const left = client(work.daemon),
+    right = client(home.daemon);
+  try {
+    const { workspaceId, profiles } = await project(left);
+    const remote = await project(right);
+    if (!profiles[0]) throw new Error("Missing profile");
+    const source = await left.call("harnesses.create", {
+      workspaceId,
+      offer: profiles[0].offer,
+      access: "full",
+      prompt: "security test",
+    });
+    const query = { workspaceId, threadId: source.id };
+    const homeTok = join(work.dir, "dune.token");
+    writeFileSync(homeTok, `${home.daemon.token}\n`, { mode: 0o600 });
+    writeBuddy(work, "Mac", [{ name: "Dune", url: origin(home), tokenFile: homeTok }]);
+
+    const [target] = (await left.call("handoffs.list", query)).targets;
+    if (!target) throw new Error("Expected buddy target");
+
+    // World-readable tokenFile hides the peer.
+    chmodSync(homeTok, 0o644);
+    expect((await left.call("handoffs.list", query)).targets).toEqual([]);
+    chmodSync(homeTok, 0o600);
+
+    // World-readable buddy.json hides the peer.
+    chmodSync(join(work.dir, "buddy.json"), 0o644);
+    expect((await left.call("handoffs.list", query)).targets).toEqual([]);
+    chmodSync(join(work.dir, "buddy.json"), 0o600);
+
+    // Rotating the token invalidates the previous offer.
+    writeFileSync(homeTok, `${randomBytes(16).toString("hex")}\n`, { mode: 0o600 });
+    await expect(left.call("handoffs.peer_profiles", { ...query, offer: target.offer })).rejects.toMatchObject({
+      failure: { error: { code: "conflict" } },
+    });
+    writeFileSync(homeTok, `${home.daemon.token}\n`, { mode: 0o600 });
+
+    // Archived buddy peer (in buddy.json or in handoffs.json archivedNodes) is omitted.
+    writeBuddy(work, "Mac", [{ name: "Dune", url: origin(home), tokenFile: homeTok, archived: true }]);
+    expect((await left.call("handoffs.list", query)).targets).toEqual([]);
+    writeBuddy(work, "Mac", [{ name: "Dune", url: origin(home), tokenFile: homeTok }]);
+    writeFileSync(path(work), JSON.stringify({ version: 1, node: "Mac", links: [], archivedNodes: ["Dune"] }), {
+      mode: 0o600,
+    });
+    expect((await left.call("handoffs.list", query)).targets).toEqual([]);
+
+    // Non-window caller cannot invoke handoffs.buddy_receive, and unknown fields are rejected.
+    const raw = await RawSocket.ready(home.daemon);
+    try {
+      const wsCall = await raw.request("workspace.call", {
+        workspaceId: remote.workspaceId,
+        method: "kernel",
+        params: {
+          method: "handoffs.buddy_receive",
+          params: {
+            id: crypto.randomUUID(),
+            fromNode: "Mac",
+            project: "alpha",
+            workspaceFolder: "alpha",
+            prompt: "untrusted",
+          },
+        },
+      });
+      expect(wsCall).toMatchObject({ ok: false, error: { code: "unauthorized" } });
+      const badField = await raw.request("handoffs.buddy_receive", {
+        id: crypto.randomUUID(),
+        fromNode: "Mac",
+        project: "alpha",
+        workspaceFolder: "alpha",
+        prompt: "hi",
+        extra: true,
+      });
+      expect(badField).toMatchObject({ ok: false, error: { code: "bad_request" } });
+    } finally {
+      raw.close();
+    }
+  } finally {
+    left.close();
+    right.close();
+    await Promise.all([home.stop(), work.stop()]);
+    removeDir(work);
+    removeDir(home);
+  }
+});
