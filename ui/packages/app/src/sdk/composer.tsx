@@ -63,6 +63,7 @@ import {
   isLargePaste,
   isRawPaste,
   lineCount,
+  normalizePaste,
   rawPasteKeys,
   removePaste,
 } from "../vm/paste.ts";
@@ -72,7 +73,8 @@ import { useAnnounce, useCommand, useWindowState } from "./hooks.ts";
 import { type OmfpHost, useHost } from "./host.tsx";
 import { type Draft, EMPTY_DRAFT, FRAME_LAYOUT, KEYMAP_BINDINGS } from "./keys.ts";
 import { replaceLineEdit, useLineKeys } from "./line-keys.ts";
-import { useTouchTyping } from "./touch.ts";
+import { PasteButton } from "./paste-button.tsx";
+import { useCoarsePointer, useTouchTyping } from "./touch.ts";
 import { type WindowKey, type WindowStore, windowKey } from "./window-store.ts";
 
 const text = strings.chat.composer;
@@ -105,11 +107,35 @@ export function usePastes(
 ): {
   onKeyDown: (event: KeyboardEvent, modifiers: Modifiers) => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
+  /** Pastes a chat link or a large text over the selection of `input`; `false` leaves any other text to the caller. */
+  take: (pasted: string, input: HTMLTextAreaElement) => boolean;
   onChange: (value: string) => void;
 } {
   const announce = useAnnounce();
   // The paste keys were the raw ones: the next paste goes in as it is.
   const raw = useRef(false);
+  const take = (pasted: string, input: HTMLTextAreaElement): boolean => {
+    const target = parseChatLink(pasted, location.origin);
+    if (target) {
+      // UI-2148. Keep adjacent words separate and preserve any paste tokens outside the selection.
+      const before = input.value.slice(0, input.selectionStart);
+      const after = input.value.slice(input.selectionEnd);
+      const head = before + (/\S$/.test(before) ? " " : "") + threadLinkUrl(target.threadId, target.message);
+      const edited = applyEdit(draft, head + (/^\S/.test(after) ? " " : "") + after, head.length);
+      place(input, edited.draft.text, edited.caret);
+      setDraft(() => edited.draft);
+      return true;
+    }
+    if (!isLargePaste(pasted)) return false;
+    const edited = insertPaste(draft, pasted, input.selectionStart, input.selectionEnd);
+    place(input, edited.draft.text, edited.caret);
+    setDraft(() => edited.draft);
+    const paste = edited.draft.pastes.at(-1);
+    if (paste !== undefined) {
+      announce(text.pasted(paste.id, lineCount(paste.text), keyLabel(rawPasteKeys())));
+    }
+    return true;
+  };
   return {
     onKeyDown: (event, modifiers) => {
       raw.current = isRawPaste(event.key, modifiers);
@@ -117,31 +143,9 @@ export function usePastes(
     onPaste: (event) => {
       const asIs = raw.current;
       raw.current = false;
-      const pasted = event.clipboardData.getData("text/plain");
-      if (asIs) return;
-      const input = event.currentTarget;
-      const target = parseChatLink(pasted, location.origin);
-      if (target) {
-        // UI-2148. Keep adjacent words separate and preserve any paste tokens outside the selection.
-        event.preventDefault();
-        const before = input.value.slice(0, input.selectionStart);
-        const after = input.value.slice(input.selectionEnd);
-        const head = before + (/\S$/.test(before) ? " " : "") + threadLinkUrl(target.threadId, target.message);
-        const edited = applyEdit(draft, head + (/^\S/.test(after) ? " " : "") + after, head.length);
-        place(input, edited.draft.text, edited.caret);
-        setDraft(() => edited.draft);
-        return;
-      }
-      if (!isLargePaste(pasted)) return;
-      event.preventDefault();
-      const edited = insertPaste(draft, pasted, input.selectionStart, input.selectionEnd);
-      place(input, edited.draft.text, edited.caret);
-      setDraft(() => edited.draft);
-      const paste = edited.draft.pastes.at(-1);
-      if (paste !== undefined) {
-        announce(text.pasted(paste.id, lineCount(paste.text), keyLabel(rawPasteKeys())));
-      }
+      if (!asIs && take(event.clipboardData.getData("text/plain"), event.currentTarget)) event.preventDefault();
     },
+    take,
     onChange: (value) => {
       const input = inputRef.current;
       const edited = applyEdit(draft, value, input?.selectionStart ?? value.length);
@@ -445,18 +449,17 @@ function KeyHints({
 }
 
 /**
- * Alt+Enter (UI-060): a line break replaces the selection, the caret after it; a read-only field (the message on its
- * way) takes none. The field's value and caret are set first so React, finding the same value, leaves the caret where
- * it is.
+ * `inserted`, such as the line break of Alt+Enter (UI-060), replaces the selection, the caret after it; a read-only
+ * field (the message on its way) takes none. The field's value and caret are set first so React, finding the same
+ * value, leaves the caret where it is.
  */
-function insertLineBreak(input: HTMLTextAreaElement, apply: (text: string) => void) {
+function insertText(input: HTMLTextAreaElement, inserted: string, apply: (text: string) => void) {
   if (input.readOnly) {
     return;
   }
   const { selectionStart, selectionEnd, value } = input;
-  const next = `${value.slice(0, selectionStart)}\n${value.slice(selectionEnd)}`;
-  input.value = next;
-  input.setSelectionRange(selectionStart + 1, selectionStart + 1);
+  const next = value.slice(0, selectionStart) + inserted + value.slice(selectionEnd);
+  place(input, next, selectionStart + inserted.length);
   apply(next);
 }
 
@@ -519,7 +522,7 @@ function composerKey(
   if (action.type === "send") {
     actions.send(action.mode);
   } else if (action.type === "newline") {
-    insertLineBreak(input, actions.onChange);
+    insertText(input, "\n", actions.onChange);
   } else if (action.type === "leave") {
     actions.leave();
   } else if (action.type === "accept") {
@@ -762,10 +765,21 @@ interface ComposerTextAreaProps
   readonly inputRef: RefObject<HTMLTextAreaElement | null>;
   readonly onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   readonly ghostOverlay?: ReactNode;
+  /** A button at the end of its line (UI-2199). */
+  readonly action?: ReactNode;
 }
 
 /** The text area of a composer (UI-060, UI-422), with optional ghost text overlay (UI-175). */
-function ComposerTextArea({ touch, keys, label, inputRef, onPaste, ghostOverlay, ...props }: ComposerTextAreaProps) {
+function ComposerTextArea({
+  touch,
+  keys,
+  label,
+  inputRef,
+  onPaste,
+  ghostOverlay,
+  action,
+  ...props
+}: ComposerTextAreaProps) {
   return (
     <div className="omfp-compose__ghost-host">
       <TextArea
@@ -791,6 +805,7 @@ function ComposerTextArea({ touch, keys, label, inputRef, onPaste, ghostOverlay,
         }}
       />
       {ghostOverlay}
+      {action}
     </div>
   );
 }
@@ -1070,6 +1085,7 @@ export function ChatComposer({
   const box = useRef<HTMLFormElement>(null);
   const tight = useWidthClass(box, (width, rem) => width > 0 && width < TIGHT_BELOW_REM * rem);
   const touch = useTouchTyping();
+  const fingers = useCoarsePointer();
   const [layout] = useWindowState(FRAME_LAYOUT);
   const keyless = touch || layout === "mobile";
   const [insert, setInsert] = useState(false);
@@ -1294,7 +1310,7 @@ export function ChatComposer({
       const target = focusedComposerTarget();
       const input = target?.input() ?? null;
       if (target === undefined || input === null || target.locked()) return;
-      insertLineBreak(input, target.onChange);
+      insertText(input, "\n", target.onChange);
     },
   });
 
@@ -1310,6 +1326,14 @@ export function ChatComposer({
     if (!locked) {
       pastes.onPaste(event);
     }
+  };
+
+  const pasteText = (pasted: string) => {
+    const input = inputRef.current;
+    if (input === null) return;
+    // A button pressed with a key has the focus, and goes once the box has text.
+    if (box.current?.contains(document.activeElement)) input.focus();
+    if (!pastes.take(pasted, input)) insertText(input, normalizePaste(pasted), typed);
   };
 
   const handleDrop = (event: DragEvent<HTMLFormElement>) => {
@@ -1411,6 +1435,13 @@ export function ChatComposer({
       inputRef={inputRef}
       onPaste={handlePaste}
       {...(ghostOverlay === undefined ? {} : { ghostOverlay })}
+      action={
+        fingers &&
+        !locked &&
+        draft.text === "" && (
+          <PasteButton onText={pasteText} onImages={effectiveAttachDisabled ? undefined : onAttach} />
+        )
+      }
     />
   );
 

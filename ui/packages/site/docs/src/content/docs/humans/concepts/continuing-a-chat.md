@@ -48,6 +48,10 @@ The same controls work on a phone and a desktop.
 - **Copy message link** is the chain beside the message. Open it to jump to that prompt or reply.
 - **Copy chat link** is the chain on the chat’s row in **Threads**. You can also find it in **⋯**.
 
+To paste on a phone, tap **Paste** in the empty message box. It takes a text, a link or a picture. If you copied it
+in another app, an iPhone asks first: tap its own **Paste** bubble. Once the box has text, tap it, hold it and choose
+**Paste**.
+
 To copy just a few words on a phone, hold one of them until it is selected, pull the handles and tap
 **Copy**. If the keyboard is open, the first hold on an iPhone only closes it. Hold once more.
 
